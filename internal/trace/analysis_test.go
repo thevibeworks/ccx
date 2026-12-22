@@ -571,6 +571,25 @@ func TestExtractRedirectPathsIgnoresHeredocBodies(t *testing.T) {
 	}
 }
 
+// "Files edited" is evidence, so a guess has no place in it.
+func TestExtractRedirectPathsKeepsOnlyNamedFiles(t *testing.T) {
+	for cmd, want := range map[string]string{
+		`echo hi > out.log 2> err.log`:                     "out.log,err.log",
+		`cat x > "app/(shop)/page.tsx"`:                    "app/(shop)/page.tsx",
+		`echo x >> routes/$id.tsx && make | tee -a l.txt`:  "routes/$id.tsx,l.txt",
+		`curl -s "$U" > $OUT; ls > "$(basename "$f").txt"`: "",
+		"date > `mktemp`":                                  "",
+		`node -e "a.map(x => (exports))"`:                  "",
+		`node -e "if (n > 10) b -> c"`:                     "",
+		`awk '$1 > 0.5' data > top.txt`:                    "top.txt",
+		`echo x > ${DIR}/f`:                                "",
+	} {
+		if got := strings.Join(extractRedirectPaths(cmd), ","); got != want {
+			t.Errorf("%s\n got %q\nwant %q", cmd, got, want)
+		}
+	}
+}
+
 // Human interventions inside a turn: the "[Request interrupted by
 // user]" marker and a permission-prompt rejection are counted on the
 // turn, the step, and the stats; the denied call is marked and is not
@@ -665,5 +684,48 @@ func TestOutlineLabelsToolOnlySteps(t *testing.T) {
 	got := outline.Turns[0].Steps[0].Headline
 	if got != "(no narration) Bash x2, Glob, Grep, +1 more" {
 		t.Fatalf("tool-only headline: %q", got)
+	}
+}
+
+// The context can fill up in the middle of a turn. The agent then goes
+// on with the same ask from a summary, and that work is the turn's: its
+// steps, its errors and its cost. It used to belong to nothing, so a
+// long session's trace reported a fraction of what was done and spent.
+func TestAnalyzeKeepsWorkAfterCompactionInItsTurn(t *testing.T) {
+	now := time.Now()
+	say := func(uuid string, at int, usd float64, blocks ...parser.ContentBlock) *parser.Message {
+		return &parser.Message{UUID: uuid, Kind: parser.KindAssistant, Type: "assistant", Timestamp: now.Add(time.Duration(at) * time.Minute), Content: blocks,
+			Usage: &parser.MessageUsage{InputTokens: 10, CostUSD: usd, Priced: true}}
+	}
+	text := func(s string) parser.ContentBlock { return parser.ContentBlock{Type: "text", Text: s} }
+	bash := func(id string) parser.ContentBlock {
+		return parser.ContentBlock{Type: "tool_use", ToolName: "Bash", ToolID: id, ToolInput: map[string]any{"command": "make"}}
+	}
+	result := Analyze(&parser.Session{ID: "compacted", StartTime: now, EndTime: now.Add(time.Hour), RootMessages: []*parser.Message{
+		{UUID: "u1", Kind: parser.KindUserPrompt, Type: "user", Timestamp: now, Content: []parser.ContentBlock{text("build it")}},
+		say("a1", 1, 1, text("Starting."), bash("t1")),
+		{UUID: "c1", Kind: parser.KindCompactSummary, Type: "user", Timestamp: now.Add(2 * time.Minute), Content: []parser.ContentBlock{text("summary")}},
+		say("a2", 3, 2, bash("t2")),
+		{UUID: "r2", Kind: parser.KindToolResult, Type: "user", Timestamp: now.Add(4 * time.Minute), Content: []parser.ContentBlock{{Type: "tool_result", ToolID: "t2", IsError: true}}},
+		say("a3", 5, 4, text("Built.")),
+		{UUID: "u2", Kind: parser.KindUserPrompt, Type: "user", Timestamp: now.Add(6 * time.Minute), Content: []parser.ContentBlock{text("thanks")}},
+	}})
+
+	if len(result.Turns) != 2 || result.Turns[1].Index != 2 {
+		t.Fatalf("turns = %d, want 2 with their numbers unchanged", len(result.Turns))
+	}
+	turn := result.Turns[0]
+	if len(turn.Steps) != 3 {
+		t.Fatalf("steps = %d, want 3: before, resumed, answer", len(turn.Steps))
+	}
+	resumed := turn.Steps[1]
+	if resumed.Narration != "" || resumed.ToolCounts["Bash"] != 1 || resumed.Errors != 1 || resumed.CostUSD != 2 {
+		t.Errorf("resumed step = %+v, want its own call, error and cost", resumed)
+	}
+	if turn.Steps[0].ToolCounts["Bash"] != 1 {
+		t.Errorf("the step before the compaction gained calls: %+v", turn.Steps[0].ToolCounts)
+	}
+	if turn.CostUSD != 7 || result.Stats.TotalCostUSD != 7 {
+		t.Errorf("turn cost = %v, session cost = %v, want 7", turn.CostUSD, result.Stats.TotalCostUSD)
 	}
 }

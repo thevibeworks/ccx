@@ -2,7 +2,6 @@ package provider
 
 import (
 	"container/list"
-	"os"
 	"sync"
 	"time"
 
@@ -45,17 +44,17 @@ func newSessionCache(cap int) *sessionCache {
 }
 
 // getOrLoad returns the cached session for path if it exists and is
-// still fresh (mtime+size match the on-disk file). Otherwise it calls
+// still fresh (parser.SourceStamp unchanged). Otherwise it calls
 // loader, stores the result, and returns it. Concurrent calls for the
 // same path may parse more than once on first access — that's fine;
 // the last writer wins and subsequent reads hit the cache.
 func (c *sessionCache) getOrLoad(path string, loader func() (*parser.Session, error)) (*parser.Session, error) {
-	info, statErr := os.Stat(path)
+	mtime, size, statErr := parser.SourceStamp(path)
 
 	c.mu.Lock()
 	if el, ok := c.byID[path]; ok {
 		ent := el.Value.(*cacheEntry)
-		if statErr == nil && ent.mtime.Equal(info.ModTime()) && ent.size == info.Size() {
+		if statErr == nil && ent.mtime.Equal(mtime) && ent.size == size {
 			c.lru.MoveToFront(el)
 			session := ent.session
 			c.mu.Unlock()
@@ -83,8 +82,8 @@ func (c *sessionCache) getOrLoad(path string, loader func() (*parser.Session, er
 	}
 	ent := &cacheEntry{
 		path:    path,
-		mtime:   info.ModTime(),
-		size:    info.Size(),
+		mtime:   mtime,
+		size:    size,
 		session: session,
 	}
 	el := c.lru.PushFront(ent)

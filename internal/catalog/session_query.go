@@ -25,6 +25,7 @@ const (
 	SortMessages SessionSort = "messages"
 	SortPrompts  SessionSort = "prompts"
 	SortTokens   SessionSort = "tokens"
+	SortCost     SessionSort = "cost"
 )
 
 type SessionQuery struct {
@@ -94,6 +95,10 @@ func SortSessions(sessions []*parser.Session, sortBy SessionSort) {
 			return sessions[i].Stats.InputTokens+sessions[i].Stats.OutputTokens >
 				sessions[j].Stats.InputTokens+sessions[j].Stats.OutputTokens
 		})
+	case SortCost:
+		sort.SliceStable(sessions, func(i, j int) bool {
+			return sessions[i].Stats.AllIn().CostUSD > sessions[j].Stats.AllIn().CostUSD
+		})
 	default:
 		sort.SliceStable(sessions, func(i, j int) bool {
 			return sessions[i].EndTime.After(sessions[j].EndTime)
@@ -103,10 +108,10 @@ func SortSessions(sessions []*parser.Session, sortBy SessionSort) {
 
 func ValidateSessionSort(sortBy SessionSort) error {
 	switch sortBy {
-	case "", SortTime, SortMessages, SortPrompts, SortTokens:
+	case "", SortTime, SortMessages, SortPrompts, SortTokens, SortCost:
 		return nil
 	default:
-		return fmt.Errorf("invalid sort %q (want time, messages, prompts, or tokens)", sortBy)
+		return fmt.Errorf("invalid sort %q (want time, messages, prompts, tokens, or cost)", sortBy)
 	}
 }
 

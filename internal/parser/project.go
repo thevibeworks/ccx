@@ -16,6 +16,22 @@ func DiscoverProjects(projectsDir string) ([]*Project, error) {
 		return nil, err
 	}
 
+	var files []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			for _, file := range sessionFiles(filepath.Join(projectsDir, entry.Name())) {
+				files = append(files, file)
+				files = append(files, SubagentFiles(file)...)
+			}
+		}
+	}
+	WarmMeta(files, func(file string) (*Session, bool) {
+		if isAgentFile(file) {
+			return quickAgentEntry(file)
+		}
+		return quickParseListableSession(file, filepath.Base(file), filepath.Dir(file)), true
+	})
+
 	var projects []*Project
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -56,10 +72,45 @@ func DiscoverProjects(projectsDir string) ([]*Project, error) {
 	return projects, nil
 }
 
+// sessionFiles lists the main session transcripts of one project
+// directory. Subagent transcripts (agent-*.jsonl) belong to a session
+// and are never listed on their own.
+func sessionFiles(projectPath string) []string {
+	entries, err := os.ReadDir(projectPath)
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, entry := range entries {
+		if !entry.IsDir() && isSessionFile(entry.Name()) {
+			files = append(files, filepath.Join(projectPath, entry.Name()))
+		}
+	}
+	return files
+}
+
+func isSessionFile(name string) bool {
+	return strings.HasSuffix(name, ".jsonl") && !strings.HasPrefix(name, "agent-")
+}
+
 func DiscoverProjectSessions(projectPath string) ([]*Session, error) {
 	entries, err := os.ReadDir(projectPath)
 	if err != nil {
 		return nil, err
+	}
+
+	// A session that started subagents has a directory of its own name.
+	hasDir := map[string]bool{}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			hasDir[entry.Name()] = true
+		}
+	}
+	list := func(s *Session) *Session {
+		if hasDir[s.ID] {
+			s.Stats.Agents = cachedAgentUsage(s.FilePath)
+		}
+		return s
 	}
 
 	var sessions []*Session
@@ -68,10 +119,7 @@ func DiscoverProjectSessions(projectPath string) ([]*Session, error) {
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasSuffix(name, ".jsonl") {
-			continue
-		}
-		if strings.HasPrefix(name, "agent-") {
+		if !isSessionFile(name) {
 			continue
 		}
 
@@ -83,7 +131,7 @@ func DiscoverProjectSessions(projectPath string) ([]*Session, error) {
 		}
 		if cached, hit := MetaLookup(sessionPath, info.ModTime(), info.Size()); hit {
 			if cached != nil {
-				sessions = append(sessions, cached)
+				sessions = append(sessions, list(cached))
 			}
 			continue
 		}
@@ -91,7 +139,7 @@ func DiscoverProjectSessions(projectPath string) ([]*Session, error) {
 		session := quickParseListableSession(sessionPath, name, projectPath)
 		MetaStore(sessionPath, info.ModTime(), info.Size(), session)
 		if session != nil {
-			sessions = append(sessions, session)
+			sessions = append(sessions, list(session))
 		}
 	}
 	FlushMetaCache()
@@ -110,6 +158,9 @@ func DiscoverProjectSessions(projectPath string) ([]*Session, error) {
 // discovery pass.
 func quickParseListableSession(sessionPath, fileName, projectPath string) *Session {
 	summary, startTime, endTime, stats, meta := quickParseSession(sessionPath)
+	if summary == "(no summary)" && meta.Title != "" {
+		summary = meta.Title
+	}
 	if summary == "" || summary == "(no summary)" {
 		return nil
 	}
@@ -126,6 +177,7 @@ func quickParseListableSession(sessionPath, fileName, projectPath string) *Sessi
 		EndTime:     endTime,
 		Stats:       stats,
 		Slug:        meta.Slug,
+		Title:       meta.Title,
 		Version:     meta.Version,
 		GitBranch:   meta.GitBranch,
 		CWD:         meta.CWD,
@@ -152,6 +204,18 @@ func FindProject(projectsDir, name string) (*Project, error) {
 }
 
 func FindSession(projectsDir, projectName, sessionID string) (*Session, error) {
+	// A URL names the directory exactly. Looking there first opens a
+	// session without waiting for the rest of the store to be read.
+	if projectName != "" && projectName == filepath.Base(projectName) && !strings.HasPrefix(projectName, ".") {
+		if sessions, err := DiscoverProjectSessions(filepath.Join(projectsDir, projectName)); err == nil {
+			for _, s := range sessions {
+				if matchSession(s, sessionID) {
+					return s, nil
+				}
+			}
+		}
+	}
+
 	var project *Project
 	var err error
 

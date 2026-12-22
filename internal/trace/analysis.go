@@ -156,13 +156,10 @@ func segmentTurns(messages []*parser.Message, sidechainSummaries map[string]Side
 		if msg == nil || msg.IsSidechain {
 			continue
 		}
-		if msg.Kind == parser.KindCompactSummary {
-			if current != nil {
-				blocks = append(blocks, *current)
-				current = nil
-			}
-			continue
-		}
+		// A compaction does not end a turn. When the context fills up in
+		// the middle of one, the agent carries on with the same ask from
+		// a summary, and that work belongs to the turn that asked for it.
+		// buildTurn opens a new step there.
 		if msg.Kind == parser.KindUserPrompt || msg.Kind == parser.KindCommand {
 			if current != nil {
 				blocks = append(blocks, *current)
@@ -219,9 +216,18 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 	callByToolID := make(map[string]ToolCallEvidence) // every call, for late error attribution
 	mutIdxByToolID := make(map[string][2]int)         // ToolID -> (step index, index into Mutations)
 
-	currentStep := func() *Step {
-		if len(steps) == 0 {
-			steps = append(steps, Step{Index: 1})
+	// After a compaction the agent resumes from a summary, not from its
+	// last narration, so calls it makes before speaking again open a step
+	// of their own instead of joining the one from before.
+	resumed := false
+	currentStep := func(at time.Time) *Step {
+		if len(steps) == 0 || resumed {
+			step := Step{Index: len(steps) + 1}
+			if resumed {
+				step.Timestamp = at
+			}
+			steps = append(steps, step)
+			resumed = false
 		}
 		return &steps[len(steps)-1]
 	}
@@ -253,6 +259,11 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 			turn.CostUSD += msg.Usage.CostUSD
 		}
 
+		if msg.Kind == parser.KindCompactSummary {
+			resumed = true
+			continue
+		}
+
 		if msg.Kind == parser.KindInterrupt {
 			turn.Interrupts++
 			if len(steps) > 0 {
@@ -269,6 +280,10 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 				}
 				step.Narration, step.NarrationTruncated = cleanBoundedText(narration, maxNarrationRunes)
 				steps = append(steps, step)
+				resumed = false
+			}
+			if msg.Usage != nil && resumed {
+				currentStep(msg.Timestamp)
 			}
 			if msg.Usage != nil && len(steps) > 0 {
 				steps[len(steps)-1].CostUSD += msg.Usage.CostUSD
@@ -308,7 +323,7 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 				if cb.ToolName == "" {
 					continue
 				}
-				step := currentStep()
+				step := currentStep(msg.Timestamp)
 				if step.ToolCounts == nil {
 					step.ToolCounts = make(map[string]int)
 				}
@@ -667,7 +682,18 @@ func extractPatchPaths(patch string) []string {
 	return paths
 }
 
-var redirectPattern = regexp.MustCompile(`(?:>>?|\btee(?:\s+-a)?)\s+([^\s;|&<>]+)`)
+// An arrow (=>, ->) is code inside a quoted script, not a redirect.
+var redirectPattern = regexp.MustCompile(`(?:(?:^|[^=>-])>>?|\btee(?:\s+-a)?)\s+([^\s;|&<>]+)`)
+
+// writtenPath reports whether a redirect target names a file. A target
+// the shell still has to work out ("$OUT", "$(basename", "`date`") is
+// not known, and a comparison in an inline script ("> 10)") never was
+// one. Names like app/(shop)/$id.tsx are real and stay.
+func writtenPath(p string) bool {
+	return p != "" && !strings.HasPrefix(p, "-") && !strings.HasPrefix(p, "$") &&
+		!strings.Contains(p, "$(") && !strings.Contains(p, "${") && !strings.ContainsAny(p, "`\"',\\=") &&
+		strings.Count(p, "(") == strings.Count(p, ")") && strings.Trim(p, "0123456789.") != ""
+}
 
 // heredocStart matches a heredoc operator and captures its delimiter:
 // <<EOF, <<-EOF, <<'EOF', <<"EOF".
@@ -711,7 +737,7 @@ func extractRedirectPaths(command string) []string {
 	var paths []string
 	for _, m := range matches {
 		p := cleanEvidencePath(m[1])
-		if p == "" || strings.HasPrefix(p, "-") || strings.HasPrefix(p, "&") {
+		if !writtenPath(p) {
 			continue
 		}
 		paths = append(paths, p)

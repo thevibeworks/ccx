@@ -1,5 +1,14 @@
 package parser
 
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
 // Claude Code writes one API response as several transcript records,
 // one per content block (thinking, text, tool_use), and every record
 // repeats the response's `usage`. Fable records repeat the final
@@ -108,4 +117,107 @@ func (r *responseUsage) addTo(stats *SessionStats) {
 	for _, e := range r.loose {
 		add(e)
 	}
+}
+
+func (a *AgentUsage) add(mu *MessageUsage) {
+	if mu == nil {
+		return
+	}
+	a.InputTokens += mu.InputTokens
+	a.OutputTokens += mu.OutputTokens
+	a.CacheReadTokens += mu.CacheReadTokens
+	a.CacheCreateTokens += mu.CacheCreateTokens
+	a.CostUSD += mu.CostUSD
+	if !mu.Priced {
+		a.UnpricedTokens += mu.Total()
+	}
+}
+
+func (a *AgentUsage) merge(b AgentUsage) {
+	a.InputTokens += b.InputTokens
+	a.OutputTokens += b.OutputTokens
+	a.CacheReadTokens += b.CacheReadTokens
+	a.CacheCreateTokens += b.CacheCreateTokens
+	a.CostUSD += b.CostUSD
+	a.UnpricedTokens += b.UnpricedTokens
+}
+
+// Subagent transcripts are cached one by one under their own path, not
+// inside the session's entry: an agent can still be writing when the
+// main transcript has not changed, and a stale sum would look final.
+
+// quickAgentUsage reads what one subagent transcript spent. Only lines
+// that carry usage are decoded; the rest is most of the file.
+func quickAgentUsage(filePath string) (AgentUsage, bool) {
+	var total AgentUsage
+	file, err := os.Open(filePath)
+	if err != nil {
+		return total, false
+	}
+	defer file.Close()
+
+	var responses responseUsage
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	marker := []byte(`"usage"`)
+	for scanner.Scan() {
+		if !bytes.Contains(scanner.Bytes(), marker) {
+			continue
+		}
+		var raw struct {
+			Type    string     `json:"type"`
+			Usage   *usageData `json:"usage"`
+			Message struct {
+				ID    string     `json:"id"`
+				Model string     `json:"model"`
+				Usage *usageData `json:"usage"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &raw) != nil || (raw.Type != "user" && raw.Type != "assistant") {
+			continue
+		}
+		usage := raw.Usage
+		if usage == nil {
+			usage = raw.Message.Usage
+		}
+		responses.set(raw.Message.ID, usage.toUsage(), raw.Message.Model)
+	}
+	var stats SessionStats
+	responses.addTo(&stats)
+	total = AgentUsage{stats.InputTokens, stats.OutputTokens, stats.CacheReadTokens, stats.CacheCreateTokens, stats.CostUSD, stats.UnpricedTokens}
+	return total, true
+}
+
+// quickAgentEntry is quickAgentUsage in the shape the cache holds.
+func quickAgentEntry(filePath string) (*Session, bool) {
+	used, ok := quickAgentUsage(filePath)
+	return &Session{Stats: SessionStats{Agents: used}}, ok
+}
+
+func isAgentFile(path string) bool {
+	return strings.HasPrefix(filepath.Base(path), "agent-") && filepath.Base(filepath.Dir(path)) == "subagents"
+}
+
+// cachedAgentUsage sums a session's subagents, reading only the
+// transcripts that changed since they were last read.
+func cachedAgentUsage(mainSessionPath string) AgentUsage {
+	var total AgentUsage
+	for _, file := range SubagentFiles(mainSessionPath) {
+		info, err := os.Stat(file)
+		if err != nil {
+			continue
+		}
+		entry, hit := MetaLookup(file, info.ModTime(), info.Size())
+		if !hit {
+			var ok bool
+			if entry, ok = quickAgentEntry(file); !ok {
+				continue
+			}
+			MetaStore(file, info.ModTime(), info.Size(), entry)
+		}
+		if entry != nil {
+			total.merge(entry.Stats.Agents)
+		}
+	}
+	return total
 }

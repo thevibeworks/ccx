@@ -397,6 +397,11 @@ func (b *Backend) discoverSessions(threadNames map[string]string) ([]*parser.Ses
 		return nil, err
 	}
 
+	parser.WarmMeta(files, func(file string) (*parser.Session, bool) {
+		session, err := b.quickParseSession(file)
+		return session, err == nil && session != nil
+	})
+
 	sessionsByID := make(map[string]*parser.Session)
 	for _, filePath := range files {
 		session := b.cachedQuickParse(filePath)

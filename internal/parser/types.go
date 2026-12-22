@@ -2,6 +2,7 @@ package parser
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -38,7 +39,7 @@ type Project struct {
 // struct versions silently, so without this stamp an upgraded binary
 // keeps serving parses produced by the old code until the source
 // session file itself happens to change.
-const CacheFormatVersion = 10 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split
+const CacheFormatVersion = 12 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents
 
 type Session struct {
 	ID           string
@@ -53,17 +54,32 @@ type Session struct {
 	Branches     []Branch // For resume view tree structure
 
 	Slug      string
-	Title     string // AI-generated session title (aiTitle from JSONL)
+	Title     string // What the session calls itself: the user's title, else the last generated one
 	Version   string
 	GitBranch string
 	CWD       string
 	Model     string // Primary model used (from first assistant message)
 }
 
+// Label is what a person should read as the session's name: its title
+// when it has one, else the first line of the first human prompt.
+func (s *Session) Label() string {
+	if s.Title != "" {
+		return s.Title
+	}
+	if s.Summary == "(no summary)" {
+		return ""
+	}
+	return s.Summary
+}
+
+// GetSummary is the text --search and ?q= match: the title and the first
+// prompt, because a reader may remember either.
+func (s *Session) GetSummary() string { return strings.TrimSpace(s.Title + " " + s.Summary) }
+
 func (s *Session) GetProvider() string     { return s.Provider }
 func (s *Session) GetStartTime() time.Time { return s.StartTime }
 func (s *Session) GetEndTime() time.Time   { return s.EndTime }
-func (s *Session) GetSummary() string      { return s.Summary }
 func (s *Session) GetModel() string        { return s.Model }
 func (s *Session) GetMessageCount() int    { return s.Stats.MessageCount }
 
@@ -98,8 +114,36 @@ type SessionStats struct {
 	CostUSD        float64
 	UnpricedTokens int
 
+	// Agents is what the session's subagents used, from their own
+	// transcripts. The figures above never include it; AllIn does.
+	Agents AgentUsage
+
 	// Duration
 	DurationSeconds float64
+}
+
+// AgentUsage is the tokens and cost of a session's subagents.
+type AgentUsage struct {
+	InputTokens       int
+	OutputTokens      int
+	CacheReadTokens   int
+	CacheCreateTokens int
+	CostUSD           float64
+	UnpricedTokens    int
+}
+
+// AllIn folds the subagents into the session's own tokens and cost. It
+// is what a person means by "what did this session cost", and the figure
+// ccx trace reports; every surface that shows one number shows this one.
+func (s SessionStats) AllIn() SessionStats {
+	s.InputTokens += s.Agents.InputTokens
+	s.OutputTokens += s.Agents.OutputTokens
+	s.CacheReadTokens += s.Agents.CacheReadTokens
+	s.CacheCreateTokens += s.Agents.CacheCreateTokens
+	s.CostUSD += s.Agents.CostUSD
+	s.UnpricedTokens += s.Agents.UnpricedTokens
+	s.Agents = AgentUsage{}
+	return s
 }
 
 // TotalTokens is every token category the session recorded.
@@ -235,6 +279,7 @@ type rawMessage struct {
 
 	// Fields added in Claude Code 2.1.137+
 	AITitle       string          `json:"aiTitle"`       // AI-generated session title
+	CustomTitle   string          `json:"customTitle"`   // Title the user set with /rename
 	Entrypoint    string          `json:"entrypoint"`    // "cli" or "web"
 	UserType      string          `json:"userType"`      // "external"
 	StopReason    string          `json:"stopReason"`    // Why the turn ended
