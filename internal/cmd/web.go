@@ -33,14 +33,12 @@ If the server is already running on the target port, these flags open
 the browser without starting a second server.
 
 Features:
-  - Project/session browser with global search
-  - Tree-aware session viewer with message threading
-  - Collapsible thinking blocks and tool calls
-  - In-session search with filter chips (User/Response/Tools/Agents)
-  - Live tail mode for active sessions (auto-refresh)
-  - Syntax highlighting for code blocks
-  - Dark/light theme toggle (press 'd')
-  - Keyboard navigation (j/k scroll, / search, z fold, r refresh)
+  - Every session in one list: title, prompt, workspace, model, cost
+  - A session reads as a conversation; each step's work opens in place
+  - Steps carry the numbers "ccx trace" uses: ?turn=3.4 opens turn 3, step 4
+  - Find inside a session, and search inside all of them, agents included
+  - Live sessions grow as you read
+  - Follows the system theme; press ? for the keys
 
 Opens browser automatically. Use --no-open to disable.`,
 	RunE: runWeb,

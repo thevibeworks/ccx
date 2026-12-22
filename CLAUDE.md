@@ -109,61 +109,28 @@ scanner.Buffer(buf, 10*1024*1024)
 ### Terminal-Friendly
 
 - ASCII-compatible where possible
-- Keyboard navigation (j/k, /, z, r, d)
+- Keyboard navigation (j/k, /, o, Enter, ?)
 - Works without mouse
 
 ### Progressive Disclosure
 
-- Large sessions (500+ messages): load last 3 sections initially
-- "Load earlier" button for full history
-- `?all=1` URL escape hatch
+- One line per step says what the work was; opening it fetches the calls
+  and their results (`/api/step`)
+- The final answer of a turn is never folded
+- HTML export carries everything inline and needs no server
 
-### Two Collapse Mechanisms
+### The design contract
 
-```javascript
-// Thread fold: CSS class
-thread.classList.toggle('folded');
+`docs/design/0011-reader.md` holds the rules for the web UI: the frame,
+the `turn.step` address, the turn grammar, colors and sizes. Read it
+before changing a page. Three of them are checked by tests:
 
-// Details fold: HTML attribute
-details.open = !details.open;
-```
+- Step addresses equal `ccx trace` addresses.
+- No page loads anything from another host.
+- Captured text never becomes markup.
 
-Search must handle both when auto-expanding.
-
-## Styling
-
-### Colors
-
-```css
-:root {
-  /* Primary */
-  --primary: #da7756;              /* warm terracotta */
-
-  /* Context accents */
-  --accent-project: #3b82f6;       /* blue-500 */
-  --accent-session: #8b5cf6;       /* violet-500 */
-  --accent-conversation: #06b6d4;  /* cyan-500 */
-}
-```
-
-### Icons
-
-- Geometric SVG icons, not emojis
-- Consistent across header, toolbar, turns
-- Info panel uses Unicode (kept for density)
-
-### Depth Rendering
-
-Cap visual indent at depth 3. Deeper messages get:
-- Dashed left border
-- `[depth:N]` badge
-
-```css
-.depth-1 { margin-left: 16px; }
-.depth-2 { margin-left: 32px; }
-.depth-3 { margin-left: 48px; }
-.depth-max { border-left-style: dashed; }
-```
+All tokens are at the top of `internal/web/static/app.css`. Every string a
+person reads is a key in `internal/i18n`, in English and Chinese.
 
 ## Code Quality
 

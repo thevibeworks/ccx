@@ -98,40 +98,22 @@ func TestRenderToolInput_UpdatePlan(t *testing.T) {
 		},
 	})
 	out := b.String()
-	if !strings.Contains(out, "update-plan") {
-		t.Errorf("expected .update-plan wrapper, got: %s", out)
+	if !strings.Contains(out, `class="checklist"`) {
+		t.Errorf("expected checklist, got: %s", out)
 	}
 	if !strings.Contains(out, "Mapping out the review items") {
 		t.Errorf("explanation missing, got: %s", out)
 	}
-	if !strings.Contains(out, "plan-done") {
-		t.Errorf("completed step should get .plan-done class, got: %s", out)
+	if !strings.Contains(out, `class="done"`) {
+		t.Errorf("completed step should get .done class, got: %s", out)
 	}
-	if !strings.Contains(out, "plan-active") {
-		t.Errorf("in_progress step should get .plan-active class, got: %s", out)
+	if !strings.Contains(out, `class="doing"`) {
+		t.Errorf("in_progress step should get .doing class, got: %s", out)
 	}
-	if !strings.Contains(out, "plan-pending") {
-		t.Errorf("pending step should get .plan-pending class, got: %s", out)
+	if !strings.Contains(out, `class="todo"`) {
+		t.Errorf("pending step should get .todo class, got: %s", out)
 	}
 	if !strings.Contains(out, "Read the review") {
 		t.Errorf("step text missing, got: %s", out)
 	}
-}
-
-// stripTags is a minimal HTML tag stripper for test assertions that
-// want to look at the inner text of a rendered block.
-func stripTags(s string) string {
-	var b strings.Builder
-	inTag := false
-	for _, r := range s {
-		switch {
-		case r == '<':
-			inTag = true
-		case r == '>':
-			inTag = false
-		case !inTag:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }

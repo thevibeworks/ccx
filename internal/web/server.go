@@ -3,23 +3,17 @@ package web
 import (
 	"encoding/json"
 	"fmt"
-	"html"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/thevibeworks/ccx/internal/config"
-	"github.com/thevibeworks/ccx/internal/db"
-	"github.com/thevibeworks/ccx/internal/insight"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
-	"github.com/thevibeworks/ccx/internal/render"
-	"github.com/thevibeworks/ccx/internal/trace"
 )
 
 var (
@@ -82,48 +76,11 @@ type GlobalConfig struct {
 func Serve(addr string, backend provider.Backend) error {
 	sessionProvider = backend
 	providerHomes = backend.Homes()
-
-	mux := http.NewServeMux()
-
-	// Pages
-	mux.HandleFunc("/", handleIndex)
-	mux.HandleFunc("/sessions", handleSessionsPage)
-	mux.HandleFunc("/project/", handleProject)
-	mux.HandleFunc("/session/", handleSession)
-	mux.HandleFunc("/settings", handleSettings)
-	mux.HandleFunc("/memory", handleMemory)
-	mux.HandleFunc("/search", handleSearchPage)
-	mux.HandleFunc("/insights", handleInsights)
-	mux.HandleFunc("/insights/", handleInsightView)
-
-	// API
-	mux.HandleFunc("/api/projects", handleAPIProjects)
-	mux.HandleFunc("/api/sessions", handleAPISessions)
-	mux.HandleFunc("/api/sessions/", handleAPISessions)
-	mux.HandleFunc("/api/session/", handleAPISession)
-	mux.HandleFunc("/api/related/", handleAPIRelated)
-	mux.HandleFunc("/api/stats", handleAPIStats)
-	mux.HandleFunc("/api/settings", handleAPISettings)
-	mux.HandleFunc("/api/export/", handleAPIExport)
-	mux.HandleFunc("/api/search", handleAPISearch)
-
-	// SSE for realtime updates
-	mux.HandleFunc("/api/watch/", handleWatch)
-
-	// Star/favorite endpoints
-	mux.HandleFunc("/api/star", handleStar)
-	mux.HandleFunc("/api/stars", handleGetStars)
-
-	// File content API (for agents/skills)
-	mux.HandleFunc("/api/file", handleAPIFile)
-
-	// Locale first so every page (and the cookie) sees the same choice,
-	// then request logging.
-	handler := localeMiddleware(logRequest(mux))
+	lib.refresh(backend) // start reading now; the first page may not be asked for yet
 
 	server := &http.Server{
 		Addr:         addr,
-		Handler:      handler,
+		Handler:      localeMiddleware(logRequest(routes())),
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 0, // disabled for SSE and large exports
 		IdleTimeout:  120 * time.Second,
@@ -131,6 +88,52 @@ func Serve(addr string, backend provider.Backend) error {
 
 	log.Printf("ccx web server listening on http://%s", addr)
 	return server.ListenAndServe()
+}
+
+func routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	for path, h := range map[string]http.HandlerFunc{
+		// Pages
+		"/":          handleIndex,
+		"/sessions":  handleSessionsPage,
+		"/project/":  handleProject,
+		"/session/":  handleSession,
+		"/settings":  handleSettings,
+		"/memory":    handleMemory,
+		"/search":    handleSearchPage,
+		"/insights":  handleInsights,
+		"/insights/": handleInsightView,
+		"/static/":   handleStatic,
+
+		// Data
+		"/api/projects":  handleAPIProjects,
+		"/api/sessions":  handleAPISessions,
+		"/api/sessions/": handleAPISessions,
+		"/api/session/":  handleAPISession,
+		"/api/related/":  handleAPIRelated,
+		"/api/stats":     handleAPIStats,
+		"/api/settings":  handleAPISettings,
+		"/api/export/":   handleAPIExport,
+		"/api/search":    handleAPISearch,
+		"/api/library":   handleLibraryState,
+		"/api/file":      handleAPIFile,
+		"/api/star":      handleStar,
+		"/api/stars":     handleGetStars,
+
+		// Parts of one session
+		"/api/watch/":   handleWatch, // SSE
+		"/api/step/":    handleStep,
+		"/api/agent/":   handleAgent,
+		"/api/raw/":     handleRaw,
+		"/api/image/":   handleImage,
+		"/api/find/":    handleFind,
+		"/api/locate/":  handleLocate,
+		"/api/tail/":    handleTail,
+		"/api/details/": handleDetails,
+	} {
+		mux.HandleFunc(path, h)
+	}
+	return mux
 }
 
 // logRequest logs HTTP requests with method, path, and duration
@@ -143,244 +146,6 @@ func logRequest(next http.Handler) http.Handler {
 			log.Printf("%s %s %v", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
 		}
 	})
-}
-
-func handleIndex(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		renderNotFoundPage(w, r, "page", "no ccx route matches "+r.URL.Path)
-		return
-	}
-
-	projects, err := sessionProvider.DiscoverProjects()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	q := r.URL.Query()
-	rawSearch := strings.TrimSpace(q.Get("q"))
-	provFilter, search := parseProviderQuery(rawSearch)
-	search = strings.ToLower(search)
-	sortBy := q.Get("sort")
-	if sortBy == "" {
-		sortBy = "time"
-	}
-
-	if search != "" || provFilter != "" {
-		var filtered []*parser.Project
-		for _, p := range projects {
-			if provFilter != "" {
-				providers := projectProviders(p)
-				hasProvider := false
-				for _, pv := range providers {
-					if pv == provFilter {
-						hasProvider = true
-						break
-					}
-				}
-				if !hasProvider {
-					continue
-				}
-			}
-			if search != "" && !strings.Contains(strings.ToLower(p.Name), search) {
-				continue
-			}
-			filtered = append(filtered, p)
-		}
-		projects = filtered
-	}
-
-	// Sort
-	switch sortBy {
-	case "name":
-		sort.Slice(projects, func(i, j int) bool {
-			return projects[i].Name < projects[j].Name
-		})
-	case "sessions":
-		sort.Slice(projects, func(i, j int) bool {
-			return len(projects[i].Sessions) > len(projects[j].Sessions)
-		})
-	default: // time
-		sort.Slice(projects, func(i, j int) bool {
-			return projects[i].LastModified.After(projects[j].LastModified)
-		})
-	}
-
-	// Calculate stats
-	totalSessions := 0
-	for _, p := range projects {
-		totalSessions += len(p.Sessions)
-	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, locFrom(r).renderIndexPage(projects, totalSessions, search, sortBy))
-}
-
-func handleProject(w http.ResponseWriter, r *http.Request) {
-	encodedName := strings.TrimPrefix(r.URL.Path, "/project/")
-	if encodedName == "" {
-		http.Redirect(w, r, "/", http.StatusFound)
-		return
-	}
-
-	project, err := sessionProvider.FindProject(encodedName)
-	if err != nil || project == nil {
-		renderNotFoundPage(w, r, "project", "no project matches "+encodedName)
-		return
-	}
-
-	// Fetch all projects for left nav
-	allProjects, _ := sessionProvider.DiscoverProjects()
-	sort.Slice(allProjects, func(i, j int) bool {
-		return allProjects[i].LastModified.After(allProjects[j].LastModified)
-	})
-
-	// Get query params
-	q := r.URL.Query()
-	search := strings.ToLower(q.Get("q"))
-	sortBy := q.Get("sort")
-	if sortBy == "" {
-		sortBy = "time"
-	}
-
-	sessions := project.Sessions
-
-	// Filter
-	if search != "" {
-		var filtered []*parser.Session
-		for _, s := range sessions {
-			if strings.Contains(strings.ToLower(s.Summary), search) ||
-				strings.Contains(strings.ToLower(s.ID), search) {
-				filtered = append(filtered, s)
-			}
-		}
-		sessions = filtered
-	}
-
-	// Sort
-	switch sortBy {
-	case "messages":
-		sort.Slice(sessions, func(i, j int) bool {
-			return sessions[i].Stats.MessageCount > sessions[j].Stats.MessageCount
-		})
-	default: // time
-		sort.Slice(sessions, func(i, j int) bool {
-			return sessions[i].EndTime.After(sessions[j].EndTime)
-		})
-	}
-
-	memFiles := loadProjectMemory(project.EncodedName)
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, locFrom(r).renderProjectPage(project, sessions, allProjects, memFiles, search, sortBy))
-}
-
-func handleSession(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/session/")
-	parts := strings.SplitN(path, "/", 2)
-	if len(parts) != 2 {
-		renderNotFoundPage(w, r, "session", "URL should be /session/<project>/<session-id>")
-		return
-	}
-
-	projectName, sessionID := parts[0], parts[1]
-	session, err := sessionProvider.FindSession(projectName, sessionID)
-	if err != nil || session == nil {
-		short := sessionID
-		if len(short) > 12 {
-			short = short[:12] + "…"
-		}
-		detail := fmt.Sprintf("couldn't resolve session %s in project %s", short, projectName)
-		renderNotFoundPage(w, r, "session", detail)
-		return
-	}
-
-	fullSession, err := sessionProvider.ParseSession(session.FilePath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// Fetch project's sessions for left nav
-	project, _ := sessionProvider.FindProject(projectName)
-	var allSessions []*parser.Session
-	if project != nil {
-		allSessions = project.Sessions
-		sort.Slice(allSessions, func(i, j int) bool {
-			return allSessions[i].EndTime.After(allSessions[j].EndTime)
-		})
-	}
-
-	// Get display options from query
-	q := r.URL.Query()
-	showThinking := q.Get("thinking") == "1"
-	showTools := q.Get("tools") == "1" // default: only active tools expanded
-	loadAll := q.Get("all") == "1"     // Load all messages (no progressive loading)
-	theme := q.Get("theme")
-	if theme == "" {
-		theme = config.Theme() // respect user config
-	}
-
-	// Turn segmentation shared with `ccx trace`: web turn ordinals and
-	// ?turn= deep links resolve through the same code path, so a trace
-	// citation like "#54.10" always lands on the same message here.
-	traceTurns := trace.Analyze(fullSession).Turns
-	turnTarget := ""
-	if tp := q.Get("turn"); tp != "" {
-		if id := resolveTurnTarget(traceTurns, tp); id != "" {
-			turnTarget = "msg-" + sanitizeID(id)
-			// Reviewing a cited turn needs the whole session in the DOM;
-			// progressive loading would hide early turns.
-			loadAll = true
-		}
-	}
-
-	memCount := len(loadProjectMemory(projectName))
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, locFrom(r).renderSessionPage(fullSession, projectName, allSessions, memCount, showThinking, showTools, loadAll, theme, traceTurns, turnTarget))
-}
-
-// resolveTurnTarget maps a ?turn= value ("54" or "54.10", the trace
-// citation format) to the message UUID to scroll to: the turn's user
-// anchor, or the narration message of step M when given. Returns ""
-// when the turn doesn't exist.
-func resolveTurnTarget(turns []trace.Turn, param string) string {
-	turnPart, stepPart, hasStep := strings.Cut(param, ".")
-	turnIdx, err := strconv.Atoi(strings.TrimSpace(turnPart))
-	if err != nil {
-		return ""
-	}
-	for i := range turns {
-		t := &turns[i]
-		if t.Index != turnIdx {
-			continue
-		}
-		if hasStep {
-			if stepIdx, err := strconv.Atoi(strings.TrimSpace(stepPart)); err == nil {
-				for j := range t.Steps {
-					if t.Steps[j].Index == stepIdx && t.Steps[j].MessageID != "" {
-						return t.Steps[j].MessageID
-					}
-				}
-			}
-			// Unknown step or step without a narration message: fall back
-			// to the turn anchor rather than 404ing the review.
-		}
-		return t.AnchorID
-	}
-	return ""
-}
-
-func handleSettings(w http.ResponseWriter, r *http.Request) {
-	settings := loadSettings()
-	globalConfig := loadGlobalConfig()
-	configFiles := loadConfigFiles()
-	agents := loadAgents()
-	skills := loadSkills()
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, locFrom(r).renderSettingsPage(settings, globalConfig, configFiles, agents, skills))
 }
 
 func loadAgents() []AgentInfo {
@@ -434,12 +199,6 @@ func loadSkills() []SkillInfo {
 		}
 	}
 	return skills
-}
-
-func handleMemory(w http.ResponseWriter, r *http.Request) {
-	data := loadMemories()
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, locFrom(r).renderMemoryPage(data))
 }
 
 func loadMemories() *MemoryData {
@@ -535,34 +294,6 @@ func loadMemories() *MemoryData {
 	return data
 }
 
-func loadProjectMemory(encodedProject string) []MemoryFile {
-	var files []MemoryFile
-	for _, home := range providerHomes {
-		// Global instruction (CLAUDE.md or AGENTS.md)
-		for _, name := range []string{"CLAUDE.md", "instructions.md", "AGENTS.md"} {
-			path := filepath.Join(home, name)
-			if _, err := os.Stat(path); err == nil {
-				absPath, _ := filepath.Abs(path)
-				files = append(files, MemoryFile{Name: name, FilePath: absPath, Provider: providerIDForHome(home)})
-			}
-		}
-		// Project-specific memory files
-		memDir := filepath.Join(home, "projects", encodedProject, "memory")
-		entries, err := os.ReadDir(memDir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-				continue
-			}
-			absPath, _ := filepath.Abs(filepath.Join(memDir, entry.Name()))
-			files = append(files, MemoryFile{Name: entry.Name(), FilePath: absPath, Provider: providerIDForHome(home)})
-		}
-	}
-	return files
-}
-
 func providerIDForHome(home string) string {
 	settings := config.Load()
 	if home == settings.ClaudeHome {
@@ -580,7 +311,7 @@ func handleWatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	projectName, sessionID := parts[0], parts[1]
-	session, err := sessionProvider.FindSession(projectName, sessionID)
+	session, err := findSession(projectName, sessionID)
 	if err != nil || session == nil {
 		http.NotFound(w, r)
 		return
@@ -605,10 +336,15 @@ func handleWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lastSize := stat.Size()
+	_, lastTotal, _ := parser.SourceStamp(filePath)
 
 	// Send initial connection message
 	fmt.Fprintf(w, "event: connected\ndata: {\"status\":\"watching\"}\n\n")
 	flusher.Flush()
+
+	// ?quiet=1 asks only to be told that the file grew: the page fetches
+	// its own rendering and has no use for the lines.
+	quiet := r.URL.Query().Get("quiet") == "1"
 
 	const maxChunkSize = 1 << 20 // 1MB cap to prevent DoS
 	var partialLine string
@@ -621,6 +357,16 @@ func handleWatch(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-ticker.C:
+			// The page shows subagents too, so for it their growth counts.
+			if quiet {
+				if _, total, err := parser.SourceStamp(filePath); err == nil && total > lastTotal {
+					lastTotal = total
+					fmt.Fprintf(w, "event: grew\ndata: {\"size\":%d}\n\n", total)
+					flusher.Flush()
+				}
+				continue
+			}
+
 			// Check if file has grown
 			stat, err := os.Stat(filePath)
 			if err != nil {
@@ -679,7 +425,7 @@ func handleWatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAPIProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := sessionProvider.DiscoverProjects()
+	projects, err := lib.projects()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -754,19 +500,6 @@ func handleAPISessions(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func parseSessionFilter(r *http.Request) config.SessionFilter {
-	q := r.URL.Query()
-	after, _ := config.ParseDate(q.Get("after"))
-	before, _ := config.ParseBeforeDate(q.Get("before"))
-	return config.SessionFilter{
-		Provider: config.NormalizeProvider(q.Get("provider")),
-		After:    after,
-		Before:   before,
-		Query:    q.Get("q"),
-		Model:    q.Get("model"),
-	}
-}
-
 func handleAPISession(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/session/")
 	parts := strings.SplitN(path, "/", 2)
@@ -776,7 +509,7 @@ func handleAPISession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	projectName, sessionID := parts[0], parts[1]
-	session, err := sessionProvider.FindSession(projectName, sessionID)
+	session, err := findSession(projectName, sessionID)
 	if err != nil || session == nil {
 		http.NotFound(w, r)
 		return
@@ -792,56 +525,8 @@ func handleAPISession(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(fullSession)
 }
 
-// handleAPIRelated serves the anchor session's connections to the other
-// sessions of its workspace (docs/design/0006-session-connections.md):
-// GET /api/related/<project>/<session-id> -> ccx.related.v1, the same
-// envelope as `ccx related --json`. Costs a parse of every workspace
-// session (cached after the first call), so callers should fetch it on
-// demand, not on every page load.
-func handleAPIRelated(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/api/related/")
-	parts := strings.SplitN(path, "/", 2)
-	if len(parts) != 2 {
-		http.NotFound(w, r)
-		return
-	}
-	projectName, sessionID := parts[0], parts[1]
-	session, err := sessionProvider.FindSession(projectName, sessionID)
-	if err != nil || session == nil {
-		http.NotFound(w, r)
-		return
-	}
-	related, warnings, err := trace.RelateWorkspace(sessionProvider, session, 4, nil)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	limit := 50
-	if v := r.URL.Query().Get("limit"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			limit = n
-		}
-	}
-	total := len(related)
-	if limit > 0 && total > limit {
-		related = related[:limit]
-	}
-	if related == nil {
-		related = []trace.RelatedSession{}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"kind":     "ccx.related.v1",
-		"session":  map[string]any{"id": session.ID, "provider": session.Provider, "project": session.ProjectName, "path": session.FilePath},
-		"related":  related,
-		"total":    total,
-		"shown":    len(related),
-		"warnings": warnings,
-	})
-}
-
 func handleAPIStats(w http.ResponseWriter, r *http.Request) {
-	projects, err := sessionProvider.DiscoverProjects()
+	projects, err := lib.projects()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -954,65 +639,6 @@ func loadConfigFiles() []ConfigFileInfo {
 	return files
 }
 
-func handleStar(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	var req struct {
-		Action    string `json:"action"` // "add" or "remove"
-		Type      string `json:"type"`   // "project", "session", "message"
-		TargetID  string `json:"target_id"`
-		ProjectID string `json:"project_id"`
-		Note      string `json:"note"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	var err error
-	switch req.Action {
-	case "add":
-		err = db.AddStar(req.Type, req.TargetID, req.ProjectID, req.Note)
-	case "remove":
-		err = db.RemoveStar(req.Type, req.TargetID)
-	default:
-		http.Error(w, "Invalid action", http.StatusBadRequest)
-		return
-	}
-
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]bool{"success": true})
-}
-
-func handleGetStars(w http.ResponseWriter, r *http.Request) {
-	itemType := r.URL.Query().Get("type")
-
-	var stars []db.Star
-	var err error
-	if itemType != "" {
-		stars, err = db.GetStars(itemType)
-	} else {
-		stars, err = db.GetAllStars()
-	}
-
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(stars)
-}
-
 func handleAPIFile(w http.ResponseWriter, r *http.Request) {
 	filePath := r.URL.Query().Get("path")
 	if filePath == "" {
@@ -1117,657 +743,4 @@ func isSubpath(path, root string) bool {
 		return false
 	}
 	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
-}
-
-func handleSearchPage(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	query := q.Get("q")
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, locFrom(r).renderSearchPage(strings.Join(providerHomes, ", "), query))
-}
-
-// exportSafePermalinks rewrites turn permalinks for standalone files:
-// ?turn=N resolves through the server's query handling, which a
-// downloaded HTML file doesn't have, so a saved export would carry
-// dead links. The in-document anchor #turn-N points at the same
-// panel. The match is unambiguous: user content is HTML-escaped
-// (quotes become &#34;), so this exact byte sequence is only ever
-// emitted by renderTurnEvidence itself.
-func exportSafePermalinks(html string) string {
-	return strings.ReplaceAll(html, `class="te-permalink" href="?turn=`, `class="te-permalink" href="#turn-`)
-}
-
-func handleAPIExport(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/api/export/")
-	parts := strings.SplitN(path, "/", 2)
-	if len(parts) != 2 {
-		http.NotFound(w, r)
-		return
-	}
-
-	projectName, sessionID := parts[0], parts[1]
-	session, err := sessionProvider.FindSession(projectName, sessionID)
-	if err != nil || session == nil {
-		http.NotFound(w, r)
-		return
-	}
-
-	fullSession, err := sessionProvider.ParseSession(session.FilePath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	format := r.URL.Query().Get("format")
-	if format == "" {
-		format = "json"
-	}
-	brief := r.URL.Query().Get("brief") == "1"
-	if brief {
-		fullSession = render.BriefSession(fullSession)
-	}
-
-	switch format {
-	case "json":
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=session-%s.json", truncate(sessionID, 8)))
-		_ = json.NewEncoder(w).Encode(fullSession)
-	case "html":
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=session-%s.html", truncate(sessionID, 8)))
-		page := locFrom(r).renderSessionPage(fullSession, projectName, nil, 0, true, true, true, "light", trace.Analyze(fullSession).Turns, "")
-		fmt.Fprint(w, exportSafePermalinks(page))
-	case "md", "markdown":
-		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=session-%s.md", truncate(sessionID, 8)))
-		fmt.Fprint(w, exportMarkdown(fullSession))
-	case "org":
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=session-%s.org", truncate(sessionID, 8)))
-		fmt.Fprint(w, exportOrg(fullSession))
-	case "txt", "text":
-		// CLI-style export matching /export format
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		filename := generateExportFilename(fullSession)
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filename))
-		fmt.Fprint(w, exportTxt(fullSession))
-	default:
-		http.Error(w, "Invalid format", http.StatusBadRequest)
-	}
-}
-
-func handleAPISearch(w http.ResponseWriter, r *http.Request) {
-	l := locFrom(r)
-	rawQuery := strings.TrimSpace(r.URL.Query().Get("q"))
-	if rawQuery == "" {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
-		return
-	}
-
-	providerFilter, query := parseProviderQuery(rawQuery)
-	query = strings.ToLower(query)
-
-	if query == "" && providerFilter != "" {
-		query = ""
-	}
-
-	projects, err := sessionProvider.DiscoverProjects()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	type searchResult struct {
-		URL       string `json:"url"`
-		Summary   string `json:"summary"`
-		Project   string `json:"project"`
-		Provider  string `json:"provider,omitempty"`
-		Time      string `json:"time"`
-		Type      string `json:"type"`
-		Snippet   string `json:"snippet"`
-		MessageID string `json:"message_id,omitempty"`
-		Priority  int    `json:"priority"`
-	}
-
-	var results []searchResult
-	maxResults := 30
-
-	for _, p := range projects {
-		projDisplay := parser.GetProjectDisplayName(p.EncodedName)
-		projPath := parser.DecodePath(p.EncodedName)
-
-		// Skip project-level results when provider filter is active (projects span providers)
-		if providerFilter == "" && query != "" {
-			if strings.EqualFold(p.EncodedName, query) || strings.Contains(p.EncodedName, query) {
-				results = append(results, searchResult{
-					URL:      fmt.Sprintf("/project/%s", p.EncodedName),
-					Summary:  projDisplay,
-					Project:  projDisplay,
-					Type:     "project",
-					Priority: 0,
-				})
-			}
-
-			if strings.Contains(strings.ToLower(projPath), query) && !strings.Contains(p.EncodedName, query) {
-				results = append(results, searchResult{
-					URL:      fmt.Sprintf("/project/%s", p.EncodedName),
-					Summary:  projDisplay,
-					Project:  projDisplay,
-					Type:     "project",
-					Snippet:  projPath,
-					Priority: 1,
-				})
-			}
-		}
-
-		for _, s := range p.Sessions {
-			if providerFilter != "" && s.Provider != providerFilter {
-				continue
-			}
-
-			// No text query but provider filter: show all matching sessions
-			if query == "" {
-				results = append(results, searchResult{
-					URL:      fmt.Sprintf("/session/%s/%s", p.EncodedName, s.ID),
-					Summary:  truncateSummary(s.Summary, 80),
-					Project:  projDisplay,
-					Provider: s.Provider,
-					Time:     l.age(s.StartTime),
-					Type:     "session",
-					Priority: 1,
-				})
-				continue
-			}
-
-			if strings.EqualFold(s.ID, query) || strings.HasPrefix(strings.ToLower(s.ID), query) {
-				results = append(results, searchResult{
-					URL:      fmt.Sprintf("/session/%s/%s", p.EncodedName, s.ID),
-					Summary:  truncateSummary(s.Summary, 80),
-					Project:  projDisplay,
-					Provider: s.Provider,
-					Time:     l.age(s.StartTime),
-					Type:     "session",
-					Priority: 0,
-				})
-				continue
-			}
-
-			if strings.Contains(strings.ToLower(s.Summary), query) {
-				results = append(results, searchResult{
-					URL:      fmt.Sprintf("/session/%s/%s", p.EncodedName, s.ID),
-					Summary:  truncateSummary(s.Summary, 80),
-					Project:  projDisplay,
-					Provider: s.Provider,
-					Time:     l.age(s.StartTime),
-					Type:     "session",
-					Priority: 2,
-				})
-				continue
-			}
-
-			if len(results) < maxResults {
-				fullSession, err := sessionProvider.ParseSession(s.FilePath)
-				if err != nil {
-					continue
-				}
-				snippet, msgID := searchSessionContent(fullSession, query)
-				if snippet != "" {
-					url := fmt.Sprintf("/session/%s/%s", p.EncodedName, s.ID)
-					if msgID != "" {
-						url += "#msg-" + msgID
-					}
-					results = append(results, searchResult{
-						URL:       url,
-						Summary:   truncateSummary(s.Summary, 60),
-						Project:   projDisplay,
-						Provider:  s.Provider,
-						Time:      l.age(s.StartTime),
-						Type:      "message",
-						Snippet:   snippet,
-						MessageID: msgID,
-						Priority:  3,
-					})
-				}
-			}
-		}
-	}
-
-	// Search memory files
-	if query != "" && len(results) < maxResults {
-		memData := loadMemories()
-		allMemFiles := make([]MemoryFile, 0)
-		allMemFiles = append(allMemFiles, memData.Global...)
-		allMemFiles = append(allMemFiles, memData.Rules...)
-		for _, p := range memData.Projects {
-			allMemFiles = append(allMemFiles, p.Files...)
-		}
-		allMemFiles = append(allMemFiles, memData.CodexMem...)
-
-		for _, f := range allMemFiles {
-			if providerFilter != "" && f.Provider != providerFilter {
-				continue
-			}
-			nameMatch := strings.Contains(strings.ToLower(f.Name), query)
-			contentMatch := false
-			snippet := ""
-			if !nameMatch && len(results) < maxResults {
-				content, err := os.ReadFile(f.FilePath)
-				if err == nil && strings.Contains(strings.ToLower(string(content)), query) {
-					contentMatch = true
-					snippet = extractSnippet(string(content), query, 60)
-				}
-			}
-			if nameMatch || contentMatch {
-				prio := 1
-				if contentMatch && !nameMatch {
-					prio = 3
-				}
-				results = append(results, searchResult{
-					URL:      "/memory#" + sanitizeID(f.Name),
-					Summary:  f.Name,
-					Project:  filepath.Base(filepath.Dir(filepath.Dir(f.FilePath))),
-					Provider: f.Provider,
-					Type:     "memory",
-					Snippet:  snippet,
-					Priority: prio,
-				})
-			}
-		}
-	}
-
-	// Sort by priority then time
-	sort.Slice(results, func(i, j int) bool {
-		if results[i].Priority != results[j].Priority {
-			return results[i].Priority < results[j].Priority
-		}
-		return i < j
-	})
-
-	// Limit results
-	if len(results) > maxResults {
-		results = results[:maxResults]
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
-}
-
-// No truncation - return full summary
-func truncateSummary(s string, n int) string {
-	return s
-}
-
-// searchSessionContent returns (snippet, messageID) for first match
-func searchSessionContent(s *parser.Session, query string) (string, string) {
-	allMsgs := flattenMessages(s.RootMessages)
-	for _, msg := range allMsgs {
-		for _, block := range msg.Content {
-			if block.Type == "text" {
-				lower := strings.ToLower(block.Text)
-				if strings.Contains(lower, query) {
-					return extractSnippet(block.Text, query, 60), msg.UUID
-				}
-			}
-			if block.Type == "tool_use" {
-				if inputJSON, err := json.Marshal(block.ToolInput); err == nil {
-					if strings.Contains(strings.ToLower(string(inputJSON)), query) {
-						return fmt.Sprintf("[%s] %s", block.ToolName, extractSnippet(string(inputJSON), query, 40)), msg.UUID
-					}
-				}
-			}
-			if block.Type == "tool_result" {
-				resultStr := fmt.Sprintf("%v", block.ToolResult)
-				if strings.Contains(strings.ToLower(resultStr), query) {
-					return extractSnippet(resultStr, query, 60), msg.UUID
-				}
-			}
-		}
-	}
-	return "", ""
-}
-
-func extractSnippet(text, query string, maxLen int) string {
-	lower := strings.ToLower(text)
-	idx := strings.Index(lower, query)
-	if idx == -1 {
-		return ""
-	}
-	start := idx - 20
-	if start < 0 {
-		start = 0
-	}
-	end := idx + len(query) + maxLen - 20
-	if end > len(text) {
-		end = len(text)
-	}
-	snippet := text[start:end]
-	snippet = strings.ReplaceAll(snippet, "\n", " ")
-	if start > 0 {
-		snippet = "..." + snippet
-	}
-	if end < len(text) {
-		snippet = snippet + "..."
-	}
-	return snippet
-}
-
-func flattenMessages(messages []*parser.Message) []*parser.Message {
-	var result []*parser.Message
-	var flatten func(msgs []*parser.Message)
-	flatten = func(msgs []*parser.Message) {
-		for _, msg := range msgs {
-			result = append(result, msg)
-			if len(msg.Children) > 0 {
-				flatten(msg.Children)
-			}
-		}
-	}
-	flatten(messages)
-	return result
-}
-
-func filterMainConversation(msgs []*parser.Message) []*parser.Message {
-	out := make([]*parser.Message, 0, len(msgs))
-	for _, m := range msgs {
-		if !m.IsSidechain {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-func exportMarkdown(s *parser.Session) string {
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("# Session %s\n\n", s.ID))
-	b.WriteString(fmt.Sprintf("**Started:** %s\n\n", s.StartTime.Format("2006-01-02 15:04:05")))
-	b.WriteString(fmt.Sprintf("**Messages:** %d | **Tools:** %d\n\n---\n\n", s.Stats.MessageCount, s.Stats.ToolCalls))
-
-	// Flatten and export with proper hierarchy based on Kind
-	allMsgs := flattenMessages(s.RootMessages)
-	for _, msg := range allMsgs {
-		exportMessageMd(&b, msg)
-	}
-	return b.String()
-}
-
-func exportMessageMd(b *strings.Builder, msg *parser.Message) {
-	// Use Kind for proper formatting, not depth-based indentation
-	switch msg.Kind {
-	case parser.KindCompactSummary:
-		b.WriteString("---\n## ◇ CONTEXT COMPACTED\n\n")
-	case parser.KindUserPrompt:
-		b.WriteString(fmt.Sprintf("## ▶ USER (%s)\n\n", msg.Timestamp.Format("15:04:05")))
-	case parser.KindCommand:
-		b.WriteString(fmt.Sprintf("## ⌘ %s (%s)\n\n", msg.CommandName, msg.Timestamp.Format("15:04:05")))
-		if msg.CommandArgs != "" {
-			b.WriteString(msg.CommandArgs + "\n\n")
-		}
-		return
-	case parser.KindMeta:
-		b.WriteString(fmt.Sprintf("> *System Instructions* (%s)\n\n", msg.Timestamp.Format("15:04:05")))
-	case parser.KindAssistant:
-		b.WriteString(fmt.Sprintf("### ● ASSISTANT (%s)\n\n", msg.Timestamp.Format("15:04:05")))
-	case parser.KindToolResult:
-		// Tool results are inline, no header
-	default:
-		b.WriteString(fmt.Sprintf("### %s (%s)\n\n", msg.Type, msg.Timestamp.Format("15:04:05")))
-	}
-
-	for _, block := range msg.Content {
-		switch block.Type {
-		case "text":
-			b.WriteString(block.Text + "\n\n")
-		case "thinking":
-			b.WriteString("> *∴ Thinking...*\n\n")
-		case "tool_use":
-			b.WriteString(fmt.Sprintf("#### ● %s\n\n", block.ToolName))
-			if block.ToolInput != nil {
-				if inputJSON, err := json.MarshalIndent(block.ToolInput, "", "  "); err == nil {
-					b.WriteString("```json\n" + string(inputJSON) + "\n```\n\n")
-				}
-			}
-		case "tool_result":
-			result := fmt.Sprintf("%v", block.ToolResult)
-			b.WriteString("```\n" + result + "\n```\n\n")
-		}
-	}
-}
-
-func exportOrg(s *parser.Session) string {
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("#+TITLE: Session %s\n", s.ID))
-	b.WriteString(fmt.Sprintf("#+DATE: %s\n\n", s.StartTime.Format("2006-01-02")))
-
-	// Flatten and export with proper hierarchy based on Kind
-	allMsgs := flattenMessages(s.RootMessages)
-	for _, msg := range allMsgs {
-		exportMessageOrg(&b, msg)
-	}
-	return b.String()
-}
-
-func exportMessageOrg(b *strings.Builder, msg *parser.Message) {
-	// Use Kind for proper formatting, max 3 levels
-	switch msg.Kind {
-	case parser.KindCompactSummary:
-		b.WriteString("* ◇ CONTEXT COMPACTED\n")
-	case parser.KindUserPrompt:
-		b.WriteString(fmt.Sprintf("* ▶ USER [%s]\n", msg.Timestamp.Format("15:04:05")))
-	case parser.KindCommand:
-		b.WriteString(fmt.Sprintf("* ⌘ %s [%s]\n", msg.CommandName, msg.Timestamp.Format("15:04:05")))
-		if msg.CommandArgs != "" {
-			b.WriteString(msg.CommandArgs + "\n")
-		}
-		return
-	case parser.KindMeta:
-		b.WriteString(fmt.Sprintf("** System Instructions [%s]\n", msg.Timestamp.Format("15:04:05")))
-	case parser.KindAssistant:
-		b.WriteString(fmt.Sprintf("** ● ASSISTANT [%s]\n", msg.Timestamp.Format("15:04:05")))
-	case parser.KindToolResult:
-		// Tool results inline
-	default:
-		b.WriteString(fmt.Sprintf("** %s [%s]\n", msg.Type, msg.Timestamp.Format("15:04:05")))
-	}
-
-	for _, block := range msg.Content {
-		switch block.Type {
-		case "text":
-			b.WriteString(block.Text + "\n")
-		case "thinking":
-			b.WriteString("/∴ Thinking.../\n")
-		case "tool_use":
-			b.WriteString(fmt.Sprintf("*** ● %s\n", block.ToolName))
-			if block.ToolInput != nil {
-				if inputJSON, err := json.MarshalIndent(block.ToolInput, "", "  "); err == nil {
-					b.WriteString("#+BEGIN_SRC json\n" + string(inputJSON) + "\n#+END_SRC\n")
-				}
-			}
-		case "tool_result":
-			result := fmt.Sprintf("%v", block.ToolResult)
-			b.WriteString("#+BEGIN_EXAMPLE\n" + result + "\n#+END_EXAMPLE\n")
-		}
-	}
-}
-
-// generateExportFilename creates a filename matching /export CLI style
-// Format: YYYY-MM-DD-first-words-of-summary.txt
-func generateExportFilename(s *parser.Session) string {
-	date := s.StartTime.Format("2006-01-02")
-	summary := strings.ToLower(s.Summary)
-	// Remove special characters, keep only alphanumeric and spaces
-	var clean strings.Builder
-	for _, r := range summary {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == ' ' {
-			clean.WriteRune(r)
-		}
-	}
-	words := strings.Fields(clean.String())
-	if len(words) > 6 {
-		words = words[:6]
-	}
-	slug := strings.Join(words, "-")
-	if len(slug) > 50 {
-		slug = slug[:50]
-	}
-	if slug == "" {
-		slug = "session"
-	}
-	return fmt.Sprintf("%s-%s.txt", date, slug)
-}
-
-// exportTxt exports session in CLI-style text format
-func exportTxt(s *parser.Session) string {
-	var b strings.Builder
-
-	// Header like CLI export
-	b.WriteString("\n")
-	b.WriteString(" * ▐▛███▜▌ *   ccx sessions\n")
-	b.WriteString("* ▝▜█████▛▘ *\n")
-	b.WriteString(" *  ▘▘ ▝▝  *\n")
-	b.WriteString("\n")
-
-	allMsgs := flattenMessages(s.RootMessages)
-	for _, msg := range allMsgs {
-		exportMessageTxt(&b, msg)
-	}
-	return b.String()
-}
-
-func exportMessageTxt(b *strings.Builder, msg *parser.Message) {
-	switch msg.Kind {
-	case parser.KindCompactSummary:
-		b.WriteString("══════════════════ Conversation compacted ═════════════════\n\n")
-	case parser.KindUserPrompt:
-		b.WriteString(fmt.Sprintf("> %s\n\n", getFirstTextContent(msg)))
-	case parser.KindCommand:
-		b.WriteString(fmt.Sprintf("> %s %s\n\n", msg.CommandName, msg.CommandArgs))
-	case parser.KindMeta:
-		// Skip meta in text export
-	case parser.KindAssistant:
-		b.WriteString("● " + getFirstTextContent(msg) + "\n\n")
-		for _, block := range msg.Content {
-			if block.Type == "tool_use" {
-				preview := ""
-				if m, ok := block.ToolInput.(map[string]any); ok {
-					if p, ok := m["pattern"].(string); ok {
-						preview = p
-					} else if p, ok := m["command"].(string); ok {
-						preview = p
-					} else if p, ok := m["file_path"].(string); ok {
-						preview = p
-					}
-				}
-				b.WriteString(fmt.Sprintf("● %s(%s)\n", block.ToolName, preview))
-			}
-		}
-	case parser.KindToolResult:
-		// Skip standalone tool results
-	}
-}
-
-func getFirstTextContent(msg *parser.Message) string {
-	for _, block := range msg.Content {
-		if block.Type == "text" && block.Text != "" {
-			return block.Text
-		}
-	}
-	return ""
-}
-
-func (l loc) age(t time.Time) string {
-	if t.IsZero() {
-		return l.T("time.na")
-	}
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return l.T("time.just_now")
-	case d < time.Hour:
-		return l.T("time.age_min", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return l.T("time.age_hour", int(d.Hours()))
-	case d < 7*24*time.Hour:
-		return l.T("time.age_day", int(d.Hours()/24))
-	default:
-		return t.Format("2006-01-02")
-	}
-}
-
-func handleInsights(w http.ResponseWriter, r *http.Request) {
-	reports, err := insight.ListReports()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	theme := r.URL.Query().Get("theme")
-	if theme == "" {
-		theme = config.Theme()
-	}
-
-	l := locFrom(r)
-	var b strings.Builder
-	b.WriteString(l.pageHeader(l.T("title.insights"), theme))
-	b.WriteString(l.renderTopNav("", ""))
-	b.WriteString(`<div class="layout">`)
-	b.WriteString(l.renderSidebar("insights"))
-	b.WriteString(`<main class="main-content">`)
-	b.WriteString(`<div class="page-header"><h1>` + html.EscapeString(l.T("nav.insights")) + `</h1></div>`)
-
-	if len(reports) == 0 {
-		b.WriteString(`<p style="color:#6b7280;padding:24px">` + l.T("insights.empty_markup") + `</p>`)
-	} else {
-		th := `style="text-align:left;padding:6px 8px;border-bottom:2px solid #e5e5e0;font-size:11px;text-transform:uppercase;color:#6b7280"`
-		thRight := `style="text-align:right;padding:6px 8px;border-bottom:2px solid #e5e5e0;font-size:11px;text-transform:uppercase;color:#6b7280"`
-		b.WriteString(`<table style="width:100%;border-collapse:collapse;font-size:13px">`)
-		b.WriteString(`<tr><th ` + th + `>` + html.EscapeString(l.T("insights.report")) + `</th>`)
-		b.WriteString(`<th ` + th + `>` + html.EscapeString(l.T("insights.scope")) + `</th>`)
-		b.WriteString(`<th ` + thRight + `>` + html.EscapeString(l.T("insights.size")) + `</th>`)
-		b.WriteString(`<th ` + th + `>` + html.EscapeString(l.T("insights.created")) + `</th></tr>`)
-		for _, rpt := range reports {
-			size := fmt.Sprintf("%.0fKB", float64(rpt.Size)/1024)
-			b.WriteString(fmt.Sprintf(`<tr style="cursor:pointer" onclick="location='/insights/%s'">`,
-				rpt.Name))
-			b.WriteString(fmt.Sprintf(`<td style="padding:6px 8px;border-bottom:1px solid var(--border)"><a href="/insights/%s" style="color:var(--primary);text-decoration:none">%s</a></td>`,
-				rpt.Name, rpt.Name))
-			b.WriteString(fmt.Sprintf(`<td style="padding:6px 8px;border-bottom:1px solid var(--border)">%s</td>`, rpt.Scope))
-			b.WriteString(fmt.Sprintf(`<td style="text-align:right;padding:6px 8px;border-bottom:1px solid var(--border);font-family:monospace">%s</td>`, size))
-			b.WriteString(fmt.Sprintf(`<td style="padding:6px 8px;border-bottom:1px solid var(--border)">%s</td>`, l.age(rpt.CreatedAt)))
-			b.WriteString(`</tr>`)
-		}
-		b.WriteString(`</table>`)
-	}
-
-	b.WriteString(`</main></div>`)
-	b.WriteString(renderFooter())
-	b.WriteString(`</body></html>`)
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, b.String())
-}
-
-func handleInsightView(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(r.URL.Path, "/insights/")
-	if name == "" || strings.Contains(name, "..") || strings.Contains(name, "/") {
-		http.NotFound(w, r)
-		return
-	}
-	path := filepath.Join(insight.InsightsDir(), name)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	// Headers are already sent; a failed body write has no recovery
-	// path beyond dropping the connection, which the server does.
-	_, _ = w.Write(data)
 }

@@ -2,5 +2,5 @@ package web
 
 import "embed"
 
-//go:embed static/*
-var staticFS embed.FS
+//go:embed static templates
+var assets embed.FS

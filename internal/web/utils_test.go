@@ -99,67 +99,6 @@ func TestFormatTokens(t *testing.T) {
 	}
 }
 
-func TestTruncatePath(t *testing.T) {
-	tests := []struct {
-		path   string
-		maxLen int
-		want   string
-	}{
-		{"/short", 20, "/short"},
-		{"/very/long/path/to/file.go", 15, "...h/to/file.go"},
-		{"", 10, ""},
-	}
-	for _, tt := range tests {
-		got := truncatePath(tt.path, tt.maxLen)
-		if got != tt.want {
-			t.Errorf("truncatePath(%q, %d) = %q, want %q", tt.path, tt.maxLen, got, tt.want)
-		}
-	}
-}
-
-func TestIsActiveTool(t *testing.T) {
-	active := []string{"Write", "Edit", "Bash", "Task", "TodoWrite", "Skill", "NotebookEdit", "KillShell", "AskUserQuestion"}
-	passive := []string{"Read", "Grep", "Glob", "Agent", "WebSearch"}
-
-	for _, name := range active {
-		if !isActiveTool(name) {
-			t.Errorf("isActiveTool(%q) = false, want true", name)
-		}
-	}
-	for _, name := range passive {
-		if isActiveTool(name) {
-			t.Errorf("isActiveTool(%q) = true, want false", name)
-		}
-	}
-}
-
-func TestCompactToolPreview(t *testing.T) {
-	tests := []struct {
-		name  string
-		tool  string
-		input any
-		want  string
-	}{
-		{"read file", "Read", map[string]any{"file_path": "/tmp/foo.go"}, "/tmp/foo.go"},
-		{"write file", "Write", map[string]any{"file_path": "/tmp/bar.go"}, "/tmp/bar.go"},
-		{"edit file", "Edit", map[string]any{"file_path": "/tmp/baz.go"}, "/tmp/baz.go"},
-		{"grep pattern", "Grep", map[string]any{"pattern": "TODO"}, "/TODO/"},
-		{"glob pattern", "Glob", map[string]any{"pattern": "**/*.go"}, "**/*.go"},
-		{"bash command", "Bash", map[string]any{"command": "ls -la"}, "$ ls -la"},
-		{"non-map input", "Bash", "string-input", ""},
-		{"nil input", "Bash", nil, ""},
-		{"empty map fallback", "Unknown", map[string]any{"key": "val"}, "key=val"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := compactToolPreview(tt.tool, tt.input)
-			if got != tt.want {
-				t.Errorf("compactToolPreview(%q, %v) = %q, want %q", tt.tool, tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestExtractSnippet(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -180,78 +119,6 @@ func TestExtractSnippet(t *testing.T) {
 				t.Errorf("extractSnippet(%q, %q, %d) = %q", tt.text, tt.query, tt.maxLen, got)
 			}
 		})
-	}
-}
-
-func TestSearchSessionContent(t *testing.T) {
-	session := &parser.Session{
-		RootMessages: []*parser.Message{
-			{
-				UUID:    "u1",
-				Kind:    parser.KindUserPrompt,
-				Type:    "user",
-				Content: []parser.ContentBlock{{Type: "text", Text: "Fix the authentication bug"}},
-			},
-			{
-				UUID:    "a1",
-				Kind:    parser.KindAssistant,
-				Type:    "assistant",
-				Content: []parser.ContentBlock{{Type: "text", Text: "I found the issue in auth.go"}},
-			},
-		},
-	}
-
-	snippet, uuid := searchSessionContent(session, "authentication")
-	if snippet == "" {
-		t.Error("expected snippet for matching query")
-	}
-	if uuid != "u1" {
-		t.Errorf("uuid = %q, want u1", uuid)
-	}
-
-	snippet, uuid = searchSessionContent(session, "nonexistent-xyz")
-	if snippet != "" || uuid != "" {
-		t.Error("expected empty for non-matching query")
-	}
-}
-
-func TestSearchSessionContentToolUse(t *testing.T) {
-	session := &parser.Session{
-		RootMessages: []*parser.Message{
-			{
-				UUID: "a1",
-				Kind: parser.KindAssistant,
-				Type: "assistant",
-				Content: []parser.ContentBlock{
-					{Type: "tool_use", ToolName: "Bash", ToolInput: map[string]any{"command": "grep -r findme ."}},
-				},
-			},
-		},
-	}
-
-	snippet, uuid := searchSessionContent(session, "findme")
-	if snippet == "" || uuid != "a1" {
-		t.Errorf("expected to find query in tool input, got snippet=%q uuid=%q", snippet, uuid)
-	}
-}
-
-func TestSearchSessionContentToolResult(t *testing.T) {
-	session := &parser.Session{
-		RootMessages: []*parser.Message{
-			{
-				UUID: "tr1",
-				Kind: parser.KindToolResult,
-				Type: "user",
-				Content: []parser.ContentBlock{
-					{Type: "tool_result", ToolResult: "found matching line in config.go"},
-				},
-			},
-		},
-	}
-
-	snippet, uuid := searchSessionContent(session, "config.go")
-	if snippet == "" || uuid != "tr1" {
-		t.Errorf("expected to find query in tool result, got snippet=%q uuid=%q", snippet, uuid)
 	}
 }
 
@@ -365,11 +232,11 @@ func TestExportMessageTxtAssistantWithTools(t *testing.T) {
 }
 
 func TestFormatAge(t *testing.T) {
-	if defaultLoc().age(time.Time{}) != "N/A" {
-		t.Error("zero time should be N/A")
+	if defaultLoc().age(time.Time{}) != "no date" {
+		t.Error("a missing time should say so")
 	}
-	if got := defaultLoc().age(time.Now().Add(-30 * time.Second)); got != "just now" {
-		t.Errorf("30s ago = %q, want just now", got)
+	if got := defaultLoc().age(time.Now().Add(-30 * time.Second)); got != "now" {
+		t.Errorf("30s ago = %q, want now", got)
 	}
 	if got := defaultLoc().age(time.Now().Add(-5 * time.Minute)); !contains(got, "m ago") {
 		t.Errorf("5m ago = %q, want Xm ago", got)
@@ -382,102 +249,6 @@ func TestFormatAge(t *testing.T) {
 	}
 	if got := defaultLoc().age(time.Now().Add(-30 * 24 * time.Hour)); contains(got, "ago") {
 		t.Errorf("30d ago = %q, want date format", got)
-	}
-}
-
-func TestFormatRelativeTime(t *testing.T) {
-	if formatRelativeTime(time.Time{}) != "" {
-		t.Error("zero time should be empty")
-	}
-	if got := formatRelativeTime(time.Now().Add(-10 * time.Second)); got != "just now" {
-		t.Errorf("10s ago = %q, want just now", got)
-	}
-	if got := formatRelativeTime(time.Now().Add(-1 * time.Minute)); got != "1 min ago" {
-		t.Errorf("1m ago = %q, want 1 min ago", got)
-	}
-	if got := formatRelativeTime(time.Now().Add(-5 * time.Minute)); got != "5 mins ago" {
-		t.Errorf("5m ago = %q, want 5 mins ago", got)
-	}
-	if got := formatRelativeTime(time.Now().Add(-1 * time.Hour)); got != "1 hour ago" {
-		t.Errorf("1h ago = %q, want 1 hour ago", got)
-	}
-	if got := formatRelativeTime(time.Now().Add(-3 * time.Hour)); got != "3 hours ago" {
-		t.Errorf("3h ago = %q, want 3 hours ago", got)
-	}
-	if got := formatRelativeTime(time.Now().Add(-24 * time.Hour)); got != "yesterday" {
-		t.Errorf("1d ago = %q, want yesterday", got)
-	}
-	if got := formatRelativeTime(time.Now().Add(-3 * 24 * time.Hour)); got != "3 days ago" {
-		t.Errorf("3d ago = %q, want 3 days ago", got)
-	}
-}
-
-func TestSplitByCompactBoundaries(t *testing.T) {
-	msgs := []*parser.Message{
-		{UUID: "u1", Kind: parser.KindUserPrompt},
-		{UUID: "a1", Kind: parser.KindAssistant},
-		{UUID: "c1", Kind: parser.KindCompactSummary},
-		{UUID: "u2", Kind: parser.KindUserPrompt},
-		{UUID: "a2", Kind: parser.KindAssistant},
-	}
-	sections := splitByCompactBoundaries(msgs)
-	if len(sections) != 2 {
-		t.Fatalf("expected 2 sections, got %d", len(sections))
-	}
-	if len(sections[0]) != 2 {
-		t.Errorf("first section: %d messages, want 2", len(sections[0]))
-	}
-	if sections[1][0].Kind != parser.KindCompactSummary {
-		t.Error("second section should start with compact boundary")
-	}
-}
-
-func TestSplitByCompactBoundariesEmpty(t *testing.T) {
-	sections := splitByCompactBoundaries(nil)
-	if len(sections) != 0 {
-		t.Errorf("expected 0 sections, got %d", len(sections))
-	}
-}
-
-func TestSplitByCompactBoundariesNoCompaction(t *testing.T) {
-	msgs := []*parser.Message{
-		{UUID: "u1", Kind: parser.KindUserPrompt},
-		{UUID: "a1", Kind: parser.KindAssistant},
-	}
-	sections := splitByCompactBoundaries(msgs)
-	if len(sections) != 1 {
-		t.Fatalf("expected 1 section, got %d", len(sections))
-	}
-}
-
-func TestSplitByUserPrompts(t *testing.T) {
-	msgs := make([]*parser.Message, 0)
-	for i := 0; i < 15; i++ {
-		kind := parser.KindAssistant
-		if i%3 == 0 {
-			kind = parser.KindUserPrompt
-		}
-		msgs = append(msgs, &parser.Message{Kind: kind})
-	}
-	sections := splitByUserPrompts(msgs, 5)
-	if len(sections) < 2 {
-		t.Fatalf("expected at least 2 sections for 15 messages with chunk=5, got %d", len(sections))
-	}
-	for i, s := range sections {
-		if len(s) == 0 {
-			t.Errorf("section %d is empty", i)
-		}
-	}
-}
-
-func TestSplitByUserPromptsSmall(t *testing.T) {
-	msgs := []*parser.Message{
-		{Kind: parser.KindUserPrompt},
-		{Kind: parser.KindAssistant},
-	}
-	sections := splitByUserPrompts(msgs, 100)
-	if len(sections) != 1 {
-		t.Fatalf("small message list should be 1 section, got %d", len(sections))
 	}
 }
 

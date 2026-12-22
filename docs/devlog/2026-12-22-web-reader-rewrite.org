@@ -1,0 +1,57 @@
+* [2026-12-22] Dev Log: The web UI becomes a reader        :WEB:DESIGN:
+
+** Context
+The web UI had grown by addition. The start page was a directory of
+folder names. A session was one string-built page of every block, 10 MB
+for a three-turn session. Its outline repeated tool names, a toolbar
+floated over the text, and the first run was a blank tab until the whole
+store was read (44 s on 14 GB). Tailwind came from a CDN, against this
+repo's own rule.
+
+** Decision
+Rewrite =internal/web= instead of restyling it. The rules are in
+=docs/design/0011-reader.md=. Two choices carry the rest:
+
+- The page does not segment a session itself. It follows =internal/trace=
+  so a step has one address, =3.4=, in the outline, the URL, a copied
+  link, =ccx trace= and a recap.
+- The page is the conversation. What a call returned is evidence, and it
+  loads when its step is opened.
+
+** What the shared address found
+Comparing the page with the trace, step by step, over a real store turned
+up defects that were not in the web UI:
+
+- =ccx trace= ended a turn at an automatic compaction and dropped the work
+  after it, cost included. On one session: $25.50 reported, $44.10 spent.
+- Subagents were paired with calls by order. Two that finished out of
+  order swapped places.
+- The session list left subagents out of the cost. =ccx insight= did too,
+  while its schema says they fold together.
+- Every parse cache was keyed on the main transcript, so a subagent that
+  went on writing was shown as it had been.
+- "Files edited" held shell fragments.
+
+** Rejected
+- A restyle of the old templates. The size, the outline and the pairing
+  were in the structure.
+- A front-end framework. The page needs keyboard handling, lazy loading
+  and one event stream; that is one file of plain JavaScript.
+- =content-visibility= for long sessions. It broke jumping to a step and
+  the end of the page. Loading results on demand made it unnecessary.
+
+** Validation
+- 1,979 real sessions, 55,293 steps: the page and the trace agree on
+  every step address.
+- 467 real sessions with subagents: the list, the session page and the
+  trace agree on cost.
+- The largest session on hand (12,548 messages, 3,358 steps) shows its
+  title at 0.3 s and is readable at 2.8 s.
+- A browser run covers keys, find, deep links, live growth, export and
+  widths 1440, 1000 and 390, with no console errors and no request to
+  another host.
+
+** Known limits
+- 51 of 1,661 subagents match no call. They are listed as unattached.
+- The first run after an upgrade reads every session again.
+- The largest session is still 6.5 MB of HTML, nearly all of it its text.

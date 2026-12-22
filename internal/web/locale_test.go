@@ -23,19 +23,19 @@ func TestIndexPage_ChineseQuery(t *testing.T) {
 	body := w.Body.String()
 	for _, want := range []string{
 		`lang="zh-CN"`,
-		"项目",
+		"工作区",
 		"会话",
 		"设置",
 		"简体中文",
 		`id="lang-switch"`,
-		`window.CCX_LOCALE="zh-CN"`,
+		`window.CCX={locale:"zh-CN"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("Chinese index missing %q", want)
 		}
 	}
-	if strings.Contains(body, "<h1>Projects</h1>") {
-		t.Error("Chinese index still has English Projects heading")
+	if strings.Contains(body, ">Workspaces<") {
+		t.Error("Chinese index still has an English heading")
 	}
 	// Browser translation stays available for languages ccx does not ship.
 	for _, unwanted := range []string{`translate="no"`, "notranslate"} {
@@ -44,8 +44,8 @@ func TestIndexPage_ChineseQuery(t *testing.T) {
 		}
 	}
 	// Only the keys client JS reads are inlined, not the whole catalog.
-	if strings.Contains(body, `"nav.projects"`) || !strings.Contains(body, `"js.copy"`) {
-		t.Error("CCX_I18N should carry js.* keys only")
+	if strings.Contains(body, `"nav.sessions"`) || strings.Contains(body, `"side.workspaces"`) || !strings.Contains(body, `"n_matches"`) {
+		t.Error("the page script should get the js.* strings and no others")
 	}
 
 	cookies := w.Result().Cookies()
@@ -69,8 +69,8 @@ func TestIndexPage_AcceptLanguage(t *testing.T) {
 	w := httptest.NewRecorder()
 	handleIndex(w, req)
 
-	if !strings.Contains(w.Body.String(), "项目") {
-		t.Error("Accept-Language zh-CN should render 项目")
+	if !strings.Contains(w.Body.String(), "工作区") {
+		t.Error("Accept-Language zh-CN should render 工作区")
 	}
 }
 
@@ -85,10 +85,10 @@ func TestIndexPage_CookieBeatsAcceptLanguage(t *testing.T) {
 	handleIndex(w, req)
 
 	body := w.Body.String()
-	if !strings.Contains(body, "<h1>Projects</h1>") {
+	if !strings.Contains(body, ">Workspaces<") {
 		t.Error("cookie en should keep English heading")
 	}
-	if strings.Contains(body, "<h1>项目</h1>") {
+	if strings.Contains(body, ">工作区<") {
 		t.Error("cookie en should not render Chinese heading")
 	}
 }
@@ -102,7 +102,7 @@ func TestSessionsPage_Chinese(t *testing.T) {
 	handleSessionsPage(w, req)
 
 	body := w.Body.String()
-	for _, want := range []string{"会话", "全部提供方", "更多筛选"} {
+	for _, want := range []string{"会话", "全部", "不限时间", "最新优先"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("Chinese sessions page missing %q", want)
 		}
@@ -117,7 +117,7 @@ func TestDefaultLocaleStaysEnglish(t *testing.T) {
 	w := httptest.NewRecorder()
 	handleIndex(w, req)
 
-	if !strings.Contains(w.Body.String(), "<h1>Projects</h1>") {
+	if !strings.Contains(w.Body.String(), ">Workspaces<") {
 		t.Error("default locale should stay English")
 	}
 }

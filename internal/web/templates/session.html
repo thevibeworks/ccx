@@ -1,0 +1,54 @@
+{{define "session-bar"}}{{$p := .}}{{with .Data}}<header class="bar">
+{{template "mark" $p}}
+<button type="button" class="btn icon only-narrow" data-act="outline" aria-label="{{$p.T "session.outline"}}">&#9776;</button>
+<div class="crumbs">{{if $p.Export}}<span class="crumb">{{.Workspace}}</span>{{else}}<a class="crumb" href="{{.WsHref}}" title="{{if .WsParent}}{{.WsParent}}/{{end}}{{.Workspace}}">{{.Workspace}}</a>{{end}}<span class="crumb-title" id="crumb-title">{{.Title}}</span><span class="live-word" id="live"{{if not .Live}} hidden{{end}}><i class="live"></i>{{$p.T "sessions.live"}}</span></div>
+<span class="seg" id="read-seg" role="group" aria-label="{{$p.T "read.label"}}"><button type="button" data-read="all">{{$p.T "read.all"}}</button><button type="button" data-read="answers" title="b">{{$p.T "read.answers"}}</button></span>
+{{if not $p.Export}}<form class="barfind" id="find-form" role="search"><input type="search" id="find" value="{{.Find}}" placeholder="{{$p.T "find.placeholder"}}" aria-label="{{$p.T "find.placeholder"}}" autocomplete="off"></form>
+<button type="button" class="btn" data-act="details" aria-expanded="false" title="i">{{$p.T "details.open"}}</button>{{end}}
+<div class="menu-wrap"><button type="button" class="btn icon" data-menu="menu" aria-expanded="false" aria-label="{{$p.T "nav.more"}}">&#8943;</button>
+<div class="menu" id="menu" hidden>
+{{if not $p.Export}}<button type="button" class="menu-item" data-star="{{.ID}}" data-project="{{.Project}}" aria-pressed="{{.Starred}}"><span class="off">{{$p.T "sessions.star"}}</span><span class="on">{{$p.T "sessions.unstar"}}</span> <kbd>s</kbd></button>
+<button type="button" class="menu-item" data-act="copy-link">{{$p.T "menu.copy_link"}} <kbd>y</kbd></button>
+{{if .Resume}}<button type="button" class="menu-item" data-copy="{{.Resume}}">{{$p.T "menu.copy_resume"}}</button>{{end}}
+<button type="button" class="menu-item" data-copy="{{.ID}}">{{$p.T "menu.copy_id"}} <span class="num">{{.Short}}</span></button>
+<hr><p class="menu-label">{{$p.T "menu.export"}}</p><div class="menu-grid">{{range .Exports}}<a href="{{.Href}}" download>{{.Label}}</a>{{end}}</div><hr>{{end}}
+{{template "menu-common" $p}}</div></div>
+</header>{{end}}{{end}}
+
+{{define "session-open"}}{{template "open" .}}{{template "session-bar" .}}
+{{$p := .}}{{with .Data}}<div id="wait" class="wait"><h1>{{.Title}}</h1><p>{{$p.T "session.reading" .Size}}</p><div class="bones">{{range $i, $_ := $p.Bones}}<i></i>{{end}}</div></div>{{end}}
+{{end}}
+
+{{define "session-failed"}}<style>#wait{display:none}</style><div class="blank"><h1>{{.T "session.failed"}}</h1><p class="num">{{.Data}}</p></div>{{template "close" .}}{{end}}
+
+{{define "session-main"}}{{$p := .}}{{with .Data}}
+{{.Tape}}
+<div class="cols reading-cols">
+<nav class="side" id="outline" aria-label="{{$p.T "session.outline"}}"><div id="hits" hidden></div><div id="toc">{{.Outline}}</div></nav>
+<main id="reading" tabindex="-1"><div class="measure">
+<div class="title"><h1 id="title">{{.Title}}</h1><p class="facts" id="facts">{{range .Facts}}<span{{if .Tip}} title="{{.Tip}}"{{end}}>{{.Value}}</span>{{end}}</p></div>
+<div id="turns">{{.Body}}</div>
+{{if not .HasNav}}<div class="blank"><h1>{{$p.T "session.empty"}}</h1></div>{{end}}
+</div></main>
+<aside id="evidence" aria-label="{{$p.T "details.open"}}" hidden></aside>
+</div>
+<button type="button" id="new-turns" hidden></button>{{end}}{{end}}
+
+{{define "session-body"}}<style>#wait{display:none}</style>
+{{template "session-main" .}}{{with .Data}}
+<script type="application/json" id="session">{"project":{{.Project}},"id":{{.ID}},"live":{{.Live}},"target":{{.Target}},"find":{{.Find}},"last":{{.Last}},"openWork":{{.OpenWork}}}</script>{{end}}
+{{template "close" .}}{{end}}
+
+{{define "export.html"}}{{template "open" .}}{{template "session-bar" .}}{{template "session-main" .}}{{template "close" .}}{{end}}
+
+{{define "details"}}{{$p := .}}{{with .Data}}
+<div class="panel-head"><h2>{{$p.T "details.open"}}</h2><button type="button" class="btn icon" data-act="details" aria-label="{{$p.T "common.close"}}">&#215;</button></div>
+<section><dl class="facts-list">{{range .Tokens}}<dt>{{.Label}}</dt><dd{{if .Tip}} title="{{.Tip}}"{{end}}>{{.Value}}</dd>{{end}}</dl>{{if .NoPrice}}<p class="none">{{.NoPrice}}</p>{{end}}</section>
+{{if .Costs}}<section><h3>{{$p.T "details.by_turn"}}</h3><ol class="bars long">{{range .Costs}}<li><a href="#turn-{{.Key}}" title="{{.Tokens}}"><span class="n">{{.Key}}</span><span class="t">{{.Title}}</span><span class="num">{{.Cost}}</span><i style="width:{{printf "%.1f" .Share}}%"></i></a></li>{{end}}</ol></section>{{end}}
+{{if .Failed}}<section><h3>{{$p.T "details.failed"}} <span class="n">{{len .Failed}}</span></h3><ul class="refs long">{{range .Failed}}<li><a href="#step-{{.Key}}"><span class="n">{{.Key}}</span><span class="t">{{.Tool}} {{.Arg}}</span></a></li>{{end}}</ul></section>{{end}}
+{{if .Files}}<section><h3>{{$p.T "details.files"}} <span class="n">{{len .Files}}</span></h3><ul class="refs long">{{range .Files}}<li><a href="#step-{{.Last}}" title="{{.Path}}"><span class="t">{{.Name}} <small>{{.Dir}}</small></span><span class="num">{{len .At}}</span></a></li>{{end}}</ul>{{if .ReadN}}<p class="none">{{$p.N "details.only_read" .ReadN}}</p>{{end}}</section>{{end}}
+{{if .Agents}}<section><h3>{{$p.T "details.agents"}} <span class="n">{{len .Agents}}</span></h3><ul class="refs long">{{range .Agents}}<li><a href="#agent-{{$p.ID .ID}}"><span class="t">{{if .Type}}{{.Type}} {{end}}<small>{{$p.Clip .Task}}</small></span><span class="num">{{if .Cost}}{{$p.Cost .Cost}}{{end}}</span></a></li>{{end}}</ul></section>{{end}}
+<section id="related"><h3>{{$p.T "details.related"}}</h3><button type="button" class="btn" data-related="{{.Related}}">{{$p.T "details.find_related"}}</button></section>
+<section><h3>{{$p.T "details.about"}}</h3><dl class="facts-list">{{range .Facts}}<dt>{{.Label}}</dt><dd{{if .Tip}} title="{{.Tip}}"{{end}}>{{.Value}}</dd>{{end}}</dl>{{if .Memory}}<p><a href="{{.MemHref}}">{{$p.T "nav.memory"}} {{len .Memory}}</a></p>{{end}}</section>
+<section><h3>{{$p.T "details.legend"}}</h3><ul class="legend"><li><i class="said"></i>{{$p.T "tape.said"}}</li><li><i class="look"></i>{{$p.T "tape.look"}}</li><li><i class="ran"></i>{{$p.T "tape.ran"}}</li><li><i class="edit"></i>{{$p.T "tape.edit"}}</li><li><i class="agents"></i>{{$p.T "tape.agents"}}</li><li><i class="x"></i>{{$p.T "tape.failed"}}</li><li><i class="s"></i>{{$p.T "tape.stopped"}}</li></ul></section>
+{{end}}{{end}}

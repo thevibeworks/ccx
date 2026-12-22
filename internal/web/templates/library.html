@@ -1,0 +1,50 @@
+{{define "memory.html"}}{{template "open" .}}{{template "bar" .}}{{$p := .}}{{with .Data}}
+<div class="cols library">
+<aside class="side" id="outline">{{if .Scope}}<p class="tally">{{.Scope}} <a href="/memory">{{$p.T "memory.show_all"}}</a></p>{{end}}
+<input type="search" id="ws-filter" placeholder="{{$p.T "memory.filter"}}" aria-label="{{$p.T "memory.filter"}}" autocomplete="off">
+{{range .Groups}}<div class="doc-group"><div class="side-head"><h2>{{.Name}}</h2></div><ul class="places">{{range .Files}}<li><a href="{{.Href}}" title="{{tilde .FilePath}}"{{if .On}} aria-current="true"{{end}}><span class="t">{{.Name}}{{if .From}} <small>{{.From}}</small>{{end}}</span></a></li>{{end}}</ul></div>{{end}}
+</aside>
+<main class="doc" id="reading">{{if .Doc}}{{with .Doc}}<div class="measure"><div class="title"><h1>{{.Name}}</h1><p class="facts"><span>{{.Group}}</span><span>{{.Provider}}</span><span>{{.Size}}</span><span title="{{$p.T "memory.modified"}}">{{.Modified}}</span></p><p class="path num">{{.Path}}</p>
+<p class="doc-tools"><button type="button" class="btn only-narrow" data-act="outline">{{$p.T "memory.documents"}}</button><span class="seg"><button type="button" data-doc="read" aria-pressed="true">{{$p.T "memory.read"}}</button><button type="button" data-doc="source" aria-pressed="false">{{$p.T "memory.source"}}</button></span><button type="button" class="btn" data-copy="{{.Source}}">{{$p.T "common.copy"}}</button></p></div>
+<div class="md" id="doc-read">{{safe .Body}}</div><pre class="source" id="doc-source" hidden>{{.Source}}</pre></div>{{end}}
+{{else}}<div class="blank"><h1>{{$p.T "memory.empty"}}</h1><p>{{$p.T "memory.empty_note"}}</p></div>{{end}}</main>
+</div>{{end}}{{template "close" .}}{{end}}
+
+{{define "insights.html"}}{{template "open" .}}{{template "bar" .}}{{$p := .}}
+<main class="single">
+<h1>{{.T "nav.insights"}}</h1><p class="lede">{{.T "insights.note"}}</p>
+{{if .Data}}<table class="plain"><thead><tr><th>{{.T "insights.report"}}</th><th>{{.T "insights.scope"}}</th><th class="r">{{.T "insights.size"}}</th><th class="r">{{.T "insights.created"}}</th></tr></thead><tbody>
+{{range .Data}}<tr><td><a href="{{.Href}}">{{.Name}}</a></td><td>{{.Scope}}</td><td class="r num">{{.Size}}</td><td class="r num" title="{{.Stamp}}">{{.Made}}</td></tr>{{end}}</tbody></table>
+{{else}}<p>{{.T "insights.empty"}}</p>{{end}}
+<p class="cmdline"><code>ccx insight --scope week --all</code><button type="button" class="btn" data-copy="ccx insight --scope week --all">{{.T "common.copy"}}</button></p>
+</main>{{template "close" .}}{{end}}
+
+{{define "search.html"}}{{template "open" .}}{{template "bar" .}}
+<main class="single search" id="search" data-q="{{.Data}}">
+<form action="/search" role="search"><input type="search" name="q" id="q" value="{{.Data}}" placeholder="{{.T "search.placeholder"}}" aria-label="{{.T "search.placeholder"}}" autocomplete="off" autofocus></form>
+<p class="tally" id="search-state">{{if not .Data}}{{.T "search.hint"}}{{end}}</p>
+<div class="found"><div id="results"></div><aside class="beside"><section id="found-places" hidden><h2>{{.T "side.workspaces"}} <span class="n"></span></h2><ul class="refs"></ul></section><section id="found-memory" hidden><h2>{{.T "nav.memory"}} <span class="n"></span></h2><ul class="refs"></ul></section></aside></div>
+</main>{{template "close" .}}{{end}}
+
+{{define "file-list"}}{{range .}}<details class="file-row" data-file="{{.Full}}"><summary><b>{{.Name}}</b> <span class="num">{{.Path}}</span></summary><div class="body"></div></details>{{end}}{{end}}
+
+{{define "kv-list"}}<dl class="facts-list wide">{{range .}}<dt>{{.Key}}</dt><dd>{{.Value}}</dd>{{end}}</dl>{{end}}
+
+{{define "settings.html"}}{{template "open" .}}{{template "bar" .}}{{$p := .}}{{with .Data}}
+<main class="single settings">
+<h1>{{$p.T "nav.settings"}}</h1><p class="lede">{{$p.T "settings.note"}}</p>
+<section><h2>{{$p.T "settings.providers"}}</h2><table class="plain"><tbody>{{range .Sources}}<tr><td><b>{{.Name}}</b></td><td class="num">{{.Home}}</td><td class="{{.Class}}">{{.State}}</td><td class="r num">{{.Sessions}}</td></tr>{{end}}</tbody></table></section>
+<section><h2>{{$p.T "settings.ccx_config"}}</h2>{{template "kv-list" .CCX}}</section>
+{{if .Claude}}<section><h2>{{$p.T "settings.claude_global"}}</h2>{{template "kv-list" .Claude}}</section>{{end}}
+{{if .Permissions}}<section><h2>{{$p.T "settings.permissions"}}</h2>{{template "kv-list" .Permissions}}</section>{{end}}
+{{if .Env}}<section><h2>{{$p.T "settings.environment"}}</h2>{{template "kv-list" .Env}}</section>{{end}}
+{{if .Plugins}}<section><h2>{{$p.T "settings.plugins"}} <span class="n">{{len .Plugins}}</span></h2><ul class="names">{{range .Plugins}}<li>{{.}}</li>{{end}}</ul></section>{{end}}
+{{if .Config}}<section><h2>{{$p.T "settings.config_files"}} <span class="n">{{len .Config}}</span></h2>{{template "file-list" .Config}}</section>{{end}}
+{{if .Agents}}<section><h2>{{$p.T "settings.agents"}} <span class="n">{{len .Agents}}</span></h2>{{template "file-list" .Agents}}</section>{{end}}
+{{if .Skills}}<section><h2>{{$p.T "settings.skills"}} <span class="n">{{len .Skills}}</span></h2>{{template "file-list" .Skills}}</section>{{end}}
+</main>{{end}}{{template "close" .}}{{end}}
+
+{{define "notfound.html"}}{{template "open" .}}{{template "bar" .}}{{$p := .}}{{with .Data}}
+<main class="single notfound"><h1>{{.Heading}}</h1>{{if .Detail}}<p class="lede">{{.Detail}}</p>{{end}}
+<pre class="source">{{.URL}}</pre><p>{{$p.T "notfound.note"}}</p>
+<p class="doc-tools"><a class="btn primary" href="/">{{$p.T "notfound.all"}}</a><a class="btn" href="/search">{{$p.T "notfound.search"}}</a><a class="btn" href="{{.Report}}" target="_blank" rel="noopener noreferrer">{{$p.T "notfound.report"}}</a></p></main>{{end}}{{template "close" .}}{{end}}

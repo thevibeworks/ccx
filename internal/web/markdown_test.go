@@ -57,7 +57,7 @@ func TestRenderMarkdown_RendersH2Heading(t *testing.T) {
 	// Server-side renderMarkdown must emit a div.md-h2 when the input
 	// starts with "## ". Before this fix, the line was wrapped in <p>.
 	out := renderMarkdown("## Summary\nSome text below")
-	if !strings.Contains(out, `class="md-h2"`) {
+	if !strings.Contains(out, `md-h2"`) || !strings.Contains(out, `aria-level="2"`) {
 		t.Errorf("renderMarkdown should emit md-h2 for '## Summary', got: %s", out)
 	}
 	if !strings.Contains(out, `>Summary<`) {
@@ -92,8 +92,8 @@ func TestRenderMarkdown_HeadingsKeepBoldAndCode(t *testing.T) {
 
 func TestRenderMarkdown_RendersList(t *testing.T) {
 	out := renderMarkdown("- first item\n- second item")
-	if !strings.Contains(out, `class="md-li"`) {
-		t.Errorf("expected md-li class in list rendering, got: %s", out)
+	if strings.Count(out, "<li>") != 2 || !strings.Contains(out, "<ul>") {
+		t.Errorf("expected a real list with two items, got: %s", out)
 	}
 	if !strings.Contains(out, `first item`) || !strings.Contains(out, `second item`) {
 		t.Errorf("expected list items in output, got: %s", out)

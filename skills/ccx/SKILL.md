@@ -15,7 +15,7 @@ ccx
 │   └── --provider cc|cx|gx       # Filter by provider
 │   └── --search QUERY            # Search summaries
 │   └── --after DATE              # After date (YYYY-MM-DD)
-│   └── --sort time|messages|prompts  # Sort order (prompts = human-turn count)
+│   └── --sort time|messages|prompts|cost  # Sort order (prompts = human-turn count)
 │   └── --goal SLUG               # Filter by launch-receipt goal (deva --goal)
 ├── view [session]                # View session in terminal
 │   └── --brief                   # Conversation only
@@ -203,17 +203,18 @@ ccx web --no-open         # Don't open browser
 ```
 
 Features:
-- Project/session browser with multi-provider merge
-- Provider filter dropdown (All / Claude Code / Codex / Grok)
-- Memory file inspector (per-project, expandable with fmt/raw/copy)
-- Collapsible thinking/tool blocks
-- In-session search with filter chips
-- Brief export (conversation-only)
-- Dark/light theme toggle
-- Keyboard navigation (j/k, /, gg/G, d for theme)
-- Global search (sessions + memory files)
-- Session stats (tokens, messages, tools)
-- Settings page (provider status, config inspection)
+- `/` lists every session: title, prompt, workspace, model, cost
+  (subagents included). Filter by text, provider, date, workspace;
+  sort by cost, messages, prompts, tokens
+- `/session/<project>/<id>?turn=3.4` opens turn 3, step 4, the same
+  address `ccx trace` prints. Give the human this link when you cite
+- "Answers" shows only asks and final answers; Details holds cost by
+  turn, failed calls, files edited, agents, related sessions
+- Find in session and `/search` look inside messages, calls, results
+  and subagents, and label each match with its kind
+- `/memory` reads CLAUDE.md, AGENTS.md and memory files; `/settings`
+  shows sources and configuration with credentials masked
+- Press `?` for the keys
 
 ## Search
 

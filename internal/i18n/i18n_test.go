@@ -54,7 +54,7 @@ func TestChineseLooksChinese(t *testing.T) {
 	// A few chrome strings must actually be Simplified Chinese, not
 	// leftover English. Product names and format tokens stay Latin.
 	zh := Catalog(ZhCN)
-	for _, key := range []string{"nav.projects", "nav.sessions", "settings.heading", "search.heading", "session.outline"} {
+	for _, key := range []string{"side.workspaces", "nav.sessions", "nav.settings", "nav.search_all", "session.outline"} {
 		if !containsHan(zh[key]) {
 			t.Errorf("%s = %q, want Han characters", key, zh[key])
 		}
@@ -72,25 +72,25 @@ func containsHan(s string) bool {
 
 func TestTFallbackAndFormat(t *testing.T) {
 	en := For(En)
-	if got := en.T("nav.projects"); got != "Projects" {
-		t.Errorf("en nav.projects = %q", got)
+	if got := en.T("side.workspaces"); got != "Workspaces" {
+		t.Errorf("en side.workspaces = %q", got)
 	}
-	if got := en.T("projects.stats", 3, 10); got != "3 projects / 10 sessions" {
-		t.Errorf("en projects.stats = %q", got)
+	if got := en.T("sessions.shown", "3", "10"); got != "3 of 10 shown" {
+		t.Errorf("en sessions.shown = %q", got)
 	}
 
 	zh := For("zh")
 	if zh.Code() != ZhCN {
 		t.Errorf("For(zh) code = %q, want %s", zh.Code(), ZhCN)
 	}
-	if got := zh.T("nav.projects"); got != "项目" {
-		t.Errorf("zh nav.projects = %q", got)
+	if got := zh.T("side.workspaces"); got != "工作区" {
+		t.Errorf("zh side.workspaces = %q", got)
 	}
-	if got := zh.T("projects.stats", 3, 10); !strings.Contains(got, "3") || !strings.Contains(got, "项目") {
-		t.Errorf("zh projects.stats = %q", got)
+	if got := zh.T("sessions.shown", "3", "10"); !strings.Contains(got, "3") || !strings.Contains(got, "已显示") {
+		t.Errorf("zh sessions.shown = %q", got)
 	}
 
-	if got := For("nope").T("nav.projects"); got != "Projects" {
+	if got := For("nope").T("side.workspaces"); got != "Workspaces" {
 		t.Errorf("unknown locale should fall back to English, got %q", got)
 	}
 	if got := For(ZhCN).T("does.not.exist"); got != "does.not.exist" {

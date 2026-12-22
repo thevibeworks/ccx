@@ -46,6 +46,10 @@ func Init(dataDir string) error {
 	return migrate()
 }
 
+// Ready reports whether the database is open. ccx works without one:
+// there are just no stars.
+func Ready() bool { return db != nil }
+
 func migrate() error {
 	schema := `
 	CREATE TABLE IF NOT EXISTS stars (
