@@ -182,8 +182,8 @@ func writeSessionHeaderFacts(b *strings.Builder, session *parser.Session) {
 	if stats.ToolCalls > 0 {
 		parts = append(parts, fmt.Sprintf("**Tool calls:** %d", stats.ToolCalls))
 	}
-	if stats.CostUSD > 0 {
-		parts = append(parts, fmt.Sprintf("**Total cost:** $%.4f", stats.CostUSD))
+	if cost := stats.AllIn().CostUSD; cost > 0 {
+		parts = append(parts, fmt.Sprintf("**Total cost:** $%.4f", cost))
 	}
 	if session.Model != "" {
 		parts = append(parts, "**Model:** `"+session.Model+"`")

@@ -10,33 +10,41 @@ Opens a browser at `localhost:8080`. That's it.
 
 ## Screenshots
 
-![Projects](screenshots/ccx-projects.jpeg)
+Every session, titled by what it was about:
 
-![Live Mode](screenshots/ccx-live.jpeg)
+![The session list](screenshots/ccx-sessions.png)
+
+A session reads as a conversation. Each step's work is one line:
+
+![A session](screenshots/ccx-session.png)
 
 <details>
 <summary>More screenshots</summary>
 
-![Session Info](screenshots/ccx-session-info.jpeg)
+A step opened, with Details beside it:
 
-![Export](screenshots/ccx-export.jpg)
+![An opened step](screenshots/ccx-step.png)
 
-![Settings](screenshots/ccx-settings.jpeg)
+"Answers" leaves the asks and what came of them:
+
+![Answers only](screenshots/ccx-answers.png)
 
 </details>
+
+The sessions shown are made up.
 
 ## What it does
 
 ccx reads session files from `~/.claude/`, `~/.codex/`, and `~/.grok/` and gives you a fast, keyboard-driven interface to browse them.
 
 - **Multi-provider** — Claude Code + Codex + Grok sessions merged by project, with provider badges
-- **Two-panel navigation** — Projects → Sessions → Conversation tree
-- **Global sessions** — `/sessions` lists every session across projects; filter by text/provider/project/model/date, group by project/day/provider/model, sort by recency/messages/prompts/tokens
-- **Live tail** — Watch active sessions update in real-time
-- **In-session search** — Filter by User, Response, Tools, Agents, Thinking
+- **One list** — every session across workspaces, titled by what it was about; filter by text/provider/workspace/date, group by day/workspace/provider/model, sort by recency/messages/prompts/tokens/cost
+- **Reads as a conversation** — your asks, the agent's words, and one line per step for the work between them ("Read 4 files, ran 2 commands") that opens in place; "Answers" hides the work
+- **Live** — an active session grows as you read, and waits if you scrolled away
+- **Find and search** — in one session or in all of them: messages, calls, results, thinking and subagents, each match labelled
 - **Memory inspector** — View CLAUDE.md, MEMORY.md, AGENTS.md per project
 - **Export shapes** — HTML, Markdown, Org-mode; `--shape brief` strips tool noise, `--shape human` emits only the human's numbered, citable turns
-- **Turn evidence** — per-turn review panel in the web UI (steps, tools, edited files, failed calls, cost) numbered identically to `ccx trace`, with `?turn=N` deep links
+- **Evidence** — cost by turn, failed calls, edited files and agents beside the text; steps are numbered as in `ccx trace`, and `?turn=3.4` opens turn 3, step 4
 - **Runner bridge** — `ccx run <skill> --agent claude|codex|grok` executes a bundled skill through your installed agent CLI, with `--dry-run` disclosure and a session receipt
 - **Context trace** — `ccx trace` emits evidence for Context Folding
 - **Time-sliced logs** — `ccx log` cuts through long-running session JSONL by timestamp
@@ -44,7 +52,7 @@ ccx reads session files from `~/.claude/`, `~/.codex/`, and `~/.grok/` and gives
 - **The human's profile** — `ccx me` reads only what you typed (prompt history, which outlives session cleanup): working hours, streaks and breaks, rewinds and resends, workspaces held per day, any phrase trended by month with `--term`
 - **Provider filter** — `--provider cc`, `cx`, or `gx` on any command
 - **Date filter** — `--after 2026-03-01 --before 2026-04-01`
-- **Keyboard shortcuts** — `j/k` scroll, `/` search, `z` fold, `r` refresh, `d` theme
+- **Keyboard** — `/` find, `j/k` next and previous, `Enter` open, `Esc` close, `d` theme, `?` for the rest
 
 Single binary, zero dependencies, read-only. Never touches your session files.
 
@@ -99,7 +107,7 @@ ccx doctor                       # Check setup
 
 ```yaml
 # ~/.config/ccx/config.yaml
-theme: dark
+theme: system            # system | dark | light
 locale: auto             # auto | en | zh-CN
 show_thinking: collapsed
 default_format: html

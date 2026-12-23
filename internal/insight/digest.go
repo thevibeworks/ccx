@@ -323,10 +323,11 @@ func BuildReport(bundle *sessionlog.Bundle, lookup SessionLookup, includeRecords
 		}
 		d.Model = s.Model
 		d.Summary = s.Summary
-		d.Tokens = s.Stats.TotalTokens()
-		d.CostUSD = s.Stats.CostUSD
-		d.UnpricedTokens = s.Stats.UnpricedTokens
-		d.CostStatus = s.Stats.CostStatus()
+		used := s.Stats.AllIn() // a session and its subagents are one session here
+		d.Tokens = used.TotalTokens()
+		d.CostUSD = used.CostUSD
+		d.UnpricedTokens = used.UnpricedTokens
+		d.CostStatus = used.CostStatus()
 		if d.Workspace == "" && s.CWD != "" {
 			d.Workspace = s.CWD
 			d.Project = s.ProjectName

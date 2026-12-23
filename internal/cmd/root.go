@@ -115,7 +115,7 @@ func initConfig() {
 	viper.SetDefault("claude_code_home", config.DefaultClaudeHome())
 	viper.SetDefault("codex_home", config.DefaultCodexHome())
 	viper.SetDefault("grok_home", config.DefaultGrokHome())
-	viper.SetDefault("theme", "dark")
+	viper.SetDefault("theme", "system")
 	viper.SetDefault("locale", "auto")
 	viper.SetDefault("rendering.syntax_highlight", true)
 	viper.SetDefault("rendering.show_thinking", "collapsed")

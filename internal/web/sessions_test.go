@@ -81,7 +81,7 @@ func TestHandleSessionsPage_GroupByProject(t *testing.T) {
 	handleSessionsPage(w, req)
 
 	body := w.Body.String()
-	if !strings.Contains(body, "sgroup-head") {
+	if strings.Count(body, `class="group-head"`) != 2 {
 		t.Fatal("grouped view missing group headers")
 	}
 	// Project group headers link to the project page.
@@ -89,7 +89,7 @@ func TestHandleSessionsPage_GroupByProject(t *testing.T) {
 		t.Error("project group header should link to /project/-proj-alpha")
 	}
 	// Grouping by project drops the redundant project cell from rows.
-	if strings.Contains(body, `class="srow-project"`) {
+	if strings.Contains(body, `<span class="c-ws"><a`) {
 		t.Error("project-grouped rows should not repeat the project cell")
 	}
 }
@@ -104,8 +104,8 @@ func TestHandleSessionsPage_GroupByDay(t *testing.T) {
 
 	body := w.Body.String()
 	// Two sessions on different days: two group headers.
-	if strings.Count(body, "sgroup-head\"") < 2 {
-		t.Errorf("expected 2 day groups, body has %d sgroup-head", strings.Count(body, "sgroup-head\""))
+	if n := strings.Count(body, `class="group-head"`); n != 2 {
+		t.Errorf("day groups = %d, want 2", n)
 	}
 }
 
@@ -134,7 +134,7 @@ func TestHandleSessionsPage_EmptyState(t *testing.T) {
 	w := httptest.NewRecorder()
 	handleSessionsPage(w, req)
 
-	if !strings.Contains(w.Body.String(), "No sessions match") {
+	if !strings.Contains(w.Body.String(), "No session matches") {
 		t.Error("zero-result view missing empty state")
 	}
 }
@@ -236,7 +236,7 @@ func TestGroupSessions_ProviderModeAndAggregates(t *testing.T) {
 			Stats: parser.SessionStats{InputTokens: 1, OutputTokens: 1, MessageCount: 1}}},
 	}
 
-	groups := groupSessions(entries, "provider")
+	groups := defaultLoc().group(entries, "provider", 0)
 	if len(groups) != 2 {
 		t.Fatalf("groups = %d, want 2", len(groups))
 	}
@@ -247,8 +247,10 @@ func TestGroupSessions_ProviderModeAndAggregates(t *testing.T) {
 	if groups[0].Label != "Claude Code" {
 		t.Errorf("label = %q, want Claude Code", groups[0].Label)
 	}
-	if len(groups[0].Entries) != 2 || groups[0].Tokens != 122 {
-		t.Errorf("claude group entries=%d tokens=%d, want 2/122", len(groups[0].Entries), groups[0].Tokens)
+	// The window cuts what is shown, never what the group adds up to.
+	cut := defaultLoc().group(entries, "provider", 1)
+	if len(cut[0].Shown) != 1 || len(cut[0].Entries) != 2 {
+		t.Errorf("claude group shown=%d entries=%d, want 1/2", len(cut[0].Shown), len(cut[0].Entries))
 	}
 	if !groups[0].Latest.Equal(now) {
 		t.Errorf("claude group latest = %v, want %v", groups[0].Latest, now)
@@ -264,7 +266,7 @@ func TestGroupSessions_ProviderFixedOrderBeatsRecency(t *testing.T) {
 		{Session: &parser.Session{ID: "c", Provider: "claude-code", EndTime: now.Add(-2 * time.Hour)}},
 	}
 
-	groups := groupSessions(entries, "provider")
+	groups := defaultLoc().group(entries, "provider", 0)
 	got := []string{groups[0].Key, groups[1].Key, groups[2].Key}
 	want := []string{"claude-code", "codex", "grok"}
 	for i := range want {
@@ -274,17 +276,18 @@ func TestGroupSessions_ProviderFixedOrderBeatsRecency(t *testing.T) {
 	}
 }
 
-func TestMatchesSearch_SummaryOrIDPrefix(t *testing.T) {
-	s := &parser.Session{ID: "019F6528-abcd", Summary: "Fix session lookup recovery"}
+func TestMatchesSearch_TitleSummaryOrIDPrefix(t *testing.T) {
+	s := &parser.Session{ID: "019F6528-abcd", Summary: "Fix session lookup recovery", Title: "Recovery work"}
 	cases := []struct {
 		q    string
 		want bool
 	}{
 		{"", true},
-		{"lookup", true}, // summary substring
-		{"LOOKUP", true}, // case-folded
-		{"019f65", true}, // ID prefix, case-folded
-		{"f6528", false}, // ID substring but not prefix
+		{"lookup", true},        // summary substring
+		{"LOOKUP", true},        // case-folded
+		{"recovery work", true}, // title
+		{"019f65", true},        // ID prefix, case-folded
+		{"f6528", false},        // ID substring but not prefix
 		{"unrelated", false},
 	}
 	for _, c := range cases {
@@ -294,67 +297,45 @@ func TestMatchesSearch_SummaryOrIDPrefix(t *testing.T) {
 	}
 }
 
-func TestHandleSessionsPage_ChipsAppearOnlyWhenFiltered(t *testing.T) {
+func TestHandleSessionsPage_FiltersComposeAndClear(t *testing.T) {
 	dir := setupMultiProjectDir(t)
 	setTestBackend(dir)
 
-	req := httptest.NewRequest("GET", "/sessions", nil)
-	w := httptest.NewRecorder()
-	handleSessionsPage(w, req)
-	if strings.Contains(w.Body.String(), `class="filter-chip"`) {
-		t.Error("unfiltered page should render no chips")
+	get := func(url string) string {
+		w := httptest.NewRecorder()
+		handleSessionsPage(w, httptest.NewRequest("GET", url, nil))
+		return w.Body.String()
 	}
-
-	req = httptest.NewRequest("GET", "/sessions?q=alpha&provider=claude-code", nil)
-	w = httptest.NewRecorder()
-	handleSessionsPage(w, req)
-	body := w.Body.String()
-	if !strings.Contains(body, `class="filter-chip"`) {
-		t.Fatal("filtered page missing chip row")
+	if strings.Contains(get("/sessions"), "Clear filters") {
+		t.Error("nothing is filtered, so there is nothing to clear")
 	}
-	if !strings.Contains(body, "q: <b>alpha</b>") {
-		t.Error("missing q chip")
-	}
-	if !strings.Contains(body, "provider: <b>Claude Code</b>") {
-		t.Error("missing provider chip with display name")
-	}
-	if !strings.Contains(body, `href="/sessions">Clear all</a>`) {
-		t.Error("missing Clear all link")
-	}
-	// Removing the q chip keeps the provider filter.
-	if !strings.Contains(body, "provider=claude-code") {
-		t.Error("chip removal URL should preserve the other filter")
+	body := get("/sessions?q=alpha&provider=claude-code")
+	for _, want := range []string{
+		`value="alpha"`, // the filter is where you typed it
+		"of 2 sessions", // and says what it leaves out
+		`href="/sessions">Clear filters</a>`,
+		"provider=claude-code&amp;q=alpha&amp;sort=cost", // sorting keeps both filters
+		"/search?q=alpha",                                // titles did not have it? look inside
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("filtered page missing %q", want)
+		}
 	}
 }
 
-func TestRenderSessionsFooter_Copy(t *testing.T) {
-	unfiltered := sessionsQuery{Limit: defaultSessionsLimit, SortBy: "time"}
-	filtered := sessionsQuery{Limit: defaultSessionsLimit, SortBy: "time", Search: "x"}
-
-	truncated := renderSessionsFooter(unfiltered, sessionsView{Shown: 100, MatchTotal: 2314})
-	for _, want := range []string{"Showing 100 of 2,314 sessions", "Show 500", "Show all 2,314 (slower)"} {
-		if !strings.Contains(truncated, want) {
-			t.Errorf("truncated footer missing %q in %q", want, truncated)
-		}
+func TestSessionsPage_SaysHowMuchIsShown(t *testing.T) {
+	dir := setupMultiProjectDir(t)
+	setTestBackend(dir)
+	w := httptest.NewRecorder()
+	handleSessionsPage(w, httptest.NewRequest("GET", "/sessions?limit=1", nil))
+	body := w.Body.String()
+	if !strings.Contains(body, "1 of 2 shown") || !strings.Contains(body, `href="/sessions?limit=0"`) {
+		t.Error("a cut list must say it is cut and offer the rest")
 	}
-	if strings.Contains(truncated, "matching") {
-		t.Error("unfiltered footer should not say matching")
-	}
-
-	complete := renderSessionsFooter(filtered, sessionsView{Shown: 42, MatchTotal: 42})
-	if !strings.Contains(complete, "Showing all 42 matching sessions") {
-		t.Errorf("complete footer = %q", complete)
-	}
-	if strings.Contains(complete, "Show all") || strings.Contains(complete, "Show 500") {
-		t.Error("complete footer should have no widen links")
-	}
-
-	small := renderSessionsFooter(filtered, sessionsView{Shown: 100, MatchTotal: 312})
-	if strings.Contains(small, "Show 500") {
-		t.Error("Show 500 is pointless when only 312 match")
-	}
-	if !strings.Contains(small, "Show all 312 (slower)") {
-		t.Errorf("small footer missing show-all: %q", small)
+	w = httptest.NewRecorder()
+	handleSessionsPage(w, httptest.NewRequest("GET", "/sessions", nil))
+	if strings.Contains(w.Body.String(), "2 of 2") {
+		t.Error("a whole list has nothing to say about its window")
 	}
 }
 
@@ -374,14 +355,14 @@ func TestSessionsPageURL_OverridesAndClears(t *testing.T) {
 		SortBy:  "tokens",
 		Limit:   defaultSessionsLimit,
 	}
-	got := sessionsPageURL(sq, "limit", "0")
+	got := sq.with("limit", "0")
 	for _, want := range []string{"q=fix", "group=day", "sort=tokens", "limit=0"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("url %q missing %q", got, want)
 		}
 	}
 
-	cleared := sessionsPageURL(sq, "group", "")
+	cleared := sq.with("group", "")
 	if strings.Contains(cleared, "group=") {
 		t.Errorf("url %q should have cleared group", cleared)
 	}

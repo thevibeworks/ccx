@@ -79,7 +79,7 @@ var configInitCmd = &cobra.Command{
 # claude_code_home: ~/.claude
 # codex_home: ~/.codex
 
-theme: dark              # dark | light | auto
+theme: system            # system | dark | light
 locale: auto             # auto | en | zh-CN
 
 rendering:

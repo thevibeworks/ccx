@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -350,7 +349,7 @@ func (m *Multi) ParseSession(filePath string) (*parser.Session, error) {
 
 	// Two-tier cache: in-memory LRU first (hot path), then disk cache
 	// (cold but still avoids re-parsing). Both invalidate on mtime+size
-	// mismatch so external edits to the session file are picked up.
+	// mismatch (subagent transcripts included, see parser.SourceStamp).
 	//
 	// The cache key is the ABSOLUTE path so two callers with different
 	// representations of the same file ("./a.jsonl" vs "/wd/a.jsonl")
@@ -361,12 +360,12 @@ func (m *Multi) ParseSession(filePath string) (*parser.Session, error) {
 
 	return m.cache.getOrLoad(absPath, func() (*parser.Session, error) {
 		// Memory miss — try disk if available before falling through
-		// to a live parse. Stat the source file once; reuse for both
+		// to a live parse. Stamp the source once; reuse for both
 		// disk lookup and the backend's cache write.
-		info, statErr := os.Stat(filePath)
+		mtime, size, statErr := parser.SourceStamp(filePath)
 
 		if m.disk != nil && statErr == nil {
-			if sess, hit := m.disk.get(absPath, info.ModTime(), info.Size()); hit {
+			if sess, hit := m.disk.get(absPath, mtime, size); hit {
 				return sess, nil
 			}
 		}
@@ -378,7 +377,7 @@ func (m *Multi) ParseSession(filePath string) (*parser.Session, error) {
 
 		// Persist to disk for next restart. Silently ignore write errors.
 		if m.disk != nil && statErr == nil {
-			m.disk.put(absPath, sess, info.ModTime(), info.Size())
+			m.disk.put(absPath, sess, mtime, size)
 		}
 
 		return sess, nil

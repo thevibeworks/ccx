@@ -7,8 +7,28 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Changed
+- **The web UI is rewritten.** The start page is every session, titled by what it was about, with workspaces beside it. A session reads as a conversation: your asks, the agent's words, and one line per step for the work in between, which opens in place. "Answers" leaves only asks and final answers. Steps carry the numbers `ccx trace` prints, and `?turn=3.4` opens turn 3, step 4. The rules are in `docs/design/0011-reader.md`, with a table of what was removed. Old URLs keep working.
+- The session page sends its frame first and fetches a step's calls and results when the step is opened. A three-turn session that was 10 MB is now 99 KB.
+- The first run shows its progress instead of a blank tab, and reads files in parallel.
+- Search streams results while it reads, looks inside calls, results, thinking and subagents, and ranks what was said above what was printed.
+- The default theme follows the system. It was dark. `theme: dark` keeps it.
+- **A session's cost includes its subagents**, in the list, `ccx sessions --json`, `ccx insight` and the text exports, as it already did in `ccx trace`. `sessions --json` adds `agents_cost_usd` for that part, and `title`. `tokens` includes subagents too.
+- Sessions are listed under their title: the name you gave them, else the one Claude Code gave them, else the first prompt (#46). `--search` matches both. `--sort cost` is new.
+
 ### Added
 - **Web UI Simplified Chinese.** The session viewer chrome — nav, sidebar, project/session lists, search, settings, memory, insights, session dock, info panel, 404 — is translated. Pick 中文 in the language switcher, pass `?lang=zh-CN`, set `locale: zh-CN` in `~/.config/ccx/config.yaml`, or let `Accept-Language` choose. English stays the default. Traditional Chinese is not a catalog yet.
+
+### Fixed
+- **`ccx trace` dropped the work after an automatic compaction.** Work that went on after the context was summarized belonged to no turn, so steps, errors, edits and cost went missing, and recaps built on the trace missed them too. It now stays in the turn being worked on, in a step of its own. Turn numbers do not change; steps after a compaction are new. On one session the trace went from $25.50 to $44.10.
+- The web UI loaded a stylesheet from a public CDN on every page. It loads nothing from another host now, and a test holds that for every page.
+- Subagents were paired with the calls that started them by order, so two that finished out of order swapped places. They are matched by id, or by their brief while running; one that matches nothing says so.
+- A session's page kept showing old subagent output while the main transcript was unchanged.
+- The settings page printed credentials from `env` in full. They are masked.
+- "Files edited" no longer lists shell fragments such as `$(basename` or the right side of an arrow function.
+- Sessions that began with a slash command or a pasted block were listed under wrapper text, or not listed.
+
+The parse cache format changes, so the first run reads every session once.
 
 ## [0.18.0] - 2026-10-17
 

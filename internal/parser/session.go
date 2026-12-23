@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -18,7 +19,8 @@ func ParseSession(filePath string) (*Session, error) {
 
 	var messages []*Message
 	var summaryFromFile string
-	var sessionSlug, sessionTitle, sessionVersion, sessionBranch, sessionCWD string
+	var titles sessionTitles
+	var sessionSlug, sessionVersion, sessionBranch, sessionCWD string
 	logicalParents := make(map[string]string) // compact_boundary UUID -> logical parent UUID
 	scanner := bufio.NewScanner(file)
 	buf := make([]byte, 0, 64*1024)
@@ -52,9 +54,7 @@ func ParseSession(filePath string) (*Session, error) {
 		if sessionCWD == "" && raw.CWD != "" {
 			sessionCWD = raw.CWD
 		}
-		if sessionTitle == "" && raw.AITitle != "" {
-			sessionTitle = raw.AITitle
-		}
+		titles.see(raw.CustomTitle, raw.AITitle)
 
 		if raw.Type == "system" && raw.Subtype == "compact_boundary" && raw.UUID != "" {
 			if parent := strings.TrimSpace(raw.LogicalParentUUID); parent != "" {
@@ -137,6 +137,9 @@ func ParseSession(filePath string) (*Session, error) {
 	sidechainMsgs := loadSidechainFiles(filePath)
 	if len(sidechainMsgs) > 0 {
 		stats.AgentSidechains += len(sidechainMsgs)
+		for _, msg := range sidechainMsgs {
+			stats.Agents.add(msg.Usage)
+		}
 		rootMessages = append(rootMessages, buildMessageTree(sidechainMsgs)...)
 	}
 
@@ -149,7 +152,7 @@ func ParseSession(filePath string) (*Session, error) {
 		RootMessages: rootMessages,
 		Stats:        stats,
 		Slug:         sessionSlug,
-		Title:        sessionTitle,
+		Title:        titles.best(),
 		Version:      sessionVersion,
 		GitBranch:    sessionBranch,
 		CWD:          sessionCWD,
@@ -456,18 +459,50 @@ func extractSummary(messages []*Message) string {
 			if block.Type != "text" || block.Text == "" {
 				continue
 			}
-			text := strings.TrimSpace(block.Text)
-			if text == "" || strings.HasPrefix(text, "<") {
-				continue
+			if line := promptHeadline(block.Text); line != "" {
+				return line
 			}
-			// Return first line only (no truncation)
-			if idx := strings.Index(text, "\n"); idx > 0 {
-				return text[:idx]
-			}
-			return text
 		}
 	}
+	command, worked := "", false
+	for _, msg := range messages {
+		worked = worked || msg.Kind == KindAssistant
+		if command == "" && msg.Kind == KindCommand {
+			command = strings.TrimSpace(msg.CommandName + " " + msg.CommandArgs)
+		}
+	}
+	if worked && command != "" {
+		return firstLine(command)
+	}
 	return "(no summary)"
+}
+
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(line)
+}
+
+// commandHeadline reads "/name args" out of a slash command record.
+func commandHeadline(text string) string {
+	name := extractCommandName(text)
+	if name == "" {
+		return ""
+	}
+	return firstLine(name + " " + extractCommandArgs(text))
+}
+
+// pastedTag is the wrapper Claude Code puts around pasted text. The tag
+// is markup; what it wraps is what the human sent.
+var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>`)
+
+// promptHeadline returns the first line a human wrote, or "" when the
+// text is a harness wrapper and nobody wrote it.
+func promptHeadline(text string) string {
+	text = strings.TrimSpace(pastedTag.ReplaceAllString(text, ""))
+	if text == "" || strings.HasPrefix(text, "<") {
+		return ""
+	}
+	return firstLine(text)
 }
 
 func parseToolUseResult(raw json.RawMessage) *SubAgentResultData {
@@ -484,9 +519,15 @@ func parseToolUseResult(raw json.RawMessage) *SubAgentResultData {
 	return &result
 }
 
+// isModel filters out "<synthetic>", which Claude Code records on
+// replies it wrote itself (an API error, an interrupt).
+func isModel(name string) bool {
+	return name != "" && !strings.HasPrefix(name, "<")
+}
+
 func extractModel(messages []*Message) string {
 	for _, msg := range messages {
-		if msg.Type == "assistant" && msg.Model != "" {
+		if msg.Type == "assistant" && isModel(msg.Model) {
 			return msg.Model
 		}
 	}
@@ -509,6 +550,28 @@ type SessionMeta struct {
 	GitBranch string
 	CWD       string
 	Model     string
+	Title     string
+}
+
+// sessionTitles collects the titles a session records about itself.
+// Claude Code rewrites the generated title as the work moves on, so the
+// last one describes the session; a title the user set beats both.
+type sessionTitles struct{ custom, generated string }
+
+func (t *sessionTitles) see(custom, generated string) {
+	if s := strings.TrimSpace(custom); s != "" {
+		t.custom = s
+	}
+	if s := strings.TrimSpace(generated); s != "" {
+		t.generated = s
+	}
+}
+
+func (t *sessionTitles) best() string {
+	if t.custom != "" {
+		return t.custom
+	}
+	return t.generated
 }
 
 func quickParseSession(filePath string) (summary string, startTime, endTime time.Time, stats SessionStats, meta SessionMeta) {
@@ -525,6 +588,8 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 	var firstTime, lastTime time.Time
 	foundSummary := false
 	var usageByResponse responseUsage
+	var titles sessionTitles
+	command, worked := "", false // a session opened by /command is named after it
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -543,6 +608,8 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			Version          string     `json:"version"`
 			GitBranch        string     `json:"gitBranch"`
 			CWD              string     `json:"cwd"`
+			AITitle          string     `json:"aiTitle"`
+			CustomTitle      string     `json:"customTitle"`
 			Usage            *usageData `json:"usage"`
 			Message          struct {
 				ID      string     `json:"id"`
@@ -555,6 +622,7 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 		if err := json.Unmarshal([]byte(line), &raw); err != nil {
 			continue
 		}
+		titles.see(raw.CustomTitle, raw.AITitle)
 
 		// Usage is one figure per API response, and the last record of
 		// a response carries the final one (see collapseResponseUsage).
@@ -611,7 +679,8 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			}
 		} else if raw.Type == "assistant" {
 			stats.MessageCount++
-			if meta.Model == "" && raw.Message.Model != "" {
+			worked = true
+			if meta.Model == "" && isModel(raw.Message.Model) {
 				meta.Model = raw.Message.Model
 			}
 		}
@@ -631,23 +700,25 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			continue
 		}
 
-		if !foundSummary && raw.Type == "user" && !raw.IsCompactSummary {
+		if !foundSummary && raw.Type == "user" && !raw.IsCompactSummary && !raw.IsMeta {
 			text := extractTextFromContent(raw.Message.Content)
-			if text != "" && !strings.HasPrefix(text, "<") {
-				// First line only (no truncation)
-				if idx := strings.Index(text, "\n"); idx > 0 {
-					text = text[:idx]
-				}
-				summary = text
+			if line := promptHeadline(text); line != "" {
+				summary = line
 				foundSummary = true
+			} else if command == "" {
+				command = commandHeadline(text)
 			}
 		}
 	}
 
+	if summary == "" && worked {
+		summary = command
+	}
 	if summary == "" {
 		summary = "(no summary)"
 	}
 	usageByResponse.addTo(&stats)
+	meta.Title = titles.best()
 
 	return summary, firstTime, lastTime, stats, meta
 }
@@ -717,6 +788,28 @@ func SubagentFiles(mainSessionPath string) []string {
 		files = append(files, filepath.Join(subagentsDir, name))
 	}
 	return files
+}
+
+// SourceStamp is the freshness of everything a session is parsed from:
+// the newest mtime and the total size of its main transcript and its
+// subagents'. A cache keyed on the main file alone keeps serving the
+// subagent output of the moment it was filled, because an agent goes on
+// writing while the session that started it waits.
+func SourceStamp(mainSessionPath string) (mtime time.Time, size int64, err error) {
+	info, err := os.Stat(mainSessionPath)
+	if err != nil {
+		return time.Time{}, 0, err
+	}
+	mtime, size = info.ModTime(), info.Size()
+	for _, file := range SubagentFiles(mainSessionPath) {
+		if info, err := os.Stat(file); err == nil {
+			size += info.Size()
+			if info.ModTime().After(mtime) {
+				mtime = info.ModTime()
+			}
+		}
+	}
+	return mtime, size, nil
 }
 
 // parseSidechainFile reads a single agent-*.jsonl and returns its

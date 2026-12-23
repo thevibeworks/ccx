@@ -1,0 +1,48 @@
+{{define "sessions.html"}}{{template "open" .}}{{template "bar" .}}
+{{$p := .}}{{with .Data}}
+<div class="cols library" id="library" data-version="{{.Version}}"{{if .Pending}} data-pending{{end}}>
+<aside class="side" id="outline">
+<ul class="places">
+<li><a href="{{.AllHref}}"{{if not .Query.Filtered}} aria-current="true"{{end}}><span class="t">{{$p.T "side.all"}}</span><span class="n">{{count .Corpus}}</span></a></li>
+<li><a href="{{.StarHref}}"{{if .Query.Starred}} aria-current="true"{{end}}><span class="t">{{$p.T "side.starred"}}</span><span class="n" id="star-count">{{.StarCount}}</span></a></li>
+</ul>
+<div class="side-head"><h2>{{$p.T "side.workspaces"}}</h2><span class="n">{{len .Workspaces}}</span></div>
+<input type="search" id="ws-filter" placeholder="{{$p.T "side.filter"}}" aria-label="{{$p.T "side.filter"}}" autocomplete="off">
+<ul class="places" id="workspaces">{{range .Workspaces}}<li><a href="{{.Href}}" title="{{.Path}}"{{if .On}} aria-current="true"{{end}}><span class="t">{{.Name}}{{if .Parent}} <small>{{.Parent}}</small>{{end}}</span><span class="n">{{.Count}}</span></a></li>{{end}}</ul>
+</aside>
+<main class="list">
+<form class="filters" id="filters" action="/sessions">
+<button type="button" class="btn icon only-narrow" data-act="outline" aria-label="{{$p.T "side.workspaces"}}">&#9776;</button>
+<input type="search" name="q" id="filter" value="{{.Query.Search}}" placeholder="{{$p.T "sessions.filter"}}" aria-label="{{$p.T "sessions.filter"}}" autocomplete="off">
+{{if .Query.Project}}<input type="hidden" name="project" value="{{.Query.Project}}">{{end}}
+{{if .Providers}}<span class="seg" role="group" aria-label="{{$p.T "filter.agent"}}">{{range .Providers}}<a href="{{.Href}}"{{if .On}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</span>{{end}}
+<select data-go aria-label="{{$p.T "filter.period"}}">{{range .Periods}}<option value="{{.Href}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+<select data-go aria-label="{{$p.T "group.by"}}">{{range .Grouping}}<option value="{{.Href}}"{{if .On}} selected{{end}}>{{$p.T "group.by"}} {{.Label}}</option>{{end}}</select>
+<select data-go aria-label="{{$p.T "sort.by"}}">{{range .Sorts}}<option value="{{.Href}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+</form>
+<div id="rows">{{template "session-rows" $p}}</div>
+</main>
+</div>{{end}}
+{{template "close" .}}{{end}}
+
+{{define "session-rows"}}{{$p := .}}{{with .Data}}
+{{if .Pending}}<div class="blank" id="scan"><h1>{{$p.T "scan.title"}}</h1><p>{{$p.T "scan.note"}}</p><progress id="scan-bar"></progress><p class="num" id="scan-count"></p></div>{{else}}
+{{with .Current}}<div class="place"><h1>{{.Name}}</h1><p><span>{{$p.N "count.session" .Count}}</span><span class="num">{{.Path}}</span>{{if .Memory}}<a href="{{.MemoryHref}}">{{$p.T "nav.memory"}} {{.Memory}}</a>{{end}}</p></div>{{end}}
+{{if .Tally}}<p class="tally"><b>{{count .Total}}</b> {{$p.T "sessions.of" (count .Corpus)}}{{if .Query.Model}} <a class="chip" href="{{.Query.With "model" ""}}">{{.Query.Model}} &#215;</a>{{end}}{{if .CustomDates}} <a class="chip" href="{{(.Query.WithoutDates)}}">{{.Query.After}} … {{.Query.Before}} &#215;</a>{{end}} <a href="/sessions">{{$p.T "sessions.clear_filters"}}</a>{{if .InsideHref}} <a href="{{.InsideHref}}">{{$p.T "sessions.search_inside" .Query.Search}}</a>{{end}}</p>{{end}}
+{{if .Groups}}
+<div class="row row-head{{if .Current}} in-place{{end}}{{if .Grouped}} shared{{end}}" aria-hidden="true"><span>{{$p.T "col.when"}}</span><span>{{$p.T "col.session"}}</span><span class="c-ws">{{$p.T "col.workspace"}}</span><span class="c-model">{{$p.T "col.model"}}</span><span class="r c-asks">{{$p.T "col.asks"}}</span><span class="r c-cost">{{$p.T "col.cost"}}</span><span></span></div>
+{{$in := .Current}}
+{{range .Groups}}<section class="group">
+{{if .Label}}<h2 class="group-head">{{if .Href}}<a href="{{.Href}}">{{.Label}}</a>{{else}}{{.Label}}{{end}}{{if .Parent}} <small>{{.Parent}}</small>{{end}}<span class="n">{{.Count}}</span>{{if .Cost}}<span class="n"{{if .CostTip}} title="{{.CostTip}}"{{end}}>{{.Cost}}</span>{{end}}</h2>{{end}}
+{{range .Rows}}<article class="row{{if $in}} in-place{{end}}" data-id="{{.ID}}">
+<time title="{{.Stamp}}">{{if .Live}}<i class="live" title="{{$p.T "sessions.live"}}"></i>{{end}}{{.When}}</time>
+<a class="what" href="{{.Href}}"><b>{{.Title}}</b>{{if .Note}} <span>{{.Note}}</span>{{end}}</a>
+<span class="c-ws">{{if .Workspace}}<a href="{{.WsHref}}"{{if .WsParent}} title="{{.WsParent}}/{{.Workspace}}"{{end}}>{{.Workspace}}</a>{{end}}</span>
+<span class="c-model" title="{{.Provider}}">{{if .Model}}{{.Model}}{{else}}{{.Provider}}{{end}}</span>
+<span class="r c-asks num">{{if .Asks}}{{.Asks}}{{end}}</span>
+<span class="r c-cost num{{if .NoPrice}} unk{{end}}"{{if .CostTip}} title="{{.CostTip}}"{{end}}>{{.Cost}}</span>
+<button type="button" class="star" data-star="{{.ID}}" aria-pressed="{{.Starred}}" title="{{$p.T "sessions.star"}}">&#9733;</button>
+</article>{{end}}</section>{{end}}
+<p class="more-rows">{{if .MoreHref}}{{$p.T "sessions.shown" (count .Shown) (count .Total)}} <a href="{{.MoreHref}}" data-more>{{$p.T "sessions.show_more"}}</a> <a href="{{.EveryHref}}" data-more>{{$p.T "sessions.show_all"}}</a>{{end}}</p>
+{{else}}<div class="blank">{{if .Query.Filtered}}<h1>{{$p.T "sessions.empty_filtered"}}</h1><p><a class="btn" href="/sessions">{{$p.T "sessions.clear_filters"}}</a>{{if .InsideHref}} <a class="btn" href="{{.InsideHref}}">{{$p.T "sessions.search_inside" .Query.Search}}</a>{{end}}</p>{{else}}<h1>{{$p.T "sessions.empty"}}</h1><p>{{$p.T "sessions.empty_note"}}</p>{{end}}</div>{{end}}
+{{end}}{{end}}{{end}}

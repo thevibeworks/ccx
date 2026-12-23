@@ -49,7 +49,7 @@ var (
 )
 
 func init() {
-	sessionsCmd.Flags().StringVar(&sessionsSort, "sort", "time", "sort by: time, messages, prompts, tokens")
+	sessionsCmd.Flags().StringVar(&sessionsSort, "sort", "time", "sort by: time, messages, prompts, tokens, cost")
 	sessionsCmd.Flags().IntVarP(&sessionsLimit, "limit", "n", 20, "limit number of sessions (0 = no limit)")
 	sessionsCmd.Flags().BoolVar(&sessionsJSON, "json", false, "output as JSON")
 	sessionsCmd.Flags().StringVarP(&sessionsProvider, "provider", "p", "", "filter by provider: cc, cx, gx, all")
@@ -296,7 +296,7 @@ func printSessionsTable(sessions []*parser.Session, showProject bool) error {
 			id = id[:8]
 		}
 
-		summary := sessionSummaryPreview(s.Summary, 64)
+		summary := sessionSummaryPreview(s.Label(), 64)
 
 		age := formatAge(s.StartTime)
 		tag := providerTag(s.Provider)
@@ -318,6 +318,7 @@ type sessionJSON struct {
 	Project    string  `json:"project"`
 	Workspace  string  `json:"workspace,omitempty"`
 	Goal       string  `json:"goal,omitempty"`
+	Title      string  `json:"title,omitempty"`
 	Summary    string  `json:"summary"`
 	StartTime  string  `json:"start_time"`
 	EndTime    string  `json:"end_time"`
@@ -326,7 +327,9 @@ type sessionJSON struct {
 	ToolCalls  int     `json:"tool_calls"`
 	Sidechains int     `json:"sidechains"`
 	Tokens     int     `json:"tokens"`
-	CostUSD    float64 `json:"cost_usd,omitempty"`
+	CostUSD    float64 `json:"cost_usd,omitempty"` // subagents included
+	// AgentsCostUSD is the subagents' part of cost_usd.
+	AgentsCostUSD float64 `json:"agents_cost_usd,omitempty"`
 	// CostStatus: priced | partial | unpriced (absent when no tokens).
 	// A missing cost_usd with cost_status "unpriced" is "ccx could not
 	// price this model", not "this session was free".
@@ -338,13 +341,14 @@ type sessionJSON struct {
 func printSessionsJSON(sessions []*parser.Session, receipts *launches.Index) error {
 	items := make([]sessionJSON, len(sessions))
 	for i, s := range sessions {
-		cacheTokens := s.Stats.CacheReadTokens + s.Stats.CacheCreateTokens
+		used := s.Stats.AllIn()
 		items[i] = sessionJSON{
 			ID:             s.ID,
 			Provider:       s.Provider,
 			Project:        s.ProjectName,
 			Workspace:      s.CWD,
 			Goal:           receipts.GoalFor(s.CWD, s.StartTime),
+			Title:          s.Title,
 			Summary:        s.Summary,
 			StartTime:      s.StartTime.Format(time.RFC3339),
 			EndTime:        s.EndTime.Format(time.RFC3339),
@@ -352,10 +356,11 @@ func printSessionsJSON(sessions []*parser.Session, receipts *launches.Index) err
 			Messages:       s.Stats.MessageCount,
 			ToolCalls:      s.Stats.ToolCalls,
 			Sidechains:     s.Stats.AgentSidechains,
-			Tokens:         s.Stats.InputTokens + s.Stats.OutputTokens + cacheTokens,
-			CostUSD:        s.Stats.CostUSD,
-			CostStatus:     s.Stats.CostStatus(),
-			UnpricedTokens: s.Stats.UnpricedTokens,
+			Tokens:         used.TotalTokens(),
+			CostUSD:        used.CostUSD,
+			AgentsCostUSD:  s.Stats.Agents.CostUSD,
+			CostStatus:     used.CostStatus(),
+			UnpricedTokens: used.UnpricedTokens,
 			FilePath:       s.FilePath,
 		}
 	}
