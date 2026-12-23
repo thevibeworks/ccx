@@ -7,6 +7,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-22
+
 ### Changed
 - **The web UI is rewritten.** The start page is every session, titled by what it was about, with workspaces beside it. A session reads as a conversation: your asks, the agent's words, and one line per step for the work in between, which opens in place. "Answers" leaves only asks and final answers. Steps carry the numbers `ccx trace` prints, and `?turn=3.4` opens turn 3, step 4. The rules are in `docs/design/0011-reader.md`, with a table of what was removed. Old URLs keep working.
 - The session page sends its frame first and fetches a step's calls and results when the step is opened. A three-turn session that was 10 MB is now 99 KB.

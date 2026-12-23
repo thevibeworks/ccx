@@ -1,0 +1,32 @@
+* [2026-12-22] Dev Log: Release 0.19.0                 :RELEASE:
+
+** Context
+The web UI had grown into several layouts with different rules, and a
+long session was one page of many megabytes. 0.19.0 replaces it with a
+reader and corrects the numbers the reader would have shown wrong. The
+design is in =docs/design/0011-reader.md=, the work in
+=docs/devlog/2026-12-22-web-reader-rewrite.org=.
+
+** Changes
+- The start page is every session under its title. A session reads as a
+  conversation with one line per step, addressed as =ccx trace= prints
+  them.
+- Session cost and tokens include subagents in lists, =sessions
+  --json=, =insight= and the text exports.
+- =ccx trace= keeps the work done after an automatic compaction.
+- Pages load nothing from another host, and Settings masks credentials.
+- The web UI is available in Simplified Chinese.
+
+** Compatibility
+Cost figures in lists and =insight= go up for sessions that used
+subagents. =ccx trace= shows more steps for sessions that were
+compacted. The default theme follows the system; =theme: dark= keeps
+the old one. The parse cache format is 12, so the first run reads every
+session once. Old web URLs keep working.
+
+** Validation
+Formatting, vet, race tests, and lint ran in CI on the pull request and
+locally. On real sessions, page and trace agreed on every step address,
+and list, page and trace agreed on cost. The pages were driven in
+Chromium only; no other browser was tested. Verify published archives,
+the image, and the tagged Go install after publication.
