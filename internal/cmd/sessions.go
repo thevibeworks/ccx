@@ -324,9 +324,9 @@ type sessionJSON struct {
 	EndTime    string  `json:"end_time"`
 	Model      string  `json:"model,omitempty"`
 	Messages   int     `json:"messages"`
-	ToolCalls  int     `json:"tool_calls"`
+	ToolCalls  *int    `json:"tool_calls"` // null: not counted in this provider's list
 	Sidechains int     `json:"sidechains"`
-	Tokens     int     `json:"tokens"`
+	Tokens     *int    `json:"tokens"`             // null like tool_calls
 	CostUSD    float64 `json:"cost_usd,omitempty"` // subagents included
 	// AgentsCostUSD is the subagents' part of cost_usd.
 	AgentsCostUSD float64 `json:"agents_cost_usd,omitempty"`
@@ -354,14 +354,16 @@ func printSessionsJSON(sessions []*parser.Session, receipts *launches.Index) err
 			EndTime:        s.EndTime.Format(time.RFC3339),
 			Model:          s.Model,
 			Messages:       s.Stats.MessageCount,
-			ToolCalls:      s.Stats.ToolCalls,
 			Sidechains:     s.Stats.AgentSidechains,
-			Tokens:         used.TotalTokens(),
 			CostUSD:        used.CostUSD,
 			AgentsCostUSD:  s.Stats.Agents.CostUSD,
 			CostStatus:     used.CostStatus(),
 			UnpricedTokens: used.UnpricedTokens,
 			FilePath:       s.FilePath,
+		}
+		if !s.Stats.Uncounted {
+			calls, tokens := s.Stats.ToolCalls, used.TotalTokens()
+			items[i].ToolCalls, items[i].Tokens = &calls, &tokens
 		}
 	}
 	enc := json.NewEncoder(os.Stdout)

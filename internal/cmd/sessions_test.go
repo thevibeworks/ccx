@@ -93,7 +93,7 @@ func TestPrintSessionsJSONIncludesWorkspaceEndAndMetrics(t *testing.T) {
 	if item.Workspace != "/tmp/repo" || item.EndTime == "" || item.FilePath == "" {
 		t.Fatalf("missing rich session fields: %+v", item)
 	}
-	if item.Tokens != 180 || item.Messages != 12 || item.ToolCalls != 7 || item.Sidechains != 2 {
+	if item.Tokens == nil || *item.Tokens != 180 || item.Messages != 12 || item.ToolCalls == nil || *item.ToolCalls != 7 || item.Sidechains != 2 {
 		t.Fatalf("metrics = %+v", item)
 	}
 }

@@ -69,6 +69,57 @@ func TestFindSessionByPrefix(t *testing.T) {
 	}
 }
 
+// Grok flags no error and names its tools its own way; unread, both came
+// out as "0 files edited, 0 tool errors".
+func TestToolNamesInputsAndFailures(t *testing.T) {
+	if got := normalizeToolName("search_replace") + normalizeToolName("write") + normalizeToolName("grep"); got != "EditWriteGrep" {
+		t.Errorf("tool names = %s", got)
+	}
+	if m := normalizeInput(map[string]any{"target_file": "/w/a"}).(map[string]any); m["file_path"] != "/w/a" {
+		t.Errorf("a read's path = %v", m)
+	}
+	for _, tt := range []struct {
+		tool, output string
+		failed       bool
+	}{
+		{"Bash", "exit: 0\nok", false},
+		{"Bash", "exit: 127\nnot found", true},
+		{"Bash", "<task-id>x</task-id>", false},
+		{"Read", "Error: /w/a does not exist.", true},
+		{"Read", "1→Error: this is the file", false},
+		{"WebFetch", "Error: a page about errors", false},
+	} {
+		if got := callFailed(tt.tool, tt.output); got != tt.failed {
+			t.Errorf("%s %q: failed = %v", tt.tool, tt.output, got)
+		}
+	}
+}
+
+func TestResultsReachTheReader(t *testing.T) {
+	b := New(fixtureHome(t))
+	s, err := b.FindSession("", "01900000-0000-7000-8000-000000000002")
+	if err != nil || s == nil {
+		t.Fatal(err)
+	}
+	if !s.Stats.Uncounted {
+		t.Error("the list has no calls or tokens to count, and must say so")
+	}
+	full, err := b.ParseSession(s.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Stats.Uncounted {
+		t.Error("the full parse counts")
+	}
+	for _, m := range parser.FlattenSessionMessages(full) {
+		for _, c := range m.Content {
+			if c.Type == "tool_result" && (c.ToolResult == nil || c.ToolResult == "" || c.ToolName == "") {
+				t.Errorf("result %s has no text or no tool: %+v", c.ToolID, c)
+			}
+		}
+	}
+}
+
 func TestParseSessionToolCalls(t *testing.T) {
 	b := New(fixtureHome(t))
 	s, err := b.FindSession("widget", "01900000-0000-7000-8000-000000000002")

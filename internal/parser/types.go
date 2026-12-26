@@ -120,6 +120,10 @@ type SessionStats struct {
 
 	// Duration
 	DurationSeconds float64
+
+	// Uncounted: this came from an index that has no tool calls and no
+	// tokens (the Grok session list), so their zeros mean nothing.
+	Uncounted bool
 }
 
 // AgentUsage is the tokens and cost of a session's subagents.

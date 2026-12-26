@@ -276,6 +276,7 @@ func quickSession(sessionDir string) (*parser.Session, error) {
 		GitBranch: summary.HeadBranch,
 		Stats: parser.SessionStats{
 			MessageCount: summary.NumChatMessages,
+			Uncounted:    true,
 		},
 	}, nil
 }
@@ -313,6 +314,8 @@ func parseChatHistory(filePath string, session *parser.Session, promptTimes []ti
 		currentTS = session.StartTime
 		userSeen  = 0
 	)
+
+	tools := map[string]string{} // call id -> tool, for its result
 
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 10*1024*1024)
@@ -354,11 +357,12 @@ func parseChatHistory(filePath string, session *parser.Session, promptTimes []ti
 			}
 			for _, call := range line.ToolCalls {
 				stats.ToolCalls++
+				tools[call.ID] = normalizeToolName(call.Name)
 				blocks = append(blocks, parser.ContentBlock{
 					Type:      "tool_use",
 					ToolID:    call.ID,
-					ToolName:  normalizeToolName(call.Name),
-					ToolInput: decodeArguments(call.Arguments),
+					ToolName:  tools[call.ID],
+					ToolInput: normalizeInput(decodeArguments(call.Arguments)),
 				})
 			}
 			if len(blocks) == 0 {
@@ -381,12 +385,15 @@ func parseChatHistory(filePath string, session *parser.Session, promptTimes []ti
 			}
 
 		case "tool_result":
+			text := decodeContentText(line.Content)
 			messages = append(messages, newMessage(
 				fmt.Sprintf("grok-result-%d", lineNum), "user", parser.KindToolResult, currentTS, model,
 				parser.ContentBlock{
-					Type:   "tool_result",
-					ToolID: line.ToolCallID,
-					Text:   decodeContentText(line.Content),
+					Type:       "tool_result",
+					ToolName:   tools[line.ToolCallID],
+					ToolID:     line.ToolCallID,
+					ToolResult: text,
+					IsError:    callFailed(tools[line.ToolCallID], text),
 				},
 			))
 		}
@@ -465,15 +472,48 @@ func normalizeToolName(name string) string {
 		return "Bash"
 	case "read_file":
 		return "Read"
-	case "edit_file":
+	case "edit_file", "search_replace":
 		return "Edit"
-	case "create_file", "write_file":
+	case "create_file", "write_file", "write":
 		return "Write"
+	case "grep":
+		return "Grep"
+	case "list_dir":
+		return "LS"
+	case "web_fetch":
+		return "WebFetch"
 	case "todo_write":
 		return "TodoWrite"
 	default:
 		return name
 	}
+}
+
+// normalizeInput puts the path of a read under file_path, where every
+// consumer looks for it.
+func normalizeInput(input any) any {
+	m, ok := input.(map[string]any)
+	if !ok {
+		return input
+	}
+	if p, ok := m["target_file"]; ok {
+		m["file_path"] = p
+		delete(m, "target_file")
+	}
+	return m
+}
+
+// callFailed reads what grok writes instead of an error flag: a command's
+// output opens with "exit: N", a file tool's refusal with "Error: ".
+func callFailed(tool, output string) bool {
+	switch tool {
+	case "Bash":
+		code, ok := strings.CutPrefix(output, "exit: ")
+		return ok && !strings.HasPrefix(code, "0")
+	case "Read", "Edit", "Write", "Grep", "LS":
+		return strings.HasPrefix(output, "Error: ")
+	}
+	return false
 }
 
 // promptTimestamps returns the timestamps of this session's prompts,
