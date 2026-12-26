@@ -200,7 +200,7 @@ func (l loc) facts(run *run) []fact {
 			out = append(out, f)
 		}
 	}
-	add(fact{Value: spanText(s.StartTime, s.EndTime)})
+	add(fact{Value: l.spanText(s.StartTime, s.EndTime)})
 	add(fact{Value: shortModel(s.Model), Tip: s.Model})
 	if s.GitBranch != "" && s.GitBranch != "HEAD" {
 		add(fact{Value: s.GitBranch, Tip: l.T("fact.branch")})
@@ -568,7 +568,7 @@ func (l loc) details(run *run) detailsView {
 	add(&v.Facts, "details.model", strings.Join(names, ", "), "")
 	add(&v.Facts, "details.directory", tildePath(s.CWD), s.CWD)
 	add(&v.Facts, "details.branch", s.GitBranch, "")
-	add(&v.Facts, "details.when", spanText(s.StartTime, s.EndTime), "")
+	add(&v.Facts, "details.when", l.spanText(s.StartTime, s.EndTime), "")
 	active := time.Duration(0)
 	for _, t := range run.Turns {
 		active += t.Active

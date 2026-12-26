@@ -1,10 +1,12 @@
 package web
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thevibeworks/ccx/internal/i18n"
 )
@@ -119,5 +121,23 @@ func TestDefaultLocaleStaysEnglish(t *testing.T) {
 
 	if !strings.Contains(w.Body.String(), ">Workspaces<") {
 		t.Error("default locale should stay English")
+	}
+}
+
+// A date without a year is read as this year's, and a Chinese page has no
+// English months.
+func TestSpanTextSaysTheYearWhenItMatters(t *testing.T) {
+	en, zh := loc{tr: i18n.For("en")}, loc{tr: i18n.For("zh-CN")}
+	now := time.Date(time.Now().Year(), 3, 4, 9, 5, 0, 0, time.Local)
+	old := now.AddDate(-1, 0, 0)
+	for _, c := range []struct{ got, want string }{
+		{en.spanText(now, now.Add(time.Hour)), "Mar 4 09:05 - 10:05"},
+		{en.spanText(old, old.Add(time.Hour)), fmt.Sprintf("Mar 4 %d 09:05 - 10:05", old.Year())},
+		{en.spanText(old, now), fmt.Sprintf("Mar 4 %d 09:05 - Mar 4 09:05", old.Year())},
+		{zh.spanText(now, now.Add(time.Hour)), fmt.Sprintf("%d-03-04 09:05 - 10:05", now.Year())},
+	} {
+		if c.got != c.want {
+			t.Errorf("got %q, want %q", c.got, c.want)
+		}
 	}
 }

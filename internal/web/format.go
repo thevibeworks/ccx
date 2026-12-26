@@ -170,19 +170,29 @@ func (l loc) dayLabel(t time.Time) string {
 	return t.Format("Mon, Jan 2 2006")
 }
 
-// spanText prints a time range without repeating the date.
-func spanText(start, end time.Time) string {
+// spanText prints a time range without repeating the date, and with the year
+// when it is not this one.
+func (l loc) spanText(start, end time.Time) string {
 	if start.IsZero() {
 		return ""
 	}
 	start, end = start.Local(), end.Local()
+	minute := func(t time.Time) string {
+		switch {
+		case l.Code() != "en":
+			return t.Format("2006-01-02 15:04")
+		case t.Year() != time.Now().Year():
+			return t.Format("Jan 2 2006 15:04")
+		}
+		return t.Format("Jan 2 15:04")
+	}
 	if end.IsZero() || end.Before(start) {
-		return start.Format("Jan 2 15:04")
+		return minute(start)
 	}
 	if start.YearDay() == end.YearDay() && start.Year() == end.Year() {
-		return start.Format("Jan 2 15:04") + " - " + end.Format("15:04")
+		return minute(start) + " - " + end.Format("15:04")
 	}
-	return start.Format("Jan 2 15:04") + " - " + end.Format("Jan 2 15:04")
+	return minute(start) + " - " + minute(end)
 }
 
 func clock(t time.Time) string {
