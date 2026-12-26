@@ -55,6 +55,35 @@ Every line was seen on screen. "Cause" is from the code where it says so.
 19. Context uses purple, teal and two blues, on a page whose language says
     orange is you and ink is the machine.
 
+** What a second pair of eyes added
+A reviewer who was given both tools, and not this list, used them for an hour
+of clicking and typing. What they found that is not above:
+- cctrace showed what the human typed mid-run as "Harness, injected context,
+  540 chars", and ccx did not show it at all: the transcript keeps it as an
+  attachment (=queued_command=), which ccx did not read.
+- cctrace counted every text it did not know as the human's.
+- A session opened at the last ask, in the middle of a page.
+- Context had the same six categories in two lists and its answer in none.
+- Replay opened paused at its end, and Space, its play key, closed it.
+- =j= was the next turn in ccx and the next step in cctrace.
+- An ask that ended well is stamped "failed" for a test meant to fail first.
+
+** What was done
+| No. | Now |
+|-----+-----|
+| 1, 2, 8 | =ccx= lists sessions; one rule finds the session that is meant (=internal/cmd/here.go=) |
+| 3, 4, 5 | one name for a project, its real folder, one list that fits the line (=listing.go=) |
+| 6 | the outline is in words, every step has the address =--turn= takes |
+| 7 | =doctor= names each agent once and calls a missing one missing |
+| 9 | on its way, with the memory use of the search |
+| 10 | =ccx trace= ends with the resume line; in the page it stays in the menu |
+| 11, 12 | one screen of help, a text per command, a hint for a mistyped one |
+| 13, 14, 15 | =ps=, =history=, =view= and =insights= share one list, with the tape |
+| 16 | open |
+| 17 | stays: the root is the entry for =cctrace.localhost= and leads to the runs |
+| 18 | a reply finds its request by the id of its tool call |
+| 19 | three inks, two greens, and orange for the human only |
+
 ** Decisions
 | Decision | Alternatives | Rationale | DRI | Timestamp |
 |----------+--------------+-----------+-----+-----------|
