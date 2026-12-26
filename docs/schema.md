@@ -96,6 +96,23 @@ head+tail excerpts and an explicit omission marker. `*_truncated`
 flags report when content was cut; `anchor_id` / `message_id` point
 at the full message in the session file for drill-down.
 
+### Credentials
+
+Text in these documents, titles, quotes and `raw_json` included, has its
+credentials replaced by `[redacted:<kind>]`, before any excerpt is cut.
+`<kind>` is one of `authorization`, `anthropic-key`, `openai-key`,
+`github-token`, `npm-token`, `aws-key`, `slack-token`, `google-key`,
+`private-key`, `jwt`, `url-password`, and `token`, `secret`, `password`,
+`api-key` for a value found under a name that says so
+(`API_KEY=...`, `"password": "..."`, `--token ...`). Those last four are
+judged by their look: a password made of plain words is not recognized,
+and a random identifier under such a name is replaced. The scope and the
+shape of the document do not change, and `raw_json` stays valid JSON.
+`--no-redact` keeps everything; the command says on stderr how much it
+replaced. `--match` and `ccx search` still match the text as it is.
+`ccx view` and the pages of `ccx web` show a transcript to the person it
+belongs to and are not redacted; files downloaded from the pages are.
+
 ### Warnings are findings
 
 `warnings[]` reports evidence gaps (no git repo found, correlation

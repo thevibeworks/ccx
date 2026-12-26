@@ -17,6 +17,7 @@ import (
 
 	"github.com/thevibeworks/ccx/internal/db"
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/redact"
 	"github.com/thevibeworks/ccx/internal/render"
 	"github.com/thevibeworks/ccx/internal/trace"
 )
@@ -739,12 +740,20 @@ func handleAPIExport(w http.ResponseWriter, r *http.Request) {
 		full.Title = s.Title
 	}
 
+	// The page shows a transcript to the person it belongs to. A file is
+	// for passing on, so it goes without the credentials; ?redact=0 keeps
+	// them.
+	format := r.URL.Query().Get("format")
+	red := redact.Redactor{Off: r.URL.Query().Get("redact") == "0"}
+	full = red.Session(full, redact.Parts{Results: true, Raw: format == "" || format == "json"})
+	text := func(doc string) { fmt.Fprint(w, render.WithRedactionNote(doc, format, redact.Marks(doc))) }
+
 	send := func(contentType, name string) {
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Disposition", "attachment; filename="+name)
 	}
 	stem := "session-" + truncate(id, 8)
-	switch r.URL.Query().Get("format") {
+	switch format {
 	case "", "json":
 		send("application/json", stem+".json")
 		_ = json.NewEncoder(w).Encode(full)
@@ -753,13 +762,13 @@ func handleAPIExport(w http.ResponseWriter, r *http.Request) {
 		_ = exportHTML(w, locFrom(r), project, full)
 	case "md", "markdown":
 		send("text/markdown; charset=utf-8", stem+".md")
-		fmt.Fprint(w, exportMarkdown(full))
+		text(exportMarkdown(full))
 	case "org":
 		send("text/plain; charset=utf-8", stem+".org")
-		fmt.Fprint(w, exportOrg(full))
+		text(exportOrg(full))
 	case "txt", "text":
 		send("text/plain; charset=utf-8", generateExportFilename(full))
-		fmt.Fprint(w, exportTxt(full))
+		text(exportTxt(full))
 	default:
 		http.Error(w, "Invalid format", http.StatusBadRequest)
 	}
@@ -772,6 +781,9 @@ func exportHTML(w http.ResponseWriter, l loc, project string, s *parser.Session)
 	sp := l.sessionFrame(project, s)
 	sp.Live = false
 	l.fillSession(&sp, run, renderer{loc: l, run: run, inline: true})
+	if counts := redact.Marks(string(sp.Body)); len(counts) > 0 {
+		sp.Facts = append(sp.Facts, fact{Value: l.n("fact.redacted", counts.Total()), Tip: counts.String()})
+	}
 	p := page{loc: l, Title: sp.Title + " - ccx", Class: "reader export", Export: true, Data: sp}
 	return templates.ExecuteTemplate(w, "export.html", p)
 }

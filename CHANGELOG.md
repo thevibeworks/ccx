@@ -14,6 +14,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Reports under `/insights` run in a sandbox: their scripts work, and cannot reach the sessions. A report that keeps state in the browser's storage loses it there; opened as a file it does not.
 - The parse cache in `$XDG_DATA_HOME/ccx` holds copies of transcripts that every user of the machine could read. It is private now, and so are new insight reports.
 
+### Changed
+- **Credentials are redacted in derived output** (#45): `ccx trace` in every form, `export` in every format, `log` with `--raw` too, `insight`, `search` and its `--hits`, `sessions` and `related` print `[redacted:<kind>]` in place of authorization headers, API keys, issued tokens (`sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `npm_`, `AKIA`, `xoxb-`, `AIza`), JWTs, private key blocks, passwords in URLs, and values under a name like `API_KEY=` or `"password":`. It happens before text is shortened, so no half of a key is left. How many were replaced goes to stderr. `--no-redact` gives the text as it was. Hashes, UUIDs and message ids are left alone. `ccx view` and the web pages show a transcript as it is; files downloaded from them are redacted, and the HTML, Markdown, Org and text ones say how many values are missing (`&redact=0` keeps them).
+- The settings page and `/api/settings` hide keys in the config files they show, as the list of environment values already did.
+
 ## [0.19.0] - 2026-12-22
 
 ### Changed

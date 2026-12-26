@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestPrintLogTableUsesRequestedTimezoneAndProjectColumn(t *testing.T) {
 	}
 
 	out := captureStdout(t, func() {
-		if err := printLogTable(bundle); err != nil {
+		if err := printLogTable(os.Stdout, bundle); err != nil {
 			t.Fatalf("printLogTable() error: %v", err)
 		}
 	})

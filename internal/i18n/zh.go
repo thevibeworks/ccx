@@ -182,6 +182,8 @@ var zhCN = map[string]string{
 	"fact.failed_other":      "%s 次失败",
 	"fact.denied_one":        "已拒绝",
 	"fact.denied_other":      "%s 次被拒绝",
+	"fact.redacted_one":      "已隐去 1 处凭据",
+	"fact.redacted_other":    "已隐去 %s 处凭据",
 	"fact.stopped":           "被你中断",
 	"fact.file_edited_one":   "编辑了 1 个文件",
 	"fact.file_edited_other": "编辑了 %s 个文件",

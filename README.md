@@ -139,6 +139,20 @@ ccx treats all agent data as **read-only**. Writes only to its own directories:
   cache holds copies of transcripts and is readable by you alone, as the
   originals are.
 
+### Credentials in transcripts
+
+People paste keys into prompts, and agents run commands that carry them.
+`trace`, `export`, `log`, `insight`, `search`, `sessions` and `related`
+are made to be piped and shared, so they print `[redacted:<kind>]` in
+place of tokens, keys, passwords in URLs and values named like one, and
+say how many. `--no-redact` keeps them. Files exported from the web UI are
+redacted too, with the count in the file (`&redact=0` keeps them; JSON has
+only the marks). Its pages, and `ccx view`, show you your transcripts as
+they are.
+
+It is a safety net, not a proof: a password made of plain words looks like
+plain words. Read what you publish.
+
 ### Who can read `ccx web`
 
 There is no login. It listens on `localhost` unless `--host` says

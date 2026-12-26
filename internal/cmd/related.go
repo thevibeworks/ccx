@@ -132,7 +132,7 @@ func relateSession(backend provider.Backend, anchor *parser.Session) ([]trace.Re
 		total = len(sessions) + 1
 	}
 	progress := newScanProgress(total, true)
-	related, warnings, err := trace.RelateWorkspace(backend, anchor, searchWorkers(true), progress.tick)
+	related, warnings, err := trace.RelateWorkspace(redactingBackend{backend, redactor()}, anchor, searchWorkers(true), progress.tick)
 	progress.done()
 	return related, warnings, err
 }

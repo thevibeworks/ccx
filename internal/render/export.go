@@ -2,9 +2,11 @@ package render
 
 import (
 	"fmt"
+	"html"
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/redact"
 )
 
 // Shape selects how much of the session ends up in the export.
@@ -115,6 +117,30 @@ func Export(session *parser.Session, opts ExportOptions) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported format: %s", opts.Format)
 	}
+}
+
+// WithRedactionNote says under the title of a document how much of it was
+// replaced, so that whoever it is passed on to knows the gaps are ccx's.
+func WithRedactionNote(doc, format string, counts redact.Counts) string {
+	n := counts.Total()
+	if n == 0 {
+		return doc
+	}
+	note := fmt.Sprintf("Redacted in this document: %d (%s)", n, counts)
+	if strings.EqualFold(format, "html") {
+		note = `<p class="meta">` + html.EscapeString(note) + "</p>\n"
+		if i := strings.Index(doc, "</header>"); i >= 0 {
+			return doc[:i] + note + doc[i:]
+		}
+		if i := strings.Index(doc, "</h1>"); i >= 0 {
+			return doc[:i+len("</h1>")] + "\n" + note + doc[i+len("</h1>"):]
+		}
+		return note + doc
+	}
+	if i := strings.Index(doc, "\n\n"); i >= 0 {
+		return doc[:i+2] + note + "\n\n" + doc[i+2:]
+	}
+	return note + "\n\n" + doc
 }
 
 // TraceSession returns a copy of session with sidechain bodies dropped.

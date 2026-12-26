@@ -65,6 +65,11 @@ ccx
 └── doctor                        # Check setup, transcript retention, and months where history has prompts but no transcript
 ```
 
+`trace`, `export`, `log`, `insight`, `search`, `sessions` and `related`
+replace credentials with `[redacted:<kind>]` and say so on stderr. The
+value is still in the transcript: tell the user where, and do not reach
+for `--no-redact` to repeat it.
+
 ## Quick Start
 
 ```bash

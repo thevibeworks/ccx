@@ -18,6 +18,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/launches"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/redact"
 )
 
 var sessionsCmd = &cobra.Command{
@@ -158,6 +159,12 @@ func runSessions(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	counts := redact.Counts{}
+	for _, s := range sessions {
+		s.Title, s.Summary = redactor().Text(s.Title), redactor().Text(s.Summary)
+		counts.Add(s.Title + "\n" + s.Summary)
+	}
+	defer noteRedacted(counts)
 	if sessionsJSON {
 		return printSessionsJSON(sessions, receipts)
 	}
