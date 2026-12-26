@@ -49,6 +49,8 @@ ccx has a look of its own, and shares it with cctrace. One rule carries it: oran
 - The note that no repository was found stands after the turns, where the commits would be, and names the way to give one (`--repo`). It was a warning at the top of every trace read on another machine than it was recorded on. JSON keeps it in `warnings`.
 
 ### Fixed
+- **What you type while Claude Code is working is in the session now.** ccx did not know how Claude Code records such a message and left it out everywhere. It stands in the running turn where the agent read it, in orange, as "You stepped in", and it is in `trace`, `view`, every export, `log`, `insight`, the search and the shape of the session. It starts no turn, so the numbers of turns and steps, and the count of asks, stay as they were. In JSON it is `turns[].interjections[]` in a trace, and a `user_prompt` with `mid_turn` in `log` and `insight`: "every human prompt today" includes it.
+- **The brief exports and `view --brief` stopped a Claude Code turn at its first tool call.** Most of the agent's words were missing, and some prompts. Markdown, Org and `view` also dropped what followed a compaction, and `view --flat` nearly everything.
 - **Long requests are billed as such**: Haiku 5.5 over 100,000 input tokens and GPT models over 272,000 cost more for the whole request. Codex sessions are priced request by request for this, in the list as on the page.
 - A new price reaches old sessions. Costs were kept in the cache until the transcript changed.
 - Reasoning tokens of Codex sessions were counted twice in the tokens of a turn in Markdown and Org exports, and in `unpriced_tokens`.

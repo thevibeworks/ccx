@@ -197,7 +197,11 @@ func writeSession(b *strings.Builder, d *SessionDigest, loc *time.Location) {
 			if d.PromptsOmitted > 0 && i == len(d.Prompts)-promptTail {
 				fmt.Fprintf(b, `<div class="muted">… %d more prompts …</div>`, d.PromptsOmitted)
 			}
-			fmt.Fprintf(b, `<div class="p"><span class="muted">%s</span> %s</div>`, p.Time.In(loc).Format("15:04"), html.EscapeString(p.Text))
+			at := p.Time.In(loc).Format("15:04")
+			if p.MidTurn {
+				at += ", while it worked:"
+			}
+			fmt.Fprintf(b, `<div class="p"><span class="muted">%s</span> %s</div>`, at, html.EscapeString(p.Text))
 		}
 		b.WriteString(`</div>`)
 	}

@@ -72,6 +72,7 @@ func Analyze(session *parser.Session) *TraceResult {
 	noStatusCalls := 0
 	interrupts := 0
 	denials := 0
+	interjections := 0
 	var mainCost float64
 	var activeSecs float64
 	var inputTok, outputTok, cacheReadTok, cacheCreateTok, reasoningTok int
@@ -102,6 +103,7 @@ func Analyze(session *parser.Session) *TraceResult {
 		noStatusCalls += turn.NoStatusCalls
 		interrupts += turn.Interrupts
 		denials += turn.Denials
+		interjections += len(turn.Interjections)
 		mainCost += turn.CostUSD
 		activeSecs += turn.ActiveSecs
 		inputTok += turn.InputTokens
@@ -136,6 +138,7 @@ func Analyze(session *parser.Session) *TraceResult {
 		NoStatusCalls:     noStatusCalls,
 		Interrupts:        interrupts,
 		Denials:           denials,
+		Interjections:     interjections,
 		InputTokens:       inputTok,
 		OutputTokens:      outputTok,
 		CacheReadTokens:   cacheReadTok,
@@ -222,7 +225,7 @@ func segmentTurns(messages []*parser.Message, sidechainSummaries map[string]Side
 			continue
 		}
 		turn := buildTurn(i+1, b.anchor, b.messages, sidechainSummaries)
-		if turn.UserText == "" && len(turn.Steps) == 0 {
+		if turn.UserText == "" && len(turn.Steps) == 0 && len(turn.Interjections) == 0 {
 			continue
 		}
 		turns = append(turns, turn)
@@ -283,6 +286,17 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 
 	for _, msg := range messages {
 		if msg == nil {
+			continue
+		}
+		if msg.Kind == parser.KindInterjection {
+			// It has the time it was typed, which is before that of the
+			// record above it: no part of the clock below.
+			said := Interjection{MessageID: msg.UUID, Timestamp: msg.Timestamp, Step: len(steps)}
+			if len(steps) > 0 {
+				said.AfterCalls = len(steps[len(steps)-1].Calls)
+			}
+			said.Text, said.TextTruncated = cleanBoundedText(msg.Said(), maxUserTextRunes)
+			turn.Interjections = append(turn.Interjections, said)
 			continue
 		}
 		if !msg.Timestamp.IsZero() {

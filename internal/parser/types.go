@@ -16,6 +16,7 @@ const (
 	KindCommandOutput  MessageKind = "command_output"  // <local-command-stdout/stderr/caveat> harness echo
 	KindNotification   MessageKind = "notification"    // <task-notification> background-task event
 	KindInterrupt      MessageKind = "interrupt"       // [Request interrupted by user...] — the human stopped the agent
+	KindInterjection   MessageKind = "interjection"    // What the human typed while the agent worked: part of the running turn, never a turn of its own
 	KindMeta           MessageKind = "meta"            // Meta/system instruction
 	KindCompactSummary MessageKind = "compact_summary" // Compacted context carrier
 	KindAssistant      MessageKind = "assistant"       // Assistant response
@@ -39,7 +40,7 @@ type Project struct {
 // struct versions silently, so without this stamp an upgraded binary
 // keeps serving parses produced by the old code until the source
 // session file itself happens to change.
-const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ReviewOf, Session.Shape, the first prompt is the one on the living branch, tags of pasted text and harness lines are read in one place, Session.Models
+const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ReviewOf, Session.Shape, the first prompt is the one on the living branch, tags of pasted text and harness lines are read in one place, Session.Models, what the human typed while the agent worked (KindInterjection)
 
 type Session struct {
 	ID           string
@@ -294,22 +295,23 @@ type Script struct {
 }
 
 type rawMessage struct {
-	Type              string         `json:"type"`
-	Subtype           string         `json:"subtype"` // compact_boundary, local_command
-	Timestamp         string         `json:"timestamp"`
-	UUID              string         `json:"uuid"`
-	ParentUUID        string         `json:"parentUuid"`
-	LogicalParentUUID string         `json:"logicalParentUuid"` // True parent for compact_boundary
-	SessionID         string         `json:"sessionId"`
-	IsCompactSummary  bool           `json:"isCompactSummary"`
-	IsSidechain       bool           `json:"isSidechain"`
-	IsMeta            bool           `json:"isMeta"`
-	AgentID           string         `json:"agentId"`
-	Message           messagePayload `json:"message"`
-	Content           string         `json:"content"`  // For system messages
-	Summary           string         `json:"summary"`  // For summary type
-	LeafUUID          string         `json:"leafUuid"` // For summary type
-	Usage             *usageData     `json:"usage"`    // Token usage from API
+	Type              string          `json:"type"`
+	Subtype           string          `json:"subtype"` // compact_boundary, local_command
+	Timestamp         string          `json:"timestamp"`
+	UUID              string          `json:"uuid"`
+	ParentUUID        string          `json:"parentUuid"`
+	LogicalParentUUID string          `json:"logicalParentUuid"` // True parent for compact_boundary
+	SessionID         string          `json:"sessionId"`
+	IsCompactSummary  bool            `json:"isCompactSummary"`
+	IsSidechain       bool            `json:"isSidechain"`
+	IsMeta            bool            `json:"isMeta"`
+	AgentID           string          `json:"agentId"`
+	Message           messagePayload  `json:"message"`
+	Content           string          `json:"content"`    // For system messages
+	Summary           string          `json:"summary"`    // For summary type
+	LeafUUID          string          `json:"leafUuid"`   // For summary type
+	Attachment        json.RawMessage `json:"attachment"` // For attachment type; see MidTurnPrompt
+	Usage             *usageData      `json:"usage"`      // Token usage from API
 
 	// Session metadata (extracted from first messages)
 	Slug      string `json:"slug"`      // Human-readable name like "melodic-cooking-piglet"

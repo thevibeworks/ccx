@@ -297,7 +297,8 @@ func writeFragment(w http.ResponseWriter, body string) {
 	_, _ = w.Write([]byte(body))
 }
 
-// GET /api/step/<project>/<session>/<3.4>: one step's calls and results.
+// GET /api/step/<project>/<session>/<3.4>?part=: one step's calls and
+// results, or those of one part when the human stepped in during the step.
 func handleStep(w http.ResponseWriter, r *http.Request) {
 	run, key, ok := runFor(w, r, "/api/step/")
 	if !ok {
@@ -321,7 +322,16 @@ func handleStep(w http.ResponseWriter, r *http.Request) {
 	}
 	var b strings.Builder
 	rd := renderer{loc: locFrom(r), b: &b, run: run}
-	rd.items(st.Items)
+	items := st.Items
+	if part := r.URL.Query().Get("part"); part != "" {
+		parts, n := st.parts(), atoi(part)
+		if n < 0 || n >= len(parts) {
+			http.NotFound(w, r)
+			return
+		}
+		items = parts[n]
+	}
+	rd.items(items)
 	writeFragment(w, b.String())
 }
 
@@ -568,6 +578,7 @@ func (l loc) details(run *run) detailsView {
 	}
 	add(&v.Facts, "details.stops", itoa(st.Interrupts), "")
 	add(&v.Facts, "details.denials", itoa(st.Denials), "")
+	add(&v.Facts, "details.stepped_in", itoa(st.Interjections), "")
 	add(&v.Facts, "details.session", s.ID, "")
 
 	used := s.Stats.AllIn()

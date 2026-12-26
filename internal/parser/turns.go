@@ -36,6 +36,10 @@ type Exchange struct {
 	AssistantHits int // Number of assistant messages in the exchange
 	HasSidechain  bool
 
+	// Interjections is what the human typed while the agent worked on
+	// this exchange. It is in none of the numbers above.
+	Interjections []*Message
+
 	// Steps enumerates notable sub-events inside this exchange in wire
 	// order: tool calls, sub-agent dispatches, skill invocations, and
 	// plugin calls. The timeline rail reads this to paint satellite
@@ -155,6 +159,10 @@ func ComputeExchanges(messages []*Message) []*Exchange {
 		}
 
 		if current == nil {
+			continue
+		}
+		if msg.Kind == KindInterjection {
+			current.Interjections = append(current.Interjections, msg)
 			continue
 		}
 

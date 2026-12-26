@@ -60,6 +60,7 @@ const (
 	itemThinking
 	itemNote
 	itemInterrupt
+	itemInterjection // what the human typed while the agent worked
 	itemImage
 )
 
@@ -243,7 +244,7 @@ func (r *run) fill(t *turn, msgs []*parser.Message) {
 	t.Steps, t.Preamble, t.Tail = r.steps(msgs, t.Key)
 	prev := t.Start
 	for _, m := range msgs {
-		if m.Timestamp.IsZero() {
+		if m.Timestamp.IsZero() || m.Kind == parser.KindInterjection { // typed before the record above it was written
 			continue
 		}
 		if t.Start.IsZero() {
@@ -278,6 +279,37 @@ func (st *step) worked() bool {
 		}
 	}
 	return false
+}
+
+// parts divides what a step did where the human stepped in, because what
+// came before their words was done without them. Every part but the first
+// begins with the interjection.
+func (st *step) parts() [][]item {
+	parts, from := [][]item{}, 0
+	for i, it := range st.Items {
+		if it.Kind == itemInterjection {
+			parts, from = append(parts, st.Items[from:i]), i
+		}
+	}
+	return append(parts, st.Items[from:])
+}
+
+// said is what the human typed during the step.
+func (st *step) said() (said []*parser.Message) {
+	for _, part := range st.parts()[1:] {
+		said = append(said, part[0].Msg)
+	}
+	return said
+}
+
+// saidFirst is what the human typed before the turn's first step.
+func (t *turn) saidFirst() (said []*parser.Message) {
+	for _, m := range t.Preamble {
+		if m.Kind == parser.KindInterjection {
+			said = append(said, m)
+		}
+	}
+	return said
 }
 
 // steps splits messages into say-then-do units with trace.buildTurn's
@@ -400,6 +432,14 @@ func (r *run) steps(msgs []*parser.Message, key string) (steps []*step, preamble
 			flush()
 			if st := last(); st != nil {
 				st.Items = append(st.Items, item{Kind: itemInterrupt, Msg: m, At: m.Timestamp})
+			} else {
+				preamble = append(preamble, m)
+			}
+		case parser.KindInterjection:
+			// Thinking that waits for its words goes on waiting: the
+			// human's came between the two.
+			if st := last(); st != nil {
+				st.Items = append(st.Items, item{Kind: itemInterjection, Msg: m, At: m.Timestamp})
 			} else {
 				preamble = append(preamble, m)
 			}

@@ -49,6 +49,8 @@ func exportMessageMd(b *strings.Builder, msg *parser.Message) {
 		b.WriteString("---\n## ◇ CONTEXT COMPACTED\n\n")
 	case parser.KindUserPrompt:
 		b.WriteString(fmt.Sprintf("## ▶ USER (%s)\n\n", when.Clock(msg.Timestamp)))
+	case parser.KindInterjection:
+		b.WriteString(fmt.Sprintf("### ▶ USER, while the agent worked (%s)\n\n", when.Clock(msg.Timestamp)))
 	case parser.KindCommand:
 		b.WriteString(fmt.Sprintf("## ⌘ %s (%s)\n\n", msg.CommandName, when.Clock(msg.Timestamp)))
 		if msg.CommandArgs != "" {
@@ -105,6 +107,8 @@ func exportMessageOrg(b *strings.Builder, msg *parser.Message) {
 		b.WriteString("* ◇ CONTEXT COMPACTED\n")
 	case parser.KindUserPrompt:
 		b.WriteString(fmt.Sprintf("* ▶ USER [%s]\n", when.Clock(msg.Timestamp)))
+	case parser.KindInterjection:
+		b.WriteString(fmt.Sprintf("** ▶ USER, while the agent worked [%s]\n", when.Clock(msg.Timestamp)))
 	case parser.KindCommand:
 		b.WriteString(fmt.Sprintf("* ⌘ %s [%s]\n", msg.CommandName, when.Clock(msg.Timestamp)))
 		if msg.CommandArgs != "" {
@@ -189,7 +193,7 @@ func exportMessageTxt(b *strings.Builder, msg *parser.Message) {
 	switch msg.Kind {
 	case parser.KindCompactSummary:
 		b.WriteString("══════════════════ Conversation compacted ═════════════════\n\n")
-	case parser.KindUserPrompt:
+	case parser.KindUserPrompt, parser.KindInterjection:
 		b.WriteString(fmt.Sprintf("> %s\n\n", msg.Said()))
 	case parser.KindCommand:
 		b.WriteString(fmt.Sprintf("> %s %s\n\n", msg.CommandName, msg.CommandArgs))

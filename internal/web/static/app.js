@@ -375,7 +375,8 @@ if (reading) {
   function land(n) {
     if (!n) return;
     quiet = performance.now() + 250; // the scroll this causes must not re-aim the outline
-    if (n.classList.contains('step') && !n.offsetParent) setRead('all');
+    // Under "Answers" a step is hidden, or shows only what the human typed into it.
+    if (n.classList.contains('step') && !(n.offsetParent && [...n.children].some(x => x.offsetParent && !x.classList.contains('stepped')))) setRead('all');
     n.scrollIntoView({ block: 'start' });
     const own = n.closest('.step, .turn');
     if (own && turnsBox.contains(own)) { let top = own; while (top.parentElement.closest('.step')) top = top.parentElement.closest('.step'); paint(top); }
@@ -599,7 +600,7 @@ if (reading) {
   bind('k', 'key_prev_step', step('.turn > .step', -1));
   bind('J', 'key_next_turn', step('.turn', 1));
   bind('K', 'key_prev_turn', step('.turn', -1));
-  bind('Enter', 'key_open_step', () => { const d = at && $(':scope > .work', at); if (!d) return false; d.open = !d.open; });
+  bind('Enter', 'key_open_step', () => { const w = at ? $$(':scope > .work', at) : [], on = w.some(d => !d.open); if (!w.length) return false; w.forEach(d => { d.open = on; }); });
   bind('o z', 'key_open_turn', () => { const w = works(), on = w.some(d => !d.open); w.forEach(d => { d.open = on; }); });
   bind('t', 'key_thinking', () => { const n = $$('details.think', turnsBox), on = n.some(d => !d.open); n.forEach(d => { d.open = on; }); if (!n.length) toast(t('no_thinking')); });
   bind('b', 'key_answers', () => setRead(root.classList.contains('answers') ? 'all' : 'answers'));

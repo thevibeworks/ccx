@@ -166,6 +166,9 @@ type Record struct {
 	ParentUUID  string    `json:"parent_uuid,omitempty"`
 	IsSidechain bool      `json:"is_sidechain,omitempty"`
 	IsSubagent  bool      `json:"is_subagent,omitempty"`
+	// MidTurn marks a user_prompt the human typed while the agent worked:
+	// theirs like any other, but it started no turn.
+	MidTurn bool `json:"mid_turn,omitempty"`
 	// Context marks a neighbor kept by Options.Context, not a match.
 	Context bool `json:"context,omitempty"`
 	// Tool and Path are set on tool_call records: the tool name (Bash,
@@ -194,6 +197,7 @@ type rawLine struct {
 	CWD              string          `json:"cwd"`
 	Summary          string          `json:"summary"`
 	Message          json.RawMessage `json:"message"`
+	Attachment       json.RawMessage `json:"attachment"`
 	Payload          json.RawMessage `json:"payload"`
 }
 
@@ -814,6 +818,11 @@ func normalizeClaudeRecord(raw rawLine, red redact.Redactor) Record {
 			}
 		} else {
 			record.Kind = "assistant_message"
+		}
+	case "attachment":
+		if typed, ok := parser.MidTurnPrompt(raw.Attachment); ok {
+			record.Kind, record.Role, record.MidTurn = "user_prompt", "user", true
+			record.Text = excerpt(parser.HumanText(contentPreview(typed)), 1000, red)
 		}
 	case "summary":
 		record.Kind = "summary"

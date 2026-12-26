@@ -52,6 +52,7 @@ type workCount struct {
 	failed int
 	denied int
 	stops  int
+	joined int // times the human typed something meanwhile
 	think  int
 	notes  int
 	agents []*agentRun
@@ -70,6 +71,29 @@ func (st *step) count() workCount {
 	return c
 }
 
+// countPart is count for one of several parts of the step: a file counts
+// where the call that changed it is.
+func (st *step) countPart(part []item) workCount {
+	c := countWork(part)
+	if st.T == nil {
+		return c
+	}
+	made := map[string]bool{}
+	for _, it := range part {
+		made[it.Block.ToolID] = it.Kind == itemCall && it.Block.ToolID != ""
+	}
+	files := map[string]bool{}
+	for _, m := range st.T.Mutations {
+		if m.MutatesWorkspace && made[m.ToolID] {
+			for _, path := range m.Paths {
+				files[path] = true
+			}
+		}
+	}
+	c.wrote = max(0, len(files)-len(c.files[toolEdit]))
+	return c
+}
+
 func countWork(items []item) workCount {
 	c := workCount{kinds: map[toolKind]int{}, files: map[toolKind]map[string]bool{}, other: map[string]int{}}
 	for i := range items {
@@ -81,6 +105,8 @@ func countWork(items []item) workCount {
 			c.notes++
 		case itemInterrupt:
 			c.stops++
+		case itemInterjection:
+			c.joined++
 		case itemCall:
 			c.calls++
 			c.single = it
@@ -261,16 +287,23 @@ func (r *renderer) turn(t *turn) {
 		r.ask(t)
 	}
 	for _, m := range t.Preamble {
-		if r.answers {
-			break
-		}
-		if m.Kind == parser.KindInterrupt {
+		switch {
+		case m.Kind == parser.KindInterjection:
+			r.steppedIn(m)
+		case r.answers:
+		case m.Kind == parser.KindInterrupt:
 			r.stopped(m)
-			continue
+		default:
+			r.note(m, false)
 		}
-		r.note(m, false)
 	}
-	for _, st := range r.shown(t.Steps) {
+	shown := r.shown(t.Steps)
+	for _, st := range t.Steps[:len(t.Steps)-len(shown)] {
+		for _, m := range st.said() {
+			r.steppedIn(m) // the step is left out, the human's words are not
+		}
+	}
+	for _, st := range shown {
 		r.step(st, t.Ask != nil)
 	}
 	if t.Tail != nil {
@@ -308,14 +341,7 @@ func (r *renderer) ask(t *turn) {
 		}
 		r.w(`</p>`)
 	} else {
-		for i, b := range m.Content {
-			switch b.Type {
-			case "text":
-				r.askText(b.Text)
-			case "image":
-				r.image(m, b, i)
-			}
-		}
+		r.said(m)
 	}
 	r.w(`</header>`)
 }
@@ -337,10 +363,10 @@ func (r *renderer) turnFacts(t *turn) string {
 	if n := len(t.Steps); n > 0 {
 		add("num", r.n("fact.step", n))
 	}
-	failed, denied, stops := 0, 0, 0
+	failed, denied, stops, joined := 0, 0, 0, len(t.saidFirst())
 	for _, st := range t.Steps {
 		c := st.count()
-		failed, denied, stops = failed+c.failed, denied+c.denied, stops+c.stops
+		failed, denied, stops, joined = failed+c.failed, denied+c.denied, stops+c.stops, joined+c.joined
 	}
 	if failed > 0 {
 		add("bad", r.n("fact.failed", failed))
@@ -350,6 +376,9 @@ func (r *renderer) turnFacts(t *turn) string {
 	}
 	if stops > 0 {
 		add("warn", r.T("fact.stopped"))
+	}
+	if joined > 0 {
+		add("warn", r.n("fact.stepped_in", joined))
 	}
 	if t.Active >= time.Second {
 		add("num", formatDuration(t.Active.Seconds()))
@@ -445,25 +474,54 @@ func (r *renderer) step(st *step, addressed bool) {
 }
 
 func (r *renderer) work(st *step) {
-	if r.answers {
-		return
+	parts := st.parts()
+	for i, part := range parts {
+		if i > 0 {
+			r.steppedIn(part[0].Msg)
+		}
+		if r.answers {
+			continue
+		}
+		c, body, took := st.count(), r.api("step", st.Key), st.End.Sub(st.Start)
+		if len(parts) > 1 {
+			c, body, took = st.countPart(part), body+"?part="+itoa(i), partTook(part)
+		}
+		r.workLine(part, c, body, took)
 	}
-	c := st.count()
+}
+
+// partTook is the time from the first call of a part to its last result.
+func partTook(part []item) time.Duration {
+	var start, end time.Time
+	for _, it := range part {
+		if it.Kind != itemCall {
+			continue
+		}
+		if start.IsZero() {
+			start = it.At
+		}
+		if at := it.At.Add(it.Took); at.After(end) {
+			end = at
+		}
+	}
+	return end.Sub(start)
+}
+
+func (r *renderer) workLine(items []item, c workCount, body string, took time.Duration) {
 	if text := r.workText(c); text != "" {
 		r.w(`<details class="work"`)
 		if r.inline {
 			r.w(`>`)
 		} else {
-			r.w(` data-body="`, esc(r.api("step", st.Key)), `">`)
+			r.w(` data-body="`, esc(body), `">`)
 		}
-		var took time.Duration
-		if c.calls > 0 {
-			took = st.End.Sub(st.Start)
+		if c.calls == 0 {
+			took = 0
 		}
 		r.w(`<summary>`, text, `<span class="facts">`, r.facts(c, took), `</span></summary>`)
 		if r.inline {
 			r.w(`<div class="body">`)
-			r.items(st.Items)
+			r.items(items)
 			r.w(`</div>`)
 		}
 		r.w(`</details>`)
@@ -471,9 +529,31 @@ func (r *renderer) work(st *step) {
 	for _, a := range c.agents {
 		r.agentLine(a)
 	}
-	for _, it := range st.Items {
+	for _, it := range items {
 		if it.Kind == itemInterrupt {
 			r.stopped(it.Msg)
+		}
+	}
+}
+
+// steppedIn is what the human typed while the agent worked. It is their
+// words, so it is orange and nothing folds it away, and it has no number,
+// because it did not start a turn.
+func (r *renderer) steppedIn(m *parser.Message) {
+	r.w(`<div class="stepped" id="msg-`, sanitizeID(m.UUID), `"><p class="stepped-head"><i class="key on"></i>`, esc(r.T("turn.you_stepped_in")),
+		` <time datetime="`, m.Timestamp.Format(time.RFC3339), `" title="`, m.Timestamp.Local().Format("2006-01-02 15:04:05"), `">`, clock(m.Timestamp), `</time></p>`)
+	r.said(m)
+	r.w(`</div>`)
+}
+
+// said is the human's words and pictures.
+func (r *renderer) said(m *parser.Message) {
+	for i, b := range m.Content {
+		switch b.Type {
+		case "text":
+			r.askText(b.Text)
+		case "image":
+			r.image(m, b, i)
 		}
 	}
 }
@@ -698,11 +778,20 @@ func (r *renderer) outline() {
 		default:
 			r.w(`<span class="n"></span><span class="t faint">`, esc(r.T("turn.before_first")), `</span>`)
 		}
-		r.w(r.marks(t.Steps), `</a>`)
-		if len(t.Steps) > 0 {
+		first, joined := t.saidFirst(), 0
+		for _, st := range t.Steps {
+			joined += len(st.said())
+		}
+		r.w(r.marks(t.Steps, len(first)+joined), `</a>`)
+		if len(t.Steps)+len(first) > 0 {
 			r.w(`<ol>`)
-			for _, st := range r.shown(t.Steps) {
-				r.tocStep(st, t.Ask != nil)
+			r.tocSaid(first)
+			hidden := len(t.Steps) - len(r.shown(t.Steps))
+			for i, st := range t.Steps {
+				if i >= hidden {
+					r.tocStep(st, t.Ask != nil)
+				}
+				r.tocSaid(st.said())
 			}
 			r.w(`</ol>`)
 		}
@@ -723,8 +812,10 @@ func (r *renderer) askTitle(m *parser.Message) string {
 	return clip(oneLine(stripTags(firstText(m))), 160)
 }
 
-func (r *renderer) marks(steps []*step) string {
-	failed, stops := 0, 0
+// marks flags what failed in the steps and how often the human stepped in:
+// stopped the agent, refused a call, or said something (joined).
+func (r *renderer) marks(steps []*step, joined int) string {
+	failed, stops := 0, joined
 	for _, st := range steps {
 		c := st.count()
 		failed += c.failed
@@ -745,7 +836,14 @@ func (r *renderer) tocStep(st *step, addressed bool) {
 	if addressed {
 		r.w(st.Key)
 	}
-	r.w(`</span><span class="t">`, esc(r.stepTitle(st)), `</span>`, r.marks([]*step{st}), `</a></li>`)
+	r.w(`</span><span class="t">`, esc(r.stepTitle(st)), `</span>`, r.marks([]*step{st}, 0), `</a></li>`)
+}
+
+// tocSaid is a line for each message the human typed while the agent worked.
+func (r *renderer) tocSaid(said []*parser.Message) {
+	for _, m := range said {
+		r.w(`<li class="you"><a href="#msg-`, sanitizeID(m.UUID), `" title="`, esc(r.T("turn.you_stepped_in")), `"><span class="n"><i class="key on"></i></span><span class="t">`, esc(r.askTitle(m)), `</span></a></li>`)
+	}
 }
 
 var mdNoise = strings.NewReplacer("**", "", "`", "", "__", "")
@@ -800,7 +898,7 @@ func (r *renderer) tape() {
 			if c.failed > 0 {
 				class += " x"
 			}
-			if c.stops+c.denied > 0 {
+			if c.stops+c.denied+c.joined > 0 {
 				class += " s"
 			}
 			fmt.Fprintf(&cells, `<i class="%s" style="flex-grow:%.0f;height:%d%%" data-go="step-%s" title="%s"></i>`,

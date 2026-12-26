@@ -64,6 +64,10 @@ func BuildOutline(result *TraceResult, width int) *Outline {
 		for _, n := range turn.ToolCounts {
 			ot.Tools += n
 		}
+		for _, said := range turn.Interjections {
+			said.Text = headline(said.Text, width)
+			ot.Interjections = append(ot.Interjections, said)
+		}
 		ot.Steps = make([]OutlineStep, 0, len(turn.Steps))
 		for _, step := range turn.Steps {
 			os := OutlineStep{
@@ -223,6 +227,13 @@ func RenderOutlineText(outline *Outline, paint Paint) string {
 	if you := interventions(stats.Interrupts, stats.Denials); you != "" {
 		parts = append(parts, you)
 	}
+	switch n := stats.Interjections; n {
+	case 0:
+	case 1:
+		parts = append(parts, "you stepped in once")
+	default:
+		parts = append(parts, fmt.Sprintf("you stepped in %d times", n))
+	}
 	if cost := costText(stats.TotalCostUSD, stats.AgentsCostUSD, stats.UnpricedTokens, s.Model); cost != "" {
 		parts = append(parts, cost)
 	}
@@ -244,18 +255,27 @@ func RenderOutlineText(outline *Outline, paint Paint) string {
 	step := ""
 	for _, turn := range outline.Turns {
 		b.WriteString("\n")
-		text := turn.UserText
-		if text == "" {
-			text = "(no words)"
-		}
-		b.WriteString(paint.with(paint.You, fmt.Sprintf("%-*d", margin, turn.Index)) + paint.with(paint.Strong, paint.fit(text, margin)) + "\n")
+		b.WriteString(paint.with(paint.You, fmt.Sprintf("%-*d", margin, turn.Index)) + paint.with(paint.Strong, paint.fit(orNoWords(turn.UserText), margin)) + "\n")
 		at := when.HourMinute(turn.Start)
 		if today := when.Day(turn.Start); today != day {
 			at, day = when.Minute(turn.Start), today
 		}
 		b.WriteString(strings.Repeat(" ", margin) + paint.with(paint.Quiet, at+turnFacts(turn)) + "\n")
+		// The human's words in a running turn have no address. They stand
+		// after the step they came in.
+		you := func(step int) {
+			for _, said := range turn.Interjections {
+				if said.Step == step {
+					const lead = "you stepped in: "
+					b.WriteString(strings.Repeat(" ", margin) + paint.with(paint.You, lead) +
+						paint.with(paint.Strong, paint.fit(orNoWords(said.Text), margin+len(lead))) + "\n")
+				}
+			}
+		}
+		you(0)
 		for _, st := range turn.Steps {
 			if st.Headline == "" && st.Tools == 0 {
+				you(st.Index)
 				continue
 			}
 			address := Address{Turn: turn.Index, Step: st.Index}.String()
@@ -265,6 +285,7 @@ func RenderOutlineText(outline *Outline, paint Paint) string {
 			facts := stepFacts(st)
 			b.WriteString(paint.with(paint.Quiet, fmt.Sprintf("%-*s", margin, address)) +
 				paint.fit(st.Headline, margin+len(facts)) + paint.with(paint.Quiet, facts) + "\n")
+			you(st.Index)
 		}
 	}
 	b.WriteString(noCommits(outline.Warnings))
@@ -275,6 +296,14 @@ func RenderOutlineText(outline *Outline, paint Paint) string {
 		fmt.Fprintf(&b, "resume:   %s\n", resume)
 	}
 	return b.String()
+}
+
+// orNoWords: a prompt can be a picture.
+func orNoWords(text string) string {
+	if text == "" {
+		return "(no words)"
+	}
+	return text
 }
 
 // sessionLine says which session: id, folder, model.
@@ -347,6 +376,15 @@ func RenderTurnText(result *TraceResult, a Address) (string, error) {
 	if tok := tokenSplit(ot.InputTokens, ot.OutputTokens, ot.CacheReadTokens, ot.CacheCreateTokens, ot.ReasoningTokens); tok != "" {
 		b.WriteString("tokens: " + tok + "\n")
 	}
+	// What the human typed goes where the agent read it: between two calls.
+	you := func(step, call int) {
+		for _, said := range turn.Interjections {
+			if said.Step == step && said.AfterCalls == call {
+				fmt.Fprintf(&b, "  you stepped in, %s:\n    %s\n", when.Clock(said.Timestamp), strings.ReplaceAll(orNoWords(said.Text), "\n", "\n    "))
+			}
+		}
+	}
+	you(0, 0)
 	for i, step := range turn.Steps {
 		fmt.Fprintf(&b, "\n%d.%d %s%s\n", turn.Index, step.Index, clockOrBlank(step.Timestamp), stepFacts(ot.Steps[i]))
 		if step.Narration == "" {
@@ -354,8 +392,10 @@ func RenderTurnText(result *TraceResult, a Address) (string, error) {
 		} else {
 			b.WriteString(step.Narration + "\n")
 		}
-		for _, c := range step.Calls {
+		you(step.Index, 0)
+		for n, c := range step.Calls {
 			b.WriteString(callLine(c))
+			you(step.Index, n+1)
 		}
 		for _, sc := range step.Sidechains {
 			fmt.Fprintf(&b, "  agent %s %s: %d calls. %s\n", sc.AgentID, sc.AgentType, sc.ToolCalls, headline(sc.Summary, DefaultHeadlineWidth))

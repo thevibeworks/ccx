@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"bytes"
+	"encoding/json"
 	"regexp"
 	"strings"
 )
@@ -97,6 +99,43 @@ func HumanText(text string) string {
 	return strings.Join(said, "\n")
 }
 
+// MidTurnPrompt returns what the human typed while the agent was at work,
+// as message content (a string or blocks), from the attachment of a
+// transcript line. Claude Code hands such a message to the agent between two
+// calls and records it as a queued_command attachment, never as a user line.
+//
+// The same queue brings the agent the news of background tasks, words of
+// other agents and the client's own "go on". Those name another origin, and
+// so may others that do not exist yet: only "human" is the human. Versions
+// up to 2.1.177 name no origin; there the mode of a typed prompt decides.
+func MidTurnPrompt(attachment json.RawMessage) (content any, ok bool) {
+	if !bytes.Contains(attachment, []byte(`"queued_command"`)) {
+		return nil, false // most attachments are something else, and some are large
+	}
+	var queued struct {
+		Type        string `json:"type"`
+		Prompt      any    `json:"prompt"`
+		CommandMode string `json:"commandMode"`
+		IsMeta      bool   `json:"isMeta"`
+		Origin      *struct {
+			Kind string `json:"kind"`
+		} `json:"origin"`
+	}
+	if json.Unmarshal(attachment, &queued) != nil ||
+		queued.Type != "queued_command" || queued.CommandMode != "prompt" || queued.IsMeta ||
+		queued.Origin != nil && queued.Origin.Kind != "human" {
+		return nil, false
+	}
+	text := extractTextFromContent(queued.Prompt)
+	switch kind, harness := ClassifyUserText(text); {
+	case kind == KindCommand:
+		return CommandLine(text), true // as it was typed; it opens no turn
+	case harness:
+		return nil, false
+	}
+	return queued.Prompt, true
+}
+
 // trimBlank drops blank lines at both ends. It keeps the indentation of the
 // first line: a pasted table or a piece of code needs it.
 func trimBlank(s string) string {
@@ -134,7 +173,7 @@ func (m *Message) Shown() []ContentBlock {
 		if said := m.Said(); said != "" {
 			return []ContentBlock{{Type: "text", Text: said}}
 		}
-	case KindUserPrompt:
+	case KindUserPrompt, KindInterjection:
 		blocks := make([]ContentBlock, 0, len(m.Content))
 		for _, b := range m.Content {
 			if b.Type == "text" {
@@ -210,6 +249,19 @@ func (l *lineage) see(raw *rawMessage) {
 		l.answered = true
 		l.unlinked = l.unlinked || raw.ParentUUID == ""
 	}
+}
+
+// above is the nearest message a record follows, past the attachments and
+// markers between them. "" when the file does not say.
+func (l *lineage) above(uuid string, message func(uuid string) bool) string {
+	seen := map[string]bool{}
+	for at := l.links[uuid].parent; at != "" && !seen[at]; at = l.links[at].parent {
+		if message(at) {
+			return at
+		}
+		seen[at] = true
+	}
+	return ""
 }
 
 // ask notes the text of a user record that is neither meta nor a

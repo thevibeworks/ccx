@@ -102,7 +102,9 @@ ccx web                   # Start web UI at localhost:8080
 `ccx trace` prints a terminal-readable outline: every turn (user
 intent) broken into steps (the agent's own narration), with tool,
 edit, error, interrupt/denial (human interventions), active-time, and
-cost rollups. Read the outline whole,
+cost rollups. `you stepped in:` (JSON: `turns[].interjections[]`) is what
+the human typed while the agent worked: it belongs to the running turn and
+has no number. Read the outline whole,
 then drill: `--turn N` for one turn, `--turn N.M --tools` for the exact
 inputs and outputs of a step's calls, `--full` for the complete bundle.
 Text is the default everywhere; add `--json` to parse it. A count that

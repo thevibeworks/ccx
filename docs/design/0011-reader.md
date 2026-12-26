@@ -49,10 +49,17 @@ A citation in a recap opens the step it cites.
 - The agent's words sit on the page. No card, no role label.
 - The work between words is one line per step, in a sentence: "Read 4 files,
   ran 2 commands", with what failed and how long it took. It opens in place.
+- What the human types while the agent works is a line in the running turn:
+  the orange cell in the margin, without a number, "You stepped in", and
+  their words in full. It stands where the agent read it, so the work of a
+  step before it and the work after it are two lines, each with its own
+  calls. It is no turn: every address stays what it was. On the tape it
+  shares the mark under the step with a stop and a refused call; in the
+  shape of a list row it is an orange cell.
 - The final answer of a turn is never folded.
 - A subagent is a line on the call that started it. It is matched by agent
   id, or by its brief while it is still running, never by order.
-- "Answers" hides the work and leaves asks and final answers.
+- "Answers" hides the work and leaves what the human said and final answers.
 
 ## Lists
 
