@@ -335,11 +335,25 @@ func parseChatHistory(filePath string, session *parser.Session, promptTimes []ti
 			))
 
 		case "user":
+			text := extractUserQuery(decodeContentText(line.Content))
+			kind, harness := parser.ClassifyUserText(text)
+			if strings.HasPrefix(strings.TrimSpace(text), "<user_info>") { // the envelope without a query in it
+				kind, harness = parser.KindMeta, true
+			}
+			if harness {
+				// Grok opens with its environment, rules and skills in
+				// user lines of their own. Nobody typed them, and the
+				// prompt history does not have them either.
+				messages = append(messages, newMessage(
+					fmt.Sprintf("grok-user-%d", lineNum), "user", kind, currentTS, model,
+					parser.ContentBlock{Type: "text", Text: text},
+				))
+				continue
+			}
 			if userSeen < len(promptTimes) {
 				currentTS = promptTimes[userSeen]
 			}
 			userSeen++
-			text := extractUserQuery(decodeContentText(line.Content))
 			stats.MessageCount++
 			stats.UserPrompts++
 			messages = append(messages, newMessage(

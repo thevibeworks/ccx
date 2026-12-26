@@ -28,6 +28,7 @@ func BuildOutline(result *TraceResult, width int) *Outline {
 		Session:     result.Session,
 		Stats:       result.Stats,
 		Warnings:    result.Warnings,
+		Turns:       make([]OutlineTurn, 0, len(result.Turns)), // [] for a session nobody spoke in
 	}
 	for _, turn := range result.Turns {
 		ot := OutlineTurn{
