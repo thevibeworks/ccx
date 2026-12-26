@@ -22,7 +22,8 @@ var viewCmd = &cobra.Command{
 	Long: `View a session in the terminal.
 
 SESSION can be:
-  - Full UUID: e38536a2-dbe6-442d-8b69-5bab525796ee
+  - Full UUID: e38536a2-dbe6-442d-8b69-5bab525796ee, or any link or text
+    with one in it (codex://threads/..., a file name, a ccx web address)
   - Short prefix: e38536
   - Index: @1 (most recent), @2 (second most recent)
   - With project: myproject:e38536
@@ -189,14 +190,6 @@ func sessionLookupQuery(projectName string, all bool) (catalog.SessionQuery, err
 		return allSessionsQuery(), nil
 	}
 	return currentWorkspaceQuery()
-}
-
-func parseSessionArg(arg string) (project, session string) {
-	if strings.Contains(arg, ":") {
-		parts := strings.SplitN(arg, ":", 2)
-		return parts[0], parts[1]
-	}
-	return "", arg
 }
 
 func selectSession(backend provider.Backend, all bool) (*parser.Session, error) {

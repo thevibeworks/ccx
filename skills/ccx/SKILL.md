@@ -104,7 +104,9 @@ could not be made is `unknown` in text and `null` in JSON (with
 never as 0. JSON kinds and field semantics are documented in
 `docs/schema.md`; header times are local (stated as `times UTC+X`),
 JSON times are UTC. Session IDs resolve across all projects
-automatically; `ccx trace <id>` works from any directory.
+automatically; `ccx trace <id>` works from any directory, and `<id>` can
+be whatever was pasted: `codex://threads/<uuid>`, a file name, a ccx web
+address.
 
 ## Related: connections between sessions
 

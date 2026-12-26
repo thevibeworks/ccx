@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -376,6 +377,38 @@ func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, e
 	}
 
 	return nil, nil
+}
+
+// rolloutName is rollout-<local time>-<session id>.jsonl, with .zst
+// added when Codex has packed it.
+var rolloutName = regexp.MustCompile(`^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([0-9a-f-]{36})\.jsonl(\.zst)?$`)
+
+// FindSessionFiles finds rollouts by the id in their name, one per id: a
+// rollout in sessions/ before its archived copy, a readable one before a
+// packed one.
+func (b *Backend) FindSessionFiles(prefix string) []parser.SessionFile {
+	var found []parser.SessionFile
+	at := map[string]int{}
+	for _, root := range []string{b.sessionsDir, b.archivedDir} {
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil // what cannot be listed is not found here
+			}
+			m := rolloutName.FindStringSubmatch(d.Name())
+			if d.IsDir() || m == nil || !strings.HasPrefix(m[1], prefix) {
+				return nil
+			}
+			file := parser.SessionFile{ID: m[1], Path: path, Compressed: m[2] != ""}
+			if i, seen := at[file.ID]; !seen {
+				at[file.ID] = len(found)
+				found = append(found, file)
+			} else if found[i].Compressed && !file.Compressed {
+				found[i] = file
+			}
+			return nil
+		})
+	}
+	return found
 }
 
 func (b *Backend) ParseSession(filePath string) (*parser.Session, error) {

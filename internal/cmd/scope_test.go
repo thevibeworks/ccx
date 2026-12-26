@@ -158,8 +158,8 @@ func TestResolveSessionInQueryExplicitProjectDoesNotWiden(t *testing.T) {
 	if err == nil {
 		t.Fatal("explicit -p scope must not silently widen to all projects")
 	}
-	if !strings.Contains(err.Error(), "wrong-project") || !strings.Contains(err.Error(), "--all") {
-		t.Fatalf("error must name the project and suggest --all, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "wrong-project") || !strings.Contains(err.Error(), `in "repo"`) {
+		t.Fatalf("error must name the project and where the session is, got: %v", err)
 	}
 }
 

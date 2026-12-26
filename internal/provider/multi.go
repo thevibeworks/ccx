@@ -337,6 +337,16 @@ func findSessionInProject(p *parser.Project, sessionID string) *parser.Session {
 	return nil
 }
 
+func (m *Multi) FindSessionFiles(prefix string) []parser.SessionFile {
+	var found []parser.SessionFile
+	for _, b := range m.backends {
+		if f, ok := b.(FileFinder); ok {
+			found = append(found, f.FindSessionFiles(prefix)...)
+		}
+	}
+	return found
+}
+
 func (m *Multi) ParseSession(filePath string) (*parser.Session, error) {
 	absPath, err := filepath.Abs(filePath)
 	if err != nil || absPath == "" {

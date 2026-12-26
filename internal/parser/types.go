@@ -61,6 +61,15 @@ type Session struct {
 	Model     string // Primary model used (from first assistant message)
 }
 
+// SessionFile is a transcript found by its name alone, unread.
+type SessionFile struct {
+	ID   string
+	Path string
+	// Compressed: Codex packs old rollouts as .jsonl.zst, which ccx
+	// cannot read.
+	Compressed bool
+}
+
 // Label is what a person should read as the session's name: its title
 // when it has one, else the first line of the first human prompt.
 func (s *Session) Label() string {

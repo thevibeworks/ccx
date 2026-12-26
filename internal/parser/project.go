@@ -249,6 +249,27 @@ func FindSession(projectsDir, projectName, sessionID string) (*Session, error) {
 	return nil, nil
 }
 
+// FindSessionFiles returns the transcripts whose id starts with prefix,
+// by file name: a transcript is named after its session.
+func FindSessionFiles(projectsDir, prefix string) []SessionFile {
+	entries, err := os.ReadDir(projectsDir)
+	if err != nil {
+		return nil
+	}
+	var found []SessionFile
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		for _, file := range sessionFiles(filepath.Join(projectsDir, entry.Name())) {
+			if id := strings.TrimSuffix(filepath.Base(file), ".jsonl"); strings.HasPrefix(id, prefix) {
+				found = append(found, SessionFile{ID: id, Path: file})
+			}
+		}
+	}
+	return found
+}
+
 func matchSession(s *Session, query string) bool {
 	if s.ID == query {
 		return true

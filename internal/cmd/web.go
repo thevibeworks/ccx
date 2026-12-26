@@ -150,6 +150,7 @@ func resolveProjectLink(backend provider.Backend, path string) (string, error) {
 }
 
 func resolveSessionLink(backend provider.Backend, sessionID string) (string, error) {
+	_, sessionID = parseSessionArg(sessionID)
 	projects, err := backend.DiscoverProjects()
 	if err != nil {
 		return "", fmt.Errorf("--session: %w", err)

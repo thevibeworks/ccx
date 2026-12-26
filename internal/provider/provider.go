@@ -21,6 +21,12 @@ type Backend interface {
 	ParseSession(filePath string) (*parser.Session, error)
 }
 
+// FileFinder is a backend that can tell from file names which transcript
+// an id (or the start of one) belongs to, without reading any.
+type FileFinder interface {
+	FindSessionFiles(prefix string) []parser.SessionFile
+}
+
 func Default() Backend {
 	settings := config.Load()
 	var backends []Backend

@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -60,7 +62,43 @@ func SetVersionInfo(v, bt string) {
 }
 
 func Execute() error {
+	if stderrIsTerminal() {
+		stop := make(chan struct{})
+		defer close(stop)
+		go sayIndexing(os.Stderr, parser.ScanProgress, 100*time.Millisecond, time.Second, stop)
+	}
 	return rootCmd.Execute()
+}
+
+func stderrIsTerminal() bool {
+	info, err := os.Stderr.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// sayIndexing says, once, that a cold scan is going on when it has taken
+// longer than patience: the first run in a fresh cache reads every
+// transcript and used to be silent for as long as that takes.
+func sayIndexing(out io.Writer, progress func() (done, total int), every, patience time.Duration, stop <-chan struct{}) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	var since time.Time
+	for {
+		select {
+		case <-stop:
+			return
+		case now := <-tick.C:
+			_, total := progress()
+			switch {
+			case total == 0:
+				since = time.Time{}
+			case since.IsZero():
+				since = now
+			case now.Sub(since) >= patience:
+				fmt.Fprintf(out, "indexing %d session files (once; the next run is fast)\n", total)
+				return
+			}
+		}
+	}
 }
 
 func init() {

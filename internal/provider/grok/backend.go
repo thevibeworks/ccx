@@ -181,6 +181,23 @@ func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, e
 	return nil, nil
 }
 
+// FindSessionFiles finds a session by the name of its directory.
+func (b *Backend) FindSessionFiles(prefix string) []parser.SessionFile {
+	dirs, err := filepath.Glob(filepath.Join(globEscape(b.sessionsDir), "*", prefix+"*", "chat_history.jsonl"))
+	if err != nil {
+		return nil
+	}
+	found := make([]parser.SessionFile, 0, len(dirs))
+	for _, file := range dirs {
+		found = append(found, parser.SessionFile{ID: filepath.Base(filepath.Dir(file)), Path: file})
+	}
+	return found
+}
+
+func globEscape(dir string) string {
+	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(dir)
+}
+
 // ParseSession full-parses a session from its chat_history.jsonl path
 // (the FilePath quickSession hands out).
 func (b *Backend) ParseSession(filePath string) (*parser.Session, error) {

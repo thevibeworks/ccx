@@ -41,7 +41,7 @@ func init() {
 }
 
 func runFork(cmd *cobra.Command, args []string) error {
-	sessionQuery := args[0]
+	_, sessionQuery := parseSessionArg(args[0])
 	backend := provider.Default()
 
 	session, err := backend.FindSession("", sessionQuery)
