@@ -441,3 +441,63 @@ func TestReviewRunKnowsWhatItReviewed(t *testing.T) {
 		}
 	}
 }
+
+// A fork goes on counting from its parent's total and copies its parent's
+// session_meta behind its own. Neither is the fork's.
+func TestForkHasItsOwnIDAndTokens(t *testing.T) {
+	count := func(input, cached, output, lastInput, lastCached, lastOutput int) map[string]any {
+		usage := func(i, c, o int) map[string]any {
+			return map[string]any{"input_tokens": i, "cached_input_tokens": c, "output_tokens": o}
+		}
+		return map[string]any{"type": "token_count", "info": map[string]any{"total_token_usage": usage(input, cached, output), "last_token_usage": usage(lastInput, lastCached, lastOutput)}}
+	}
+	for name, tt := range map[string]struct {
+		meta                  map[string]any
+		input, cached, output int
+	}{
+		"fork":  {map[string]any{"id": "own", "cwd": "/w", "forked_from_id": "parent"}, 300, 1700, 30},
+		"plain": {map[string]any{"id": "own", "cwd": "/w"}, 100300, 901700, 5030},
+	} {
+		r := &rollout{}
+		r.add("session_meta", tt.meta)
+		r.add("session_meta", map[string]any{"id": "parent", "cwd": "/w"})
+		r.item(map[string]any{"type": "UserMessage", "id": "u1", "content": []any{map[string]any{"type": "text", "text": "do it"}}})
+		r.item(map[string]any{"type": "AgentMessage", "id": "a1", "content": []any{map[string]any{"type": "Text", "text": "one"}}})
+		r.add("event_msg", count(1001000, 900900, 5010, 1000, 900, 10))
+		r.item(map[string]any{"type": "AgentMessage", "id": "a2", "content": []any{map[string]any{"type": "Text", "text": "two"}}})
+		r.add("event_msg", count(1002000, 901700, 5030, 1000, 800, 20))
+		s := r.parse(t)
+		if s.ID != "own" {
+			t.Errorf("%s: id %q, want its own", name, s.ID)
+		}
+		turn := trace.Analyze(s).Stats
+		for what, got := range map[string][2]int{
+			"list input": {s.Stats.InputTokens, tt.input}, "list cached": {s.Stats.CacheReadTokens, tt.cached}, "list output": {s.Stats.OutputTokens, tt.output},
+			"trace input": {turn.InputTokens, tt.input}, "trace cached": {turn.CacheReadTokens, tt.cached}, "trace output": {turn.OutputTokens, tt.output},
+		} {
+			if got[0] != got[1] {
+				t.Errorf("%s: %s = %d, want %d", name, what, got[0], got[1])
+			}
+		}
+	}
+}
+
+// A server left running and killed long after the turn does not make the
+// turn that long.
+func TestRecordAfterItsTurnDoesNotStretchIt(t *testing.T) {
+	r := newRollout()
+	r.exec("c1", "await tools.exec_command({cmd:'serve'})") // 2
+	r.printed("c1", "Script completed", `{"session_id":7}`) // 3
+	r.item(map[string]any{"type": "AgentMessage", "id": "a1", "content": []any{map[string]any{"type": "Text", "text": "it runs"}}})
+	r.add("event_msg", map[string]any{"type": "task_complete", "turn_id": "t1"}) // 5
+	r.n = 3000
+	r.add("event_msg", map[string]any{"type": "item_completed", "turn_id": "t1", "started_at_ms": r.ms(2), "item": map[string]any{
+		"type": "CommandExecution", "id": "exec-1", "command": []string{"serve"}, "exit_code": -1, "status": "failed"}})
+	s := r.parse(t)
+	if got := trace.BuildOutline(trace.Analyze(s), 0).Turns[0].DurationSecs; got > 10 {
+		t.Errorf("the turn lasted %v s, want its own few", got)
+	}
+	if got := lines(s); !strings.Contains(got, "> Bash serve [exec-1]\n< Exit code -1| [exec-1] error\n") {
+		t.Errorf("the result is lost or misplaced:\n%s", got)
+	}
+}

@@ -72,6 +72,8 @@ type record struct {
 	result any
 	failed bool
 
+	turn    string // the turn it was started in
+	late    bool   // it came after that turn was over
 	line    int
 	message *parser.Message // where its result goes when it came after the script returned
 }
@@ -108,6 +110,7 @@ type codeMode struct {
 	records  []*record
 	recorded map[callKind]bool
 	waits    map[string]string // wait call id -> the cell it waits for
+	over     map[string]bool   // turn ids that have ended
 	alone    []*record         // calls that are only in the file as records
 }
 
@@ -116,6 +119,7 @@ func newCodeMode() *codeMode {
 		byCall:   map[string]*script{},
 		recorded: map[callKind]bool{},
 		waits:    map[string]string{},
+		over:     map[string]bool{},
 	}
 }
 
@@ -178,8 +182,19 @@ func (c *codeMode) directReturned(callID string, output any, ts time.Time) {
 
 func (c *codeMode) record(rec *record, line int, message *parser.Message) {
 	rec.line, rec.message = line, message
+	rec.late = c.over[rec.turn]
 	c.records = append(c.records, rec)
 	c.recorded[rec.kind] = true
+}
+
+// turnOver notes that a turn ended: its task_complete or turn_aborted.
+func (c *codeMode) turnOver(payload json.RawMessage) {
+	var turn struct {
+		ID string `json:"turn_id"`
+	}
+	if json.Unmarshal(payload, &turn) == nil && turn.ID != "" {
+		c.over[turn.ID] = true
+	}
 }
 
 // link gives every record to the script that was at work when the call
@@ -383,8 +398,10 @@ func (c *codeMode) place() int {
 				continue
 			}
 			to := s.result
-			if call.record != nil && (to == nil || call.record.line > s.endLine) {
-				to = call.record.message
+			// A server left running and killed hours after the turn: with a
+			// result at that time the turn would be hours long.
+			if rec := call.record; rec != nil && (to == nil || rec.line > s.endLine && !rec.late) {
+				to = rec.message
 			}
 			if to != nil {
 				to.Content = append(to.Content, *call.result)
@@ -471,6 +488,7 @@ func outputText(output any) string {
 
 type completedItem struct {
 	Type        string `json:"type"`
+	TurnID      string `json:"turn_id"`
 	StartedAtMS int64  `json:"started_at_ms"`
 	Item        struct {
 		Type string `json:"type"`
@@ -544,7 +562,7 @@ func decodeRecord(raw json.RawMessage, ts time.Time) *record {
 		return nil
 	}
 	item := done.Item
-	rec := &record{id: item.ID, start: ts, failed: string(item.Status) == `"failed"`}
+	rec := &record{id: item.ID, turn: done.TurnID, start: ts, failed: string(item.Status) == `"failed"`}
 	if done.StartedAtMS > 0 {
 		rec.start = time.UnixMilli(done.StartedAtMS).UTC()
 	} else if d := time.Duration(item.Duration.Secs)*time.Second + time.Duration(item.Duration.Nanos); d > 0 {
