@@ -261,8 +261,7 @@ type Message struct {
 	// it made, each as if it had been made on its own.
 	Script *Script
 
-	RawJSON string // Original JSONL line verbatim
-	raw     rawMessage
+	RawJSON string // Original JSONL line verbatim; empty in a parse for a Search
 }
 
 type ContentBlock struct {

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -575,12 +576,6 @@ func isHexRun(s string) bool {
 	return len(s) > 0
 }
 
-// sessionParser is the slice of provider.Backend the conversation
-// scan needs; narrowed so tests can stub it.
-type sessionParser interface {
-	ParseSession(filePath string) (*parser.Session, error)
-}
-
 // sessionCandidate is one session that passed the provider/date/model
 // filters and still has to be matched against the query.
 type sessionCandidate struct {
@@ -595,7 +590,7 @@ type sessionSearcher struct {
 	content bool
 	raw     bool
 	hits    bool // collect every matching message, not just previews
-	parser  sessionParser
+	parser  provider.SessionParser
 }
 
 // matchAll runs match over candidates on `workers` goroutines and
@@ -847,8 +842,8 @@ func (p *scanProgress) done() {
 // what --raw is for. Returns total occurrences, the timestamp of the
 // earliest matching message, and up to maxContentPreviews role-labeled
 // snippets around the earliest matches.
-func scanConversationText(p sessionParser, path string, m textMatcher, wantHits bool) (int, time.Time, []contentPreview, []searchHit) {
-	sess, err := p.ParseSession(path)
+func scanConversationText(p provider.SessionParser, path string, m textMatcher, wantHits bool) (int, time.Time, []contentPreview, []searchHit) {
+	sess, err := provider.ParseForSearch(p, parser.SearchWords(context.Background()), path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: skipping unparseable %s: %v\n", filepath.Base(path), err)
 		return 0, time.Time{}, nil, nil
@@ -959,16 +954,19 @@ func rawPrefilterSafe(query string) bool {
 
 // sessionHasRawMatch reports whether any raw transcript line of the
 // session — main file or subagent files — matches. Stops at the first
-// hit: it is a prefilter, not a count.
+// hit: it is a prefilter, not a count. Only for a query on one line that
+// JSON does not escape (rawPrefilterSafe).
 func sessionHasRawMatch(sessionPath string, m textMatcher) bool {
 	if sessionPath == "" {
 		return false
 	}
-	if n, _, _ := scanRawLines(sessionPath, m, true, false); n > 0 {
-		return true
-	}
-	for _, f := range otherFiles(sessionPath) {
-		if n, _, _ := scanRawLines(f, m, true, false); n > 0 {
+	query := []parser.Folded{parser.Fold(m.query)}
+	for _, f := range append([]string{sessionPath}, otherFiles(sessionPath)...) {
+		held, err := parser.FileHolds(context.Background(), f, query)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: cannot read %s: %v\n", filepath.Base(f), err)
+		}
+		if held {
 			return true
 		}
 	}
@@ -990,9 +988,9 @@ func countContentMatches(sessionPath string, m textMatcher, wantHits bool) (int,
 	if sessionPath == "" {
 		return 0, time.Time{}, nil
 	}
-	count, first, hits := scanRawLines(sessionPath, m, false, wantHits)
+	count, first, hits := scanRawLines(sessionPath, m, wantHits)
 	for _, f := range otherFiles(sessionPath) {
-		n, t, h := scanRawLines(f, m, false, wantHits)
+		n, t, h := scanRawLines(f, m, wantHits)
 		count += n
 		first = earlier(first, t)
 		hits = append(hits, h...)
@@ -1003,7 +1001,7 @@ func countContentMatches(sessionPath string, m textMatcher, wantHits bool) (int,
 // countMatchingLines streams one JSONL file and counts lines matching
 // m, returning the earliest timestamp among them.
 func countMatchingLines(path string, m textMatcher) (int, time.Time) {
-	n, first, _ := scanRawLines(path, m, false, false)
+	n, first, _ := scanRawLines(path, m, false)
 	return n, first
 }
 
@@ -1016,14 +1014,13 @@ type rawHit struct {
 	quote string
 }
 
-// scanRawLines streams one JSONL file and counts lines matching m
-// (stopping at the first when stopAtFirst). bufio.Reader, not
-// Scanner: transcript lines carrying embedded images exceed any fixed
-// budget, and a silent early stop is exactly the false-negative class
-// --content exists to kill. Unreadable files warn instead of lying
-// "0 hits". The earliest top-level "timestamp" among matching lines
-// is returned when counting (every provider stamps its lines).
-func scanRawLines(path string, m textMatcher, stopAtFirst, wantHits bool) (int, time.Time, []rawHit) {
+// scanRawLines streams one JSONL file and counts lines matching m.
+// bufio.Reader, not Scanner: transcript lines carrying embedded images
+// exceed any fixed budget, and a silent early stop is exactly the
+// false-negative class --content exists to kill. Unreadable files warn
+// instead of lying "0 hits". The earliest top-level "timestamp" among
+// matching lines is returned (every provider stamps its lines).
+func scanRawLines(path string, m textMatcher, wantHits bool) (int, time.Time, []rawHit) {
 	file, err := parser.OpenTranscript(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: skipping unreadable %s: %v\n", filepath.Base(path), err)
@@ -1040,9 +1037,6 @@ func scanRawLines(path string, m textMatcher, stopAtFirst, wantHits bool) (int, 
 		if line != "" {
 			if idx, qlen := m.index(line); idx >= 0 {
 				count++
-				if stopAtFirst {
-					return count, first, nil
-				}
 				head := lineHead(line)
 				first = earlier(first, head.time)
 				if wantHits {

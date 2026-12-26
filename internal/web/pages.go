@@ -208,6 +208,7 @@ func handleInsightView(w http.ResponseWriter, r *http.Request) {
 func handleSearchPage(w http.ResponseWriter, r *http.Request) {
 	p := newPage(r, "search", "")
 	p.Title = p.T("title.search")
+	p.Class = "searching"
 	p.Data = strings.TrimSpace(r.URL.Query().Get("q"))
 	renderPage(w, "search.html", p)
 }

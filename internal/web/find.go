@@ -4,31 +4,39 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/provider"
 	"github.com/thevibeworks/ccx/internal/provider/codex"
 )
 
 // Search reads files, not an index. To stay quick it asks each file the
 // cheap question first (do these bytes occur at all?) and parses only
-// the ones that say yes. Hits are streamed as they are found, newest
-// session first, with a running count, so a reader sees results while
-// the rest of the store is still being read.
+// the ones that say yes, and of those only what a search needs
+// (parser.Search). Titles are known without reading, so sessions named
+// after the query are on the page at once; then hits are streamed as they
+// are found, newest session first, with a running count.
+//
+// What is parsed at one time is bounded in bytes (searchRoom), whatever
+// the number of searches, and a search ends with its request.
 
 type hit struct {
 	Kind    string `json:"kind"` // ask | words | work | output | thinking
 	Turn    string `json:"turn,omitempty"`
 	Message string `json:"message_id,omitempty"`
 	Text    string `json:"text"`
+
+	whole string // the text it is in, until Text is cut from it
 }
 
 // needles are the byte forms the query can take inside a JSONL record:
@@ -89,38 +97,12 @@ func escapeRune(r rune) string {
 // fileMentions reports whether the file holds any of the needles,
 // ignoring ASCII case.
 func fileMentions(ctx context.Context, path string, want [][]byte) bool {
-	f, err := parser.OpenTranscript(path)
-	if err != nil {
-		return false
+	texts := make([]parser.Folded, len(want))
+	for i, n := range want {
+		texts[i] = parser.Fold(string(n))
 	}
-	defer f.Close()
-	longest := 0
-	for _, n := range want {
-		longest = max(longest, len(n))
-	}
-	const chunk = 1 << 20
-	buf := make([]byte, longest+chunk)
-	kept := 0
-	for ctx.Err() == nil {
-		n, err := io.ReadFull(f, buf[kept:kept+chunk])
-		window := buf[:kept+n]
-		for i := kept; i < len(window); i++ {
-			if c := window[i]; c >= 'A' && c <= 'Z' {
-				window[i] = c + 32
-			}
-		}
-		for _, needle := range want {
-			if bytes.Contains(window, needle) {
-				return true
-			}
-		}
-		if err != nil {
-			return false
-		}
-		kept = min(longest, len(window))
-		copy(buf, window[len(window)-kept:])
-	}
-	return false
+	held, _ := parser.FileHolds(ctx, path, texts)
+	return held
 }
 
 // sessionFiles is the transcript, the subagent transcripts that belong
@@ -134,22 +116,40 @@ func sessionFiles(path string) []string {
 // session. limit 0 means all of it.
 func searchRun(r *run, query string, limit int) (hits []hit, total int) {
 	q := strings.ToLower(strings.TrimSpace(query))
+	kept := 0
+	hits, total = matchRun(r, q, func(string) bool { kept++; return limit == 0 || kept <= limit })
+	quoteHits(hits, q)
+	return hits, total
+}
+
+// quoteHits puts the words around the match in each hit. It costs more
+// than finding the match, so it is for the hits that are shown.
+func quoteHits(hits []hit, q string) {
+	for i := range hits {
+		hits[i].Text, hits[i].whole = extractSnippet(hits[i].whole, q, 140), ""
+	}
+}
+
+// matchRun counts the matches of a lowercase query and lists those keep
+// asks for by kind, unquoted.
+func matchRun(r *run, q string, keep func(kind string) bool) (hits []hit, total int) {
 	if q == "" {
 		return nil, 0
 	}
+	holds := lowerContains(q)
 	add := func(kind, turn string, m *parser.Message, text string) {
-		if !strings.Contains(strings.ToLower(text), q) {
+		if !holds(text) {
 			return
 		}
 		total++
-		if limit > 0 && len(hits) >= limit {
+		if !keep(kind) {
 			return
 		}
 		id := ""
 		if m != nil {
 			id = sanitizeID(m.UUID)
 		}
-		hits = append(hits, hit{Kind: kind, Turn: turn, Message: id, Text: extractSnippet(text, q, 140)})
+		hits = append(hits, hit{Kind: kind, Turn: turn, Message: id, whole: text})
 	}
 	texts := func(m *parser.Message) string {
 		var parts []string
@@ -224,6 +224,23 @@ func searchRun(r *run, query string, limit int) (hits []hit, total int) {
 		walk(t.Steps, "")
 	}
 	return hits, total
+}
+
+// lowerContains is strings.Contains(strings.ToLower(text), q) without the
+// lowered copy, where that gives the same answer.
+func lowerContains(q string) func(text string) bool {
+	fold := parser.Fold(q)
+	lowered := func(text string) bool { return strings.Contains(strings.ToLower(text), q) }
+	for _, r := range q {
+		if r == utf8.RuneError || r >= utf8.RuneSelf && unicode.SimpleFold(r) != r {
+			return lowered // letters with a case of their own
+		}
+	}
+	return func(text string) bool {
+		// The Kelvin sign and the dotted I are k and i when lowered.
+		return fold.IndexString(text) >= 0 ||
+			strings.ContainsAny(q, "ki") && (strings.Contains(text, "\u212a") || strings.Contains(text, "\u0130")) && lowered(text)
+	}
 }
 
 // bestHits keeps the n most telling matches: what a person said, then
@@ -303,6 +320,7 @@ type searchResult struct {
 	Priority  int    `json:"priority"`
 	Hits      []hit  `json:"hits,omitempty"`
 	HitCount  int    `json:"hit_count,omitempty"`
+	Reading   bool   `json:"reading,omitempty"` // found by its name; the whole result follows
 	Order     int    `json:"-"`
 }
 
@@ -315,11 +333,15 @@ const hitsPerSession = 3
 
 // search calls found for each result as it turns up. Names answer
 // first (workspaces, memory files, session titles), then contents.
-func (l loc) search(ctx context.Context, raw string, projects []*parser.Project, found func(searchResult), progress func(searchProgress)) {
-	provider, query := parseProviderQuery(raw)
+//
+// With early set, a session named after the query is reported twice under
+// one Order: at once, without its contents, and again when it is read; and
+// the sessions whose title or first prompt has the query are read first.
+func (l loc) search(ctx context.Context, raw string, projects []*parser.Project, early bool, found func(searchResult), progress func(searchProgress)) {
+	agent, query := parseProviderQuery(raw)
 	low := strings.ToLower(query)
 
-	if provider == "" && low != "" {
+	if agent == "" && low != "" {
 		for i, p := range projects {
 			parent, name := workspaceName(p)
 			dir := workspacePath(p)
@@ -331,9 +353,6 @@ func (l loc) search(ctx context.Context, raw string, projects []*parser.Project,
 			}
 		}
 	}
-	if low != "" {
-		l.searchMemory(ctx, provider, low, found)
-	}
 
 	type job struct {
 		i int
@@ -343,7 +362,7 @@ func (l loc) search(ctx context.Context, raw string, projects []*parser.Project,
 	var jobs []job
 	for _, p := range projects {
 		for _, s := range p.Sessions {
-			if provider == "" || s.Provider == provider {
+			if agent == "" || s.Provider == agent {
 				jobs = append(jobs, job{p: p, s: s})
 			}
 		}
@@ -352,25 +371,46 @@ func (l loc) search(ctx context.Context, raw string, projects []*parser.Project,
 	for i := range jobs {
 		jobs[i].i = i
 	}
+	progress(searchProgress{0, len(jobs)})
+	if early && low != "" {
+		place := make(map[*parser.Session]int, len(jobs))
+		for _, j := range jobs {
+			switch {
+			case namedAfter(j.s, low):
+				res := l.sessionResult(j.p, j.s)
+				res.Reading, res.Order = true, j.i
+				found(res)
+			case strings.Contains(strings.ToLower(j.s.Summary), low):
+				place[j.s] = 1
+			default:
+				place[j.s] = 2
+			}
+		}
+		sort.SliceStable(jobs, func(i, j int) bool { return place[jobs[i].s] < place[jobs[j].s] })
+	}
+	if low != "" {
+		l.searchMemory(ctx, agent, low, found)
+	}
 
-	want := needles(low)
 	var mu sync.Mutex
 	done := 0
 	queue := make(chan job)
 	var wg sync.WaitGroup
-	for range max(1, min(6, runtime.NumCPU()/2)) {
+	for range max(1, min(8, runtime.NumCPU()/2)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := range queue {
-				res, ok := l.searchSession(ctx, j.p, j.s, low, want)
+				res, ok := l.searchSession(ctx, j.p, j.s, low)
 				mu.Lock()
-				if ok && ctx.Err() == nil {
-					res.Order = j.i
-					found(res)
+				if ctx.Err() == nil {
+					if ok {
+						res.Order = j.i
+						found(res)
+					}
+					done++
+					progress(searchProgress{done, len(jobs)})
 				}
-				done++
-				progress(searchProgress{done, len(jobs)})
 				mu.Unlock()
 			}
 		}()
@@ -387,32 +427,30 @@ feed:
 	wg.Wait()
 }
 
-func (l loc) searchSession(ctx context.Context, p *parser.Project, s *parser.Session, low string, want [][]byte) (searchResult, bool) {
+func sessionURL(p *parser.Project, s *parser.Session) string {
+	return "/session/" + url.PathEscape(p.EncodedName) + "/" + url.PathEscape(s.ID)
+}
+
+func namedAfter(s *parser.Session, low string) bool {
+	return strings.Contains(strings.ToLower(s.Label()), low) || strings.HasPrefix(strings.ToLower(s.ID), low)
+}
+
+// sessionResult is a session as a result, before anything is read.
+func (l loc) sessionResult(p *parser.Project, s *parser.Session) searchResult {
 	_, name := workspaceName(p)
-	base := "/session/" + url.PathEscape(p.EncodedName) + "/" + url.PathEscape(s.ID)
-	res := searchResult{
-		URL: base, Summary: s.Label(), Project: name, Provider: s.Provider,
+	return searchResult{
+		URL: sessionURL(p, s), Summary: s.Label(), Project: name, Provider: s.Provider,
 		Time: l.age(s.EndTime), Type: "session", Priority: 1,
 	}
+}
+
+func (l loc) searchSession(ctx context.Context, p *parser.Project, s *parser.Session, low string) (searchResult, bool) {
+	res := l.sessionResult(p, s)
 	if low == "" {
 		return res, true
 	}
-	named := strings.Contains(strings.ToLower(s.Label()), low) || strings.HasPrefix(strings.ToLower(s.ID), low)
-
-	mentioned := false
-	for _, f := range sessionFiles(s.FilePath) {
-		if fileMentions(ctx, f, want) {
-			mentioned = true
-			break
-		}
-	}
-	if mentioned {
-		if full, err := sessionProvider.ParseSession(s.FilePath); err == nil && full != nil {
-			run := buildRun(full, p.EncodedName)
-			res.Hits, res.HitCount = searchRun(run, low, 0)
-			res.Hits = bestHits(res.Hits, hitsPerSession)
-		}
-	}
+	named := namedAfter(s, low)
+	res.Hits, res.HitCount = searchContent(ctx, s, low)
 	if !named && len(res.Hits) == 0 {
 		return res, false
 	}
@@ -422,12 +460,58 @@ func (l loc) searchSession(ctx context.Context, p *parser.Project, s *parser.Ses
 		if !named {
 			res.Type, res.Priority = "message", 3
 		}
-		res.URL = base + "?turn=" + url.QueryEscape(h.Turn) + "&find=" + url.QueryEscape(low)
+		res.URL += "?turn=" + url.QueryEscape(h.Turn) + "&find=" + url.QueryEscape(low)
 		if h.Message != "" {
 			res.URL += "#msg-" + h.Message
 		}
 	}
 	return res, true
+}
+
+// searchContent finds a lowercase query in one session: the best hits, and
+// how many there are. Nothing of the session is kept but those.
+func searchContent(ctx context.Context, s *parser.Session, low string) (hits []hit, total int) {
+	files := sessionFiles(s.FilePath)
+	stamp := stampFiles(files)
+	if had, ok := answers.get(low, s.FilePath, stamp); ok {
+		return had.hits, had.total
+	}
+	want := needles(low)
+	for _, f := range files {
+		if fileMentions(ctx, f, want) {
+			hits, total = searchParsed(ctx, s, low, stamp.size)
+			break
+		}
+	}
+	if ctx.Err() == nil {
+		answers.put(low, s.FilePath, answer{stamp, hits, total})
+	}
+	return hits, total
+}
+
+func searchParsed(ctx context.Context, s *parser.Session, low string, size int64) (hits []hit, total int) {
+	done, err := searchRoom.take(ctx, size)
+	if err != nil {
+		return nil, 0
+	}
+	defer done()
+	for find := parser.SearchFor(ctx, low); ; find = find.Whole() {
+		full, err := provider.ParseForSearch(sessionProvider, find, s.FilePath)
+		if err != nil || full == nil {
+			return nil, 0
+		}
+		kinds := map[string]int{} // of each kind, no more than can be among the best
+		hits, total = matchRun(buildRun(full, ""), low, func(kind string) bool {
+			kinds[kind]++
+			return kinds[kind] <= hitsPerSession
+		})
+		hits = bestHits(hits, hitsPerSession)
+		cut := slices.ContainsFunc(hits, func(h hit) bool { return strings.Contains(h.whole, parser.CutMark) })
+		if !cut || find.IsWhole() {
+			quoteHits(hits, low)
+			return slices.Clone(hits), total // not the array with every other text in it
+		}
+	}
 }
 
 func (l loc) searchMemory(ctx context.Context, provider, low string, found func(searchResult)) {
@@ -490,7 +574,7 @@ func handleAPISearch(w http.ResponseWriter, r *http.Request) {
 				flusher.Flush()
 			}
 		}
-		l.search(r.Context(), raw, projects,
+		l.search(r.Context(), raw, projects, true,
 			func(res searchResult) {
 				send(map[string]any{"result": res, "order": res.Order}, true)
 			},
@@ -508,7 +592,7 @@ func handleAPISearch(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var mu sync.Mutex
 	var results []searchResult
-	l.search(ctx, raw, projects, func(res searchResult) {
+	l.search(ctx, raw, projects, false, func(res searchResult) {
 		mu.Lock()
 		defer mu.Unlock()
 		results = append(results, res)

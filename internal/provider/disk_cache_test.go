@@ -1,15 +1,18 @@
 package provider
 
 import (
+	"context"
 	"encoding/gob"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/thevibeworks/ccx/internal/catalog"
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/provider/claude"
 )
 
 // realParseBackend is a pointer-receiver Backend that parses real files
@@ -355,5 +358,89 @@ func TestDiskCache_MissOnFormatVersionMismatch(t *testing.T) {
 	}
 	if _, err := os.Stat(cp); !os.IsNotExist(err) {
 		t.Error("stale-format entry should be deleted on miss")
+	}
+}
+
+// A search reads thousands of sessions nobody opened. None of them may take
+// a place in a cache: on disk that was gigabytes for one query.
+func TestMulti_SearchLeavesNoSessionInTheCaches(t *testing.T) {
+	home, cacheDir := t.TempDir(), t.TempDir()
+	path := filepath.Join(home, "projects", "-w", "s.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"user","uuid":"u1","message":{"content":"hello"}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMultiWithDiskCache(cacheDir, claude.New(home))
+	found, err := m.ParseForSearch(parser.SearchFor(context.Background(), "hello"), path)
+	if err != nil || found == nil || len(found.RootMessages) != 1 || found.Provider != claude.ProviderID {
+		t.Fatalf("ParseForSearch = %+v, %v", found, err)
+	}
+	if n, held := m.disk.countEntries(), m.cache.size(); n != 0 || held != 0 {
+		t.Errorf("%d sessions on disk and %d in memory after a search, want none", n, held)
+	}
+	if _, err := m.ParseSession(path); err != nil || m.disk.countEntries() != 1 {
+		t.Errorf("a session that is opened is still cached: %v", err)
+	}
+}
+
+// The cache was 41 GB on one machine: a copy of every session it had read.
+func TestDiskCache_StaysWithinItsLimit(t *testing.T) {
+	dir := t.TempDir()
+	dc, err := newDiskCache(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	put := func(name string, used time.Duration) string {
+		dc.put(name, &parser.Session{ID: name, Summary: strings.Repeat("x", 10_000)}, now, 1)
+		p := dc.cachePathFor(name)
+		if err := os.Chtimes(p, now.Add(-used), now.Add(-used)); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	there := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	other := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(other, []byte("not a copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other, now.AddDate(-1, 0, 0), now.AddDate(-1, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	old, a, b, c := put("old", 8*24*time.Hour), put("a", 3*time.Hour), put("b", 2*time.Hour), put("c", time.Hour)
+
+	// Opening the oldest makes it the most recent.
+	if _, ok := dc.get("a", now, 1); !ok {
+		t.Fatal("a is not in the cache")
+	}
+	dc.limit = 25_000 // two of them
+	dc.prune()
+	if there(old) || !there(a) || there(b) || !there(c) {
+		t.Errorf("old %v, a %v, b %v, c %v; want the two opened last", there(old), there(a), there(b), there(c))
+	}
+	if !there(other) {
+		t.Error("a file that is not a copy was removed")
+	}
+	put("d", 0)
+	if there(c) || !there(a) {
+		t.Error("a new copy did not push out the one opened longest ago")
+	}
+}
+
+func TestMulti_KeepsNoCopyOfWhatParsesQuickly(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	path := filepath.Join(home, "projects", "-w", "s.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"user","uuid":"u1","message":{"content":"hello"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMultiWithDiskCache(dir, claude.New(home))
+	m.worth = time.Minute
+	if _, err := m.ParseSession(path); err != nil || m.disk.countEntries() != 0 {
+		t.Errorf("%d copies of a session that is read in no time (%v)", m.disk.countEntries(), err)
 	}
 }

@@ -85,6 +85,13 @@ by the quick parse, on the scale that gives the tape its height
 
 - The frame is sent before the transcript is parsed. A first scan shows how
   many files are read.
+- Search has one field, the one in the bar. It reads files, there is no
+  index: what is named after the query is there at once, then transcripts
+  are read, newest first, and the page says how many are done. It ends when
+  the reader types on or leaves.
+- What a search finds is what the whole sessions hold, in the same steps and
+  the same words. What it reads of them is less (`parser.Search`), it keeps
+  none, and all searches together parse at most 1 GB of files at a time.
 - What a call returned is fetched when its step is opened. An HTML export
   carries everything and needs no server.
 - A live session follows new steps only while the reader is at the end.
@@ -108,6 +115,7 @@ by the quick parse, on the scale that gives the tape its height
 | Rotating status words in the live bar | A dot and the word "live" |
 | Settings as a tab | It is read, rarely, and changes nothing. It is in the menu. Insights is a tab once there is a report |
 | Opening at the last ask | It was the middle of a page without a title. A session opens at its beginning, a running one at its end, and where one stopped it goes on |
+| The second field on the search page, and the results beside a column | The bar has a field, and it holds the query. Results have the width of every other page |
 | Per-session theme and layout toggles | The page has one layout; `d` switches the theme everywhere |
 
 ## Where it lives
@@ -118,6 +126,6 @@ by the quick parse, on the scale that gives the tape its height
 | `render.go` | a run as HTML: turns, outline, tape |
 | `session.go` | the session page and the parts it fetches |
 | `library.go`, `sessions.go` | the snapshot of all sessions, and the list |
-| `find.go` | search, in one session and in all of them |
+| `find.go`, `find_state.go` | search, in one session and in all of them; what searches share |
 | `static/house.css`, `static/fonts.css` | the material, shared with cctrace |
 | `static/app.css`, `static/app.js`, `templates/` | the rest of the front end |

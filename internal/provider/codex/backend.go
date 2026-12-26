@@ -2,6 +2,7 @@ package codex
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -439,7 +440,16 @@ func (b *Backend) ParseSession(filePath string) (*parser.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, err := b.parseSession(filePath, threadNames)
+	return b.parseThread(nil, filePath, threadNames)
+}
+
+// ParseForSearch reads a thread for a search (see parser.Search).
+func (b *Backend) ParseForSearch(find *parser.Search, filePath string) (*parser.Session, error) {
+	return b.parseThread(find, filePath, nil)
+}
+
+func (b *Backend) parseThread(find *parser.Search, filePath string, threadNames map[string]string) (*parser.Session, error) {
+	s, err := b.parseSession(find, filePath, threadNames)
 	if err != nil || s == nil {
 		return s, err
 	}
@@ -887,7 +897,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	}, nil
 }
 
-func (b *Backend) parseSession(filePath string, threadNames map[string]string) (*parser.Session, error) {
+func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames map[string]string) (*parser.Session, error) {
 	useCompletedTurnMessages, err := hasCompletedTurnMessages(filePath)
 	if err != nil {
 		return nil, err
@@ -953,13 +963,19 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if find != nil {
+			if err := find.Err(); err != nil {
+				return nil, err
+			}
+			line = searchLine(find, line)
+		}
+		if len(line) == 0 {
 			continue
 		}
 
 		var rollout rolloutLine
-		if err := json.Unmarshal([]byte(line), &rollout); err != nil {
+		if err := json.Unmarshal(line, &rollout); err != nil {
 			continue
 		}
 
@@ -1624,8 +1640,11 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 			))
 		}
 
-		for i := msgCountBefore; i < len(messages); i++ {
-			messages[i].RawJSON = line
+		if len(messages) > msgCountBefore && find == nil {
+			record := string(line)
+			for i := msgCountBefore; i < len(messages); i++ {
+				messages[i].RawJSON = record
+			}
 		}
 	}
 

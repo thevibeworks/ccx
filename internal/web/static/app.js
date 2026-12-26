@@ -118,7 +118,9 @@ document.addEventListener('keydown', e => {
     if ($('#keys').open) return;
     if (closeMenu()) return;
     if (document.body.classList.contains('outline-open')) { document.body.classList.remove('outline-open'); return; }
-    if (typing(e)) { e.target.blur(); if (e.target.id !== 'find') return; }
+    // Left alone, the browser empties a search field here and tells nobody:
+    // the results would stand under an empty query.
+    if (typing(e)) { e.preventDefault(); e.target.blur(); if (e.target.id !== 'find') return; }
     if (keys.Escape) keys.Escape(e);
     return;
   }
@@ -208,6 +210,7 @@ if (rows) {
 const search = $('#search');
 if (search) {
   const q = $('#q'), out = $('#results'), state = $('#search-state');
+  const num = x => x.toLocaleString();
   let stop, timer;
   const escHTML = s => { const n = el('i'); n.textContent = s; return n.innerHTML; };
   const lit = (s, words) => {
@@ -223,17 +226,19 @@ if (search) {
     n.innerHTML = html;
     return n;
   }
-  // Workspaces and documents whose name or text matches sit beside the
-  // sessions: they answer a different question and must not bury them.
-  function beside(r, words) {
+  // Workspaces and documents whose name or text matches stand above the
+  // sessions, a few of each: they answer a different question and must not
+  // bury them.
+  function byName(r, words) {
     const box = $(r.type === 'project' ? '#found-places' : '#found-memory'), ul = $('ul', box);
     const li = el('li'); li.title = r.snippet || '';
     li.innerHTML = '<a href="' + escHTML(r.url) + '"><span class="t">' + lit(r.summary, words) + ' <small>' + escHTML(r.project || '') + '</small></span></a>';
     ul.append(li); box.hidden = false; $('.n', box).textContent = ul.children.length;
-    if (ul.children.length === 13) { const b = el('button', 'more', t('show_all')); b.type = 'button'; b.onclick = e => { e.stopPropagation(); ul.classList.add('all'); b.remove(); }; box.append(b); }
+    if (ul.children.length === 5) { const b = el('button', 'more', t('show_all')); b.type = 'button'; b.onclick = e => { e.stopPropagation(); ul.classList.add('all'); b.remove(); }; box.append(b); }
   }
   async function run() {
     if (stop) stop.abort();
+    stop = null;
     const text = q.value.trim(); out.textContent = '';
     for (const id of ['#found-places', '#found-memory']) { const x = $(id); x.hidden = true; $('ul', x).textContent = ''; $('ul', x).className = 'refs'; $$('.more', x).forEach(b => b.remove()); }
     history.replaceState(null, '', text ? '/search?q=' + encodeURIComponent(text) : '/search');
@@ -241,10 +246,11 @@ if (search) {
     const words = text.replace(/^(cc|cx|gx|claude|claude-code|codex|grok):\s*/i, '').toLowerCase();
     stop = new AbortController();
     const mine = stop;
-    let found = 0; state.textContent = t('searching');
+    const cards = new Map(); let p = null; state.textContent = t('searching');
+    const stopped = () => p ? t('search_stopped', num(p.searched), num(p.total), num(cards.size)) : t('failed');
     try {
       const r = await fetch('/api/search?stream=1&q=' + encodeURIComponent(text), { signal: mine.signal });
-      const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '', p = null;
+      const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -254,25 +260,27 @@ if (search) {
           if (!line) continue;
           const m = JSON.parse(line);
           if (m.progress) p = m.progress;
-          if (m.result && (m.result.type === 'project' || m.result.type === 'memory')) beside(m.result, words);
+          if (m.result && (m.result.type === 'project' || m.result.type === 'memory')) byName(m.result, words);
           else if (m.result) {
-            found++;
-            // Newest first, whatever order the readers finished in.
-            const rank = m.order;
-            const n = card(m.result, words); n.dataset.rank = rank;
+            // Newest first, whatever order the readers finished in. A session
+            // found by its title comes again, with its contents, once read.
+            const rank = m.order, now = card(m.result, words), had = cards.get(rank);
+            now.dataset.rank = rank; cards.set(rank, now);
+            if (had) { had.replaceWith(now); continue; }
             let after = out.lastElementChild;
             while (after && +after.dataset.rank > rank) after = after.previousElementSibling;
-            if (after) after.after(n); else out.prepend(n);
+            if (after) after.after(now); else out.prepend(now);
           }
         }
-        if (p) state.textContent = p.searched < p.total ? t('search_progress', found.toLocaleString(), p.searched.toLocaleString(), p.total.toLocaleString()) : t('search_done', found.toLocaleString(), p.total.toLocaleString());
+        if (p) state.textContent = p.searched < p.total ? t('search_progress', num(p.searched), num(p.total), num(cards.size)) : t('search_done', num(cards.size), num(p.total));
       }
-      if (!p) state.textContent = t('search_done', found, 0);
-    } catch (e) { if (e.name !== 'AbortError') state.textContent = t('failed'); }
+      if (!p || p.searched < p.total) state.textContent = stopped();
+    } catch { if (mine === stop) state.textContent = stopped(); }
   }
   q.oninput = () => { clearTimeout(timer); timer = setTimeout(run, 300); };
-  $('form', search).onsubmit = e => { e.preventDefault(); clearTimeout(timer); run(); };
-  if (q.value) run(); else q.focus();
+  q.form.onsubmit = e => { e.preventDefault(); clearTimeout(timer); run(); };
+  q.focus(); q.setSelectionRange(q.value.length, q.value.length);
+  if (q.value) run();
   bind('/', 'key_search', focusOn('#q'));
   keys.Escape = () => { if (stop) stop.abort(); };
 }
