@@ -47,6 +47,15 @@ func (l *ScriptLog) Line(n int, payload json.RawMessage, ts time.Time) {
 		l.calls[header.CallID] = true
 	case "function_call":
 		l.calls[header.CallID] = true
+		var call functionCallPayload
+		if json.Unmarshal(payload, &call) == nil {
+			l.code.direct(call)
+		}
+	case "function_call_output":
+		var out functionCallOutputPayload
+		if json.Unmarshal(payload, &out) == nil {
+			l.code.directReturned(out.CallID, out.Output, ts)
+		}
 	case "custom_tool_call_output":
 		var out customToolCallOutputPayload
 		if json.Unmarshal(payload, &out) == nil {

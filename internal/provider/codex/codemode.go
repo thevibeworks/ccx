@@ -83,7 +83,10 @@ type script struct {
 	start   time.Time
 	end     time.Time // zero until it returns
 	endLine int
-	running bool // it returned while still working; a later wait resumes it
+	// A script that takes long returns "running with cell ID 9" and works
+	// on; cellEnd is when a wait call saw it finish.
+	cell    string
+	cellEnd time.Time
 	output  scriptOutput
 	scan    scriptScan
 	records []*record
@@ -105,7 +108,8 @@ type codeMode struct {
 	stored   map[string]any
 	records  []*record
 	recorded map[callKind]bool
-	alone    []*record // calls that are only in the file as records
+	waits    map[string]string // wait call id -> the cell it waits for
+	alone    []*record         // calls that are only in the file as records
 }
 
 func newCodeMode() *codeMode {
@@ -113,6 +117,7 @@ func newCodeMode() *codeMode {
 		byCall:   map[string]*script{},
 		stored:   map[string]any{},
 		recorded: map[callKind]bool{},
+		waits:    map[string]string{},
 	}
 }
 
@@ -138,8 +143,40 @@ func (c *codeMode) returned(callID string, output any, ts time.Time, line int, m
 	}
 	s.output = readScriptOutput(output)
 	s.end, s.endLine, s.result = ts, line, message
-	s.running = s.output.state == scriptRunning
+	if m := cellID.FindStringSubmatch(s.output.head); m != nil {
+		s.cell = m[1]
+	}
 	return true
+}
+
+var cellID = regexp.MustCompile(`^Script running with cell ID (\S+)`)
+
+// direct notes a call the model made itself: a wait resumes a script.
+func (c *codeMode) direct(payload functionCallPayload) {
+	if payload.Name != "wait" {
+		return
+	}
+	var args struct {
+		Cell any `json:"cell_id"`
+	}
+	if json.Unmarshal([]byte(payload.Arguments), &args) == nil && args.Cell != nil {
+		cell, _ := text(args.Cell)
+		c.waits[payload.CallID] = cell
+	}
+}
+
+// directReturned notes that a cell finished, when a wait says so.
+func (c *codeMode) directReturned(callID string, output any, ts time.Time) {
+	cell := c.waits[callID]
+	if cell == "" || readScriptOutput(output).state == scriptRunning {
+		return
+	}
+	for i := len(c.scripts) - 1; i >= 0; i-- {
+		if c.scripts[i].cell == cell && c.scripts[i].cellEnd.IsZero() {
+			c.scripts[i].cellEnd = ts
+			return
+		}
+	}
 }
 
 func (c *codeMode) record(rec *record, line int, message *parser.Message) {
@@ -160,24 +197,37 @@ func (c *codeMode) link(known func(id string) bool) (direct map[string]*record) 
 			direct[rec.id] = rec
 			continue
 		}
-		var owner *script
+		by := func(end time.Time) bool { return end.IsZero() || !rec.start.After(end.Add(slack)) }
+		// The script at work then. Of several called at once, the first:
+		// they run in turn. If all had returned, one that was still
+		// running in its cell; else the last, which left a promise behind.
+		var working, parked, last *script
 		for i := len(c.scripts) - 1; i >= 0; i-- {
 			s := c.scripts[i]
 			if s.start.After(rec.start.Add(slack)) {
 				continue
 			}
-			working := s.end.IsZero() || s.running || !rec.start.After(s.end.Add(slack))
-			if working {
-				owner = s // the earliest one still working: scripts run in turn
-				if s.running {
-					break
-				}
+			if last == nil {
+				last = s
+			}
+			if by(s.end) {
+				working = s
 				continue
 			}
-			if owner == nil {
-				owner = s // it left a promise running
+			if working != nil {
+				break
 			}
-			break
+			if s.cell != "" && by(s.cellEnd) {
+				parked = s
+				break
+			}
+		}
+		owner := last
+		if parked != nil {
+			owner = parked
+		}
+		if working != nil {
+			owner = working
 		}
 		if owner == nil {
 			c.alone = append(c.alone, rec)
@@ -374,6 +424,11 @@ func (c *codeMode) place() int {
 			if to != nil {
 				to.Content = append(to.Content, *call.result)
 			}
+		}
+		if s.result != nil && len(s.result.Content) == 0 {
+			// Its calls were still at work: this is when it returned, and
+			// what the model saw then ("running, session 7").
+			s.result.Content = []parser.ContentBlock{{Type: "tool_result", ToolName: execTool, ToolID: s.callID, ToolResult: s.output.shown()}}
 		}
 	}
 	return total

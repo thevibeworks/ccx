@@ -166,10 +166,37 @@ func TestLateRecordGoesToTheScriptThatStartedIt(t *testing.T) {
 	r.printed("c2", "Script completed", "slept")
 	check(t, lines(r.parse(t)), `
 > Bash sleep 9 [exec-1]
+< {"session_id":7} [c1]
 > WriteStdin  [c2#1]
 < slept [exec-1]
 < slept [c2#1]
 `)
+}
+
+// A script parked in its cell does not take the commands of the ones
+// that run meanwhile, but has its own until a wait sees it finish.
+func TestRecordsWhileAScriptIsParked(t *testing.T) {
+	r := newRollout()
+	r.exec("c1", "for (const c of load('list')) await tools.exec_command({cmd:c})") // 2
+	r.printed("c1", "Script running with cell ID 9", "")                            // 3
+	r.exec("c2", "await tools.exec_command({cmd:'front'})")                         // 4
+	r.command("e-front", "front", 4, 0, "")                                         // 5
+	r.printed("c2", "Script completed", "")                                         // 6
+	r.command("e-back", "back", 7, 0, "")                                           // 7
+	r.add("response_item", map[string]any{"type": "function_call", "call_id": "w", "name": "wait", "arguments": `{"cell_id":"9"}`})
+	r.add("response_item", map[string]any{"type": "function_call_output", "call_id": "w", "output": "Script completed\nWall time 1 seconds\nOutput:\n"}) // 9
+	r.exec("c3", "x()")                                                                                                                                  // 10
+	r.printed("c3", "Script completed", "")                                                                                                              // 11
+	r.command("e-left", "left behind", 12, 0, "")
+	for _, m := range parser.FlattenSessionMessages(r.parse(t)) {
+		want := map[string]string{"codex-tool-use-3": "back", "codex-tool-use-5": "front", "codex-tool-use-11": "left behind"}[m.UUID]
+		if want == "" {
+			continue
+		}
+		if len(m.Content) != 1 || m.Content[0].ToolInput.(map[string]any)["command"] != want {
+			t.Errorf("%s made %+v, want %q", m.UUID, m.Content, want)
+		}
+	}
 }
 
 // Before 0.147 there are no command records: the source is all there is.

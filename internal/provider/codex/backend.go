@@ -769,8 +769,15 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 				var payload functionCallPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
 					countToolCall(payload.CallID)
+					code.direct(payload)
 				} else {
 					stats.ToolCalls++
+				}
+
+			case "function_call_output":
+				var payload functionCallOutputPayload
+				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
+					code.directReturned(payload.CallID, payload.Output, ts)
 				}
 
 			case "custom_tool_call":
@@ -1435,6 +1442,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					continue
 				}
 				stats.ToolCalls++
+				code.direct(payload)
 				toolName := normalizeToolName(payload.Name)
 				toolInput := normalizeToolInput(toolName, parseJSONString(payload.Arguments))
 				pendingTools[payload.CallID] = pendingToolCall{
@@ -1456,6 +1464,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 					continue
 				}
+				code.directReturned(payload.CallID, payload.Output, ts)
 				if completedCallIDs[payload.CallID] {
 					delete(pendingTools, payload.CallID)
 					continue
