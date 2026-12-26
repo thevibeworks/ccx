@@ -72,6 +72,8 @@ type record struct {
 	result any
 	failed bool
 
+	turn    string // the turn it was started in
+	late    bool   // it came after that turn was over
 	line    int
 	message *parser.Message // where its result goes when it came after the script returned
 }
@@ -105,19 +107,19 @@ type madeCall struct {
 type codeMode struct {
 	scripts  []*script
 	byCall   map[string]*script
-	stored   map[string]any
 	records  []*record
 	recorded map[callKind]bool
 	waits    map[string]string // wait call id -> the cell it waits for
+	over     map[string]bool   // turn ids that have ended
 	alone    []*record         // calls that are only in the file as records
 }
 
 func newCodeMode() *codeMode {
 	return &codeMode{
 		byCall:   map[string]*script{},
-		stored:   map[string]any{},
 		recorded: map[callKind]bool{},
 		waits:    map[string]string{},
+		over:     map[string]bool{},
 	}
 }
 
@@ -129,7 +131,7 @@ func (c *codeMode) call(payload customToolCallPayload, ts time.Time, message *pa
 		return false
 	}
 	s := &script{callID: payload.CallID, source: source, start: ts, message: message}
-	s.scan = scanScript(source, c.stored)
+	s.scan = scanScript(source)
 	c.scripts = append(c.scripts, s)
 	c.byCall[payload.CallID] = s
 	return true
@@ -157,11 +159,10 @@ func (c *codeMode) direct(payload functionCallPayload) {
 		return
 	}
 	var args struct {
-		Cell any `json:"cell_id"`
+		Cell json.RawMessage `json:"cell_id"`
 	}
-	if json.Unmarshal([]byte(payload.Arguments), &args) == nil && args.Cell != nil {
-		cell, _ := text(args.Cell)
-		c.waits[payload.CallID] = cell
+	if json.Unmarshal([]byte(payload.Arguments), &args) == nil {
+		c.waits[payload.CallID] = strings.Trim(string(args.Cell), `"`) // a string or a number
 	}
 }
 
@@ -181,8 +182,19 @@ func (c *codeMode) directReturned(callID string, output any, ts time.Time) {
 
 func (c *codeMode) record(rec *record, line int, message *parser.Message) {
 	rec.line, rec.message = line, message
+	rec.late = c.over[rec.turn]
 	c.records = append(c.records, rec)
 	c.recorded[rec.kind] = true
+}
+
+// turnOver notes that a turn ended: its task_complete or turn_aborted.
+func (c *codeMode) turnOver(payload json.RawMessage) {
+	var turn struct {
+		ID string `json:"turn_id"`
+	}
+	if json.Unmarshal(payload, &turn) == nil && turn.ID != "" {
+		c.over[turn.ID] = true
+	}
 }
 
 // link gives every record to the script that was at work when the call
@@ -254,16 +266,18 @@ func (c *codeMode) made(s *script) []madeCall {
 	failed := s.output.state == scriptFailed
 	unread := s.scan.Opaque
 	atRisk := 0 // writes a failed script may or may not have got to
+	loose := false
 	first := len(calls)
 	for _, call := range s.scan.Calls {
 		kind := kindOfCall(call.Tool)
 		writes := kind == callCommand || kind == callPatch
-		if have[kind] || call.Maybe && (c.recorded[kind] || !writes) {
-			continue // the records say which of them ran; or nothing says it did
+		if have[kind] {
+			continue // the records say which of them ran
 		}
 		if failed {
 			if writes && !c.recorded[kind] {
 				atRisk++
+				loose = loose || call.Loose
 			}
 			continue
 		}
@@ -272,9 +286,9 @@ func (c *codeMode) made(s *script) []madeCall {
 	s.share(calls[first:])
 
 	switch {
-	case s.output.syntaxError, have[callCommand], have[callPatch]:
+	case s.output.syntaxError, have[callCommand], have[callPatch], len(s.records) > 0 && c.recorded[callCommand]:
 		unread = false // nothing of it ran, or the harness wrote down what did
-	case atRisk == 1 && refused.MatchString(s.output.body):
+	case atRisk == 1 && !loose && refused.MatchString(s.output.body):
 		// Its one write is what failed.
 	case atRisk > 0:
 		unread = true
@@ -308,28 +322,24 @@ func (c *codeMode) read(s *script, call scannedCall, n int) madeCall {
 		ToolName: normalizeToolName(call.Tool),
 		ToolID:   s.callID + "#" + strconv.Itoa(n+1), // the record has one id for all of them
 	}
-	args, complete := knownArgs(call.Args)
+	args := call.Args
+	fields, _ := args.(map[string]any)
 	switch kindOfCall(call.Tool) {
 	case callCommand:
-		m, _ := args.(map[string]any)
-		if cmd, _ := m["cmd"].(string); cmd == "" {
-			use.Unread = true
-		}
+		cmd, _ := fields["cmd"].(string)
+		use.Unread = cmd == "" || !call.Known || call.Loose
 		use.NoStatus = true
 	case callPatch:
 		patch, _ := args.(string)
-		if m, ok := args.(map[string]any); ok {
-			patch, _ = m["input"].(string)
+		if fields != nil {
+			patch, _ = fields["input"].(string)
 		}
-		use.Unread = !strings.Contains(patch, "*** ")
+		use.Unread = !strings.Contains(patch, "*** ") || !call.Known || call.Loose
 	}
-	if call.Maybe {
-		use.Unread = true
-	}
-	if m, ok := args.(map[string]any); ok && !complete {
-		m["note"] = "the script computes the rest of this input"
-	} else if !complete {
+	if !call.Known {
 		args = map[string]any{"note": "the script computes this input"}
+	} else if call.Loose && fields != nil {
+		fields["note"] = "in a branch, a loop or a function: it ran any number of times, or never"
 	}
 	use.ToolInput = normalizeToolInput(use.ToolName, args)
 	return madeCall{use: use}
@@ -367,36 +377,6 @@ func (s *script) share(calls []madeCall) {
 
 var printedExitCode = regexp.MustCompile(`"exit_code":\s*(-?\d+)`)
 
-// knownArgs drops what the reader could not work out and says whether
-// anything was dropped.
-func knownArgs(v any) (any, bool) {
-	switch v := v.(type) {
-	case jsUnknown:
-		return nil, false
-	case map[string]any:
-		out, complete := make(map[string]any, len(v)), true
-		for k, item := range v {
-			got, ok := knownArgs(item)
-			if ok {
-				out[k] = got
-			}
-			complete = complete && ok
-		}
-		return out, complete
-	case []any:
-		out := make([]any, len(v))
-		for i := range v {
-			got, ok := knownArgs(v[i])
-			if !ok {
-				return nil, false
-			}
-			out[i] = got
-		}
-		return out, true
-	}
-	return v, true
-}
-
 // place writes the calls the scripts made into the messages that carried
 // the scripts, and returns how many there are.
 func (c *codeMode) place() int {
@@ -418,8 +398,10 @@ func (c *codeMode) place() int {
 				continue
 			}
 			to := s.result
-			if call.record != nil && (to == nil || call.record.line > s.endLine) {
-				to = call.record.message
+			// A server left running and killed hours after the turn: with a
+			// result at that time the turn would be hours long.
+			if rec := call.record; rec != nil && (to == nil || rec.line > s.endLine && !rec.late) {
+				to = rec.message
 			}
 			if to != nil {
 				to.Content = append(to.Content, *call.result)
@@ -506,6 +488,7 @@ func outputText(output any) string {
 
 type completedItem struct {
 	Type        string `json:"type"`
+	TurnID      string `json:"turn_id"`
 	StartedAtMS int64  `json:"started_at_ms"`
 	Item        struct {
 		Type string `json:"type"`
@@ -579,7 +562,7 @@ func decodeRecord(raw json.RawMessage, ts time.Time) *record {
 		return nil
 	}
 	item := done.Item
-	rec := &record{id: item.ID, start: ts, failed: string(item.Status) == `"failed"`}
+	rec := &record{id: item.ID, turn: done.TurnID, start: ts, failed: string(item.Status) == `"failed"`}
 	if done.StartedAtMS > 0 {
 		rec.start = time.UnixMilli(done.StartedAtMS).UTC()
 	} else if d := time.Duration(item.Duration.Secs)*time.Second + time.Duration(item.Duration.Nanos); d > 0 {

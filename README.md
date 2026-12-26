@@ -83,12 +83,14 @@ ccx sessions                     # List recent sessions for this workspace
 ccx sessions --all               # List recent sessions across all projects
 ccx sessions --provider=cx       # Codex sessions in this workspace
 ccx sessions --after=2026-03-01  # Date filtered
+ccx sessions --reviews           # Also list Codex's own review runs
 ccx sessions --scope yesterday --tz +8 --all --json # Session containers by end time
 ccx view [session]               # View in terminal
 ccx view [session] --at MSG_ID   # Around one cited message (search --hits / trace message_id)
 ccx export --shape brief         # Export conversation-only HTML
 ccx export --shape human         # Only the human's turns, citable
 ccx trace [session]              # What the agent did: turns, steps, edits, errors, cost
+ccx trace codex://threads/<uuid>  # Any pasted link or text with a session's UUID
 ccx trace [session] --turn 3.4 --tools # Exactly what step 3.4 ran: inputs and outputs, whole
 ccx trace [session] --full -o trace.json # Extract evidence for context folding
 ccx related [session]            # Which sessions connect to this one (fork, handoff, mentions, shared files)

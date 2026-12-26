@@ -64,6 +64,8 @@ type sessionMetaPayload struct {
 	Source         json.RawMessage `json:"source"` // "cli", or {"subagent":{"other":"guardian"}}
 }
 
+func (m sessionMetaPayload) child() bool { return m.ForkedFromID != nil || m.ParentThreadID != "" }
+
 // reviewOf is the thread a Guardian run reviewed, "" for anything else.
 // The link is in the record; a run without it stays on its own.
 func (m sessionMetaPayload) reviewOf() string {
@@ -110,7 +112,35 @@ type tokenCountPayload struct {
 }
 
 type tokenUsageInfo struct {
-	TotalTokenUsage tokenUsageTotals `json:"total_token_usage"`
+	TotalTokenUsage tokenUsageTotals  `json:"total_token_usage"`
+	LastTokenUsage  *tokenUsageTotals `json:"last_token_usage"`
+}
+
+// ownUsage takes from the running totals what a thread started with. A
+// fork goes on counting from its parent's total, which its parent has
+// already reported; the first count less its last request is that part.
+type ownUsage struct {
+	child     bool // started from another thread
+	seen      bool
+	inherited tokenUsageTotals
+}
+
+func (u *ownUsage) of(info *tokenUsageInfo) tokenUsageTotals {
+	total := info.TotalTokenUsage
+	if last := info.LastTokenUsage; u.child && !u.seen && last != nil {
+		u.inherited = tokenUsageTotals{
+			InputTokens:           clampNonNegative(total.InputTokens - last.InputTokens),
+			CachedInputTokens:     clampNonNegative(total.CachedInputTokens - last.CachedInputTokens),
+			OutputTokens:          clampNonNegative(total.OutputTokens - last.OutputTokens),
+			ReasoningOutputTokens: clampNonNegative(total.ReasoningOutputTokens - last.ReasoningOutputTokens),
+		}
+	}
+	u.seen = true
+	total.InputTokens = clampNonNegative(total.InputTokens - u.inherited.InputTokens)
+	total.CachedInputTokens = clampNonNegative(total.CachedInputTokens - u.inherited.CachedInputTokens)
+	total.OutputTokens = clampNonNegative(total.OutputTokens - u.inherited.OutputTokens)
+	total.ReasoningOutputTokens = clampNonNegative(total.ReasoningOutputTokens - u.inherited.ReasoningOutputTokens)
+	return total
 }
 
 type tokenUsageTotals struct {
@@ -577,6 +607,8 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	defer file.Close()
 
 	sessionID := strings.TrimSuffix(filepath.Base(filePath), ".jsonl")
+	identified := false // by the first session_meta; a fork's file has its parent's behind it
+	var own ownUsage
 	reviewOf := ""
 	threadName := "" // from in-file thread_name_updated events only (cacheable)
 	summary := ""
@@ -635,8 +667,9 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 				continue
 			}
-			if payload.ID != "" {
-				sessionID, reviewOf = payload.ID, payload.reviewOf()
+			if payload.ID != "" && !identified {
+				identified = true
+				sessionID, reviewOf, own.child = payload.ID, payload.reviewOf(), payload.child()
 			}
 			if meta.CWD == "" && payload.CWD != "" {
 				meta.CWD = payload.CWD
@@ -753,7 +786,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 					// (upstream: non_cached_input = input - cached); ccx
 					// carries input exclusive of cache reads, matching
 					// Anthropic semantics.
-					total := payload.Info.TotalTokenUsage
+					total := own.of(payload.Info)
 					stats.InputTokens = clampNonNegative(total.InputTokens - total.CachedInputTokens)
 					stats.CacheReadTokens = total.CachedInputTokens
 					stats.OutputTokens = total.OutputTokens
@@ -890,6 +923,8 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	defer file.Close()
 
 	sessionID := strings.TrimSuffix(filepath.Base(filePath), ".jsonl")
+	identified := false // by the first session_meta; a fork's file has its parent's behind it
+	var own ownUsage
 	reviewOf := ""
 	threadName := strings.TrimSpace(threadNames[sessionID])
 	sessionVersion := ""
@@ -962,8 +997,9 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 			if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 				continue
 			}
-			if payload.ID != "" {
-				sessionID, reviewOf = payload.ID, payload.reviewOf()
+			if payload.ID != "" && !identified {
+				identified = true
+				sessionID, reviewOf, own.child = payload.ID, payload.reviewOf(), payload.child()
 				if threadName == "" {
 					threadName = strings.TrimSpace(threadNames[payload.ID])
 				}
@@ -1106,7 +1142,11 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					))
 				}
 
+			case "task_complete":
+				code.turnOver(rollout.Payload)
+
 			case "turn_aborted":
+				code.turnOver(rollout.Payload)
 				// The human stopped the turn (Esc / Ctrl-C). Codex's
 				// counterpart of Claude Code's "[Request interrupted
 				// by user]": a harness marker, never an exchange
@@ -1379,7 +1419,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 			case "token_count":
 				var payload tokenCountPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil && payload.Info != nil {
-					total := payload.Info.TotalTokenUsage
+					total := own.of(payload.Info)
 					if pendingUsageDelta.Total() > 0 && usageWatermark <= len(messages) {
 						if hasUntaggedAssistant(messages[usageWatermark:]) {
 							distributeCodexDelta(messages[usageWatermark:], pendingUsageDelta)
