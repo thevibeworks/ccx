@@ -13,7 +13,8 @@ they do not know.
 | Kind             | Emitted by                   | Contents |
 |------------------|------------------------------|----------|
 | `ccx.outline.v1` | `ccx trace --json`           | Session skeleton: every turn and step headline with rollups. Read this first; it always fits. |
-| `ccx.turn.v1`    | `ccx trace --turn N`         | One turn with full step evidence, plus the sidechain entries that turn references, plus warnings. |
+| `ccx.turn.v1`    | `ccx trace --turn N --json`  | One turn with full step evidence, plus the sidechain entries that turn references, plus warnings. With `--turn N.M` `turn.steps` holds that one step (its `index` is M); the turn's own rollups stay the turn's. |
+| `ccx.calls.v1`   | `ccx trace --turn N[.M] --tools --json` | Every tool call of a turn or step, nothing cut: `turn`, `step?`, `calls[]` of `{address, index, message_id, tool_id, name, timestamp, ended, script?, input, output, no_result?, is_error?, denied?, unread?, no_status?}`. `input` and `output` are the transcript's own values (`output` is text or content blocks). `scripts[]` has `{tool_id, tool, source, output}` for each program that made calls (Codex `exec`); a call names its program in `script`. The main thread only: a subagent's calls are in its own transcript. |
 | `ccx.trace.v2`   | `ccx trace --full`           | Complete evidence bundle: all turns/steps, sidechains, git correlation, workspace context, `related` sessions, stats, warnings. Large. |
 | `ccx.related.v1` | `ccx related --json`, `GET /api/related/<project>/<session>` | The anchor session's connections to the other sessions of its workspace: `related[]` of `{session_id, provider, summary, start, end, strength, relations[]}`, plus `total`/`shown`. Each relation is `{kind, count?, paths?, evidence[], truncated?}`; evidence items are `{session_id, message_id, time, path?, quote?}`. Kinds: `forked_from`/`fork_of`, `mentions`/`mentioned_by`, `handoff_from`/`handoff_to`, `builds_on`/`built_on_by`, `overlaps`, `previous`/`next`. Strength is `strong`/`medium`/`weak`. |
 | `ccx.log.v1`     | `ccx log --json`             | Time-scoped records across sessions with pre-computed `days[]` / `providers[]` / `workspaces[]` aggregates. Record `kind` is provider-normalized: `user_prompt` and `assistant_message` are the visible conversation only (a subagent's brief — user-role text on a sidechain or in a `subagents/` file, written by the parent agent — is `agent_prompt`; Claude command markers/echoes/notifications are `command`/`command_output`/`notification`, injected meta is `meta`, compaction carriers `compact_summary`; Codex 0.147 raw `response_item` messages are `model_input`/`model_output` and duplicated legacy events `legacy_message`). `tool_call` records carry `tool`, `path` (when the call named one; `paths[]` too when it named several) and a `Tool: argument` `text`; the calls of a Codex script are one record each, on the script's line. With `--kind`/`--match`, `metrics.records` stays scope-wide, `metrics.records_matched` reports the narrowed count before any limit, and `truncated` is measured against the matched count. `-C N` adds up to N neighbors per match from the same transcript, flagged `"context": true`; they are returned but never counted in `records_matched` or the aggregates. |
@@ -128,7 +129,8 @@ session is in both.
 Text fields are bounded (user text 2000 runes, narration 1200) with
 head+tail excerpts and an explicit omission marker. `*_truncated`
 flags report when content was cut; `anchor_id` / `message_id` point
-at the full message in the session file for drill-down.
+at the full message in the session file for drill-down, and
+`ccx.calls.v1` has the calls whole.
 
 ### Warnings are findings
 

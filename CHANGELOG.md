@@ -7,6 +7,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+- **`ccx trace <id> --turn 3.4 --tools` prints what was run, whole**: every tool call of a step (or of a turn, `--turn 3`) with its input and output uncut, and for Codex the program that made the calls. No command did; the evidence bundle cuts a command at 200 characters. `--json` gives it as `ccx.calls.v1`.
+- `--turn` takes a step address, `3.4`, the one the web UI and citations use.
+
+### Changed
+- **`ccx trace --turn N` prints text. Scripts must add `--json`.** It printed JSON without being asked, while `ccx trace` printed text and had a `--json` flag. `--turn N --json` gives the same document as before, and works in older versions too, so a script can add the flag now. The bundled skills do; run `ccx skills install` to update them.
+- The note that no repository was found stands after the turns, where the commits would be, and names the way to give one (`--repo`). It was a warning at the top of every trace read on another machine than it was recorded on. JSON keeps it in `warnings`.
+
 ### Fixed
 - **A Codex session that edited files said "0 files edited" (#44).** Codex has one tool now, `exec`, whose input is a JavaScript program that calls the others, and ccx counted the program. It lists the calls the program made: commands, patches, images, MCP calls, searches, from the harness's own records where it kept them (Codex 0.147 and later), else read from the source. One thread went from 191 calls named `exec`, 0 files and 0 errors to 231 calls, 84 files and 9 errors. `ccx trace`, `view`, `export`, `log`, `insight` and the web UI all follow. `tool_calls` of these sessions changes, because it counts the calls and not the programs.
 - **What cannot be read is "unknown", not 0.** `files edited: unknown (3 calls not read)` in text; in JSON `files_edited` is `null` with `files_edited_status: "unknown"`, or a number with `"at_least"`. `tool_errors` has the same for commands whose exit status was not recorded. See `docs/schema.md`.

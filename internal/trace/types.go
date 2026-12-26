@@ -3,6 +3,8 @@ package trace
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/thevibeworks/ccx/internal/parser"
 )
 
 const (
@@ -136,6 +138,20 @@ type Step struct {
 	Denials       int                `json:"denials,omitempty"`
 	Sidechains    []Sidechain        `json:"sidechains,omitempty"`
 	CostUSD       float64            `json:"cost_usd"`
+
+	// Calls is every tool call of the step with its input and output as
+	// the transcript has them. Not part of the bounded evidence: it is
+	// what ccx trace --tools prints (CallsReport).
+	Calls []*Call `json:"-"`
+}
+
+// Call is one tool call and, once it returned, its result.
+type Call struct {
+	Message *parser.Message
+	Use     parser.ContentBlock
+	Result  *parser.ContentBlock
+	Ended   time.Time
+	Denied  bool
 }
 
 type ToolCallEvidence struct {

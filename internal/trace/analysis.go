@@ -223,6 +223,7 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 	stepByToolID := make(map[string]int)              // ToolID -> index into steps
 	callByToolID := make(map[string]ToolCallEvidence) // every call, for late error attribution
 	mutIdxByToolID := make(map[string][2]int)         // ToolID -> (step index, index into Mutations)
+	calls := make(map[string]*Call)                   // ToolID -> the call waiting for its result
 
 	// After a compaction the agent resumes from a summary, not from its
 	// last narration, so calls it makes before speaking again open a step
@@ -332,6 +333,11 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 					step.ToolCounts = make(map[string]int)
 				}
 				step.ToolCounts[cb.ToolName]++
+				made := &Call{Message: msg, Use: cb}
+				step.Calls = append(step.Calls, made)
+				if cb.ToolID != "" {
+					calls[cb.ToolID] = made
+				}
 				if cb.ToolID != "" {
 					stepByToolID[cb.ToolID] = len(steps) - 1
 				}
@@ -382,7 +388,11 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 					mutIdxByToolID[cb.ToolID] = [2]int{len(steps) - 1, len(step.Mutations) - 1}
 				}
 			case "tool_result":
-				if denied := parser.IsToolDenial(toolResultText(cb.ToolResult)); denied {
+				denied := parser.IsToolDenial(toolResultText(cb.ToolResult))
+				if made := calls[cb.ToolID]; made != nil {
+					made.Result, made.Ended, made.Denied = &cb, msg.Timestamp, denied
+				}
+				if denied {
 					// A human rejection is an intervention, not an
 					// error: count it on the turn/step and mark the
 					// issuing call as denied (materialized like errors

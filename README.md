@@ -88,7 +88,9 @@ ccx view [session]               # View in terminal
 ccx view [session] --at MSG_ID   # Around one cited message (search --hits / trace message_id)
 ccx export --shape brief         # Export conversation-only HTML
 ccx export --shape human         # Only the human's turns, citable
-ccx trace [session] -o trace.json # Extract evidence for context folding
+ccx trace [session]              # What the agent did: turns, steps, edits, errors, cost
+ccx trace [session] --turn 3.4 --tools # Exactly what step 3.4 ran: inputs and outputs, whole
+ccx trace [session] --full -o trace.json # Extract evidence for context folding
 ccx related [session]            # Which sessions connect to this one (fork, handoff, mentions, shared files)
 ccx log --scope yesterday --tz +8 --all --json # Time-sliced log evidence
 ccx log --scope today --all --kind user_prompt # Every human prompt today, across sessions
@@ -162,7 +164,7 @@ Usage:
 ```
 
 The JSON contracts these skills consume (`ccx.outline.v1`,
-`ccx.turn.v1`, `ccx.trace.v2`, `ccx.log.v1`) are documented in
+`ccx.turn.v1`, `ccx.calls.v1`, `ccx.trace.v2`, `ccx.log.v1`) are documented in
 [docs/schema.md](docs/schema.md).
 
 ## Credits
