@@ -60,7 +60,7 @@ func Analyze(session *parser.Session) *TraceResult {
 
 	allMsgs := parser.FlattenSessionMessages(session)
 	sidechainSummaries := collectSidechainEvidence(allMsgs)
-	turns := segmentTurns(allMsgs, sidechainSummaries)
+	turns, outside := segmentTurns(allMsgs, sidechainSummaries)
 	supersededCount := markSupersededTurns(turns, detectSupersededAnchors(allMsgs))
 
 	allEdited := make(map[string]struct{})
@@ -76,7 +76,15 @@ func Analyze(session *parser.Session) *TraceResult {
 	var activeSecs float64
 	var inputTok, outputTok, cacheReadTok, cacheCreateTok, reasoningTok int
 
-	for _, turn := range turns {
+	counted := turns
+	var warnings []TraceWarning
+	if w := outside.warning(); w != nil {
+		// Work in no turn is work: without it the session's own numbers
+		// would be zeros nobody measured.
+		counted = append([]Turn{outside.Turn}, turns...)
+		warnings = append(warnings, *w)
+	}
+	for _, turn := range counted {
 		for _, f := range turn.FilesEdited {
 			allEdited[f] = struct{}{}
 		}
@@ -86,7 +94,9 @@ func Analyze(session *parser.Session) *TraceResult {
 		for tool := range turn.ToolCounts {
 			allTools[tool] = struct{}{}
 		}
-		stepCount += len(turn.Steps)
+		if turn.Index > 0 {
+			stepCount += len(turn.Steps)
+		}
 		toolErrors += turn.Errors
 		unreadCalls += turn.UnreadCalls
 		noStatusCalls += turn.NoStatusCalls
@@ -148,10 +158,31 @@ func Analyze(session *parser.Session) *TraceResult {
 		Turns:         turns,
 		Sidechains:    sortedSidechains(sidechainSummaries),
 		Stats:         stats,
+		Warnings:      warnings,
 	}
 }
 
-func segmentTurns(messages []*parser.Message, sidechainSummaries map[string]Sidechain) []Turn {
+// outsideWork is what was recorded before the first prompt, or without
+// any: a thread another agent started, a resumed session's tail.
+type outsideWork struct{ Turn }
+
+func (o outsideWork) warning() *TraceWarning {
+	calls := 0
+	for _, n := range o.ToolCounts {
+		calls += n
+	}
+	if calls == 0 {
+		return nil
+	}
+	return &TraceWarning{
+		Kind: "work_outside_turns",
+		Message: fmt.Sprintf("%s came before any prompt and are in no turn (%d files edited, %d errors); the session's totals include them",
+			plural(calls, "tool call"), len(o.FilesEdited), o.Errors),
+	}
+}
+
+func segmentTurns(messages []*parser.Message, sidechainSummaries map[string]Sidechain) ([]Turn, outsideWork) {
+	var before []*parser.Message
 	type block struct {
 		anchor   *parser.Message
 		messages []*parser.Message
@@ -177,6 +208,8 @@ func segmentTurns(messages []*parser.Message, sidechainSummaries map[string]Side
 		}
 		if current != nil {
 			current.messages = append(current.messages, msg)
+		} else {
+			before = append(before, msg)
 		}
 	}
 	if current != nil {
@@ -194,7 +227,11 @@ func segmentTurns(messages []*parser.Message, sidechainSummaries map[string]Side
 		}
 		turns = append(turns, turn)
 	}
-	return turns
+	var outside outsideWork
+	if len(before) > 0 {
+		outside.Turn = buildTurn(0, before[0], before, sidechainSummaries)
+	}
+	return turns, outside
 }
 
 // buildTurn segments one turn into say-then-do steps: every assistant

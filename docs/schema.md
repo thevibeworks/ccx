@@ -135,6 +135,7 @@ at the full message in the session file for drill-down, and
 ### Warnings are findings
 
 `warnings[]` reports evidence gaps (no git repo found, correlation
-failed, missing time window). Consumers should surface them, not
+failed, missing time window, `work_outside_turns`: calls made before or
+without any prompt, which are in `stats` and in no turn). Consumers should surface them, not
 swallow them — a recap built on a trace with warnings inherits those
 gaps.

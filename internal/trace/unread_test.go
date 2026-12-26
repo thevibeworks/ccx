@@ -107,3 +107,26 @@ func TestPathsOfAPatch(t *testing.T) {
 		t.Errorf("a search for the marker is not a patch: %v", got)
 	}
 }
+
+// A thread another agent started has no human prompt. Its work is in no
+// turn, and used to be in no number either.
+func TestWorkWithoutAPromptIsCountedAndSaid(t *testing.T) {
+	failed := &parser.Message{UUID: "r", Kind: parser.KindToolResult, Timestamp: time.Date(2026, 12, 1, 10, 2, 0, 0, time.UTC),
+		Content: []parser.ContentBlock{{Type: "tool_result", ToolID: "2", IsError: true, ToolResult: "Exit code 1"}}}
+	session := oneTurn(call("1", "Write", map[string]any{"file_path": "/w/a"}), call("2", "Bash", map[string]any{"command": "false"}))
+	session.RootMessages = append(session.RootMessages[0].Children, failed)
+
+	r := Analyze(session)
+	if len(r.Turns) != 0 || r.Stats.TurnCount != 0 || r.Stats.StepCount != 0 {
+		t.Errorf("no prompt, no turn: %+v", r.Stats)
+	}
+	if r.Stats.FilesEdited != 1 || r.Stats.ToolErrors != 1 {
+		t.Errorf("edited %d, errors %d; want 1 and 1", r.Stats.FilesEdited, r.Stats.ToolErrors)
+	}
+	if len(r.Warnings) != 1 || r.Warnings[0].Kind != "work_outside_turns" || !strings.Contains(r.Warnings[0].Message, "2 tool calls") {
+		t.Errorf("warnings = %+v", r.Warnings)
+	}
+	if w := Analyze(oneTurn(call("1", "Read", nil))).Warnings; len(w) != 0 {
+		t.Errorf("all work in turns: %+v", w)
+	}
+}
