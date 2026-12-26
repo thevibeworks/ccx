@@ -262,3 +262,38 @@ func TestDirectCallFailures(t *testing.T) {
 < Exit code: 1|Output:|some tool's own text [f]
 `)
 }
+
+// A session is listed under the name of its directory, and every form a
+// project has been called by still finds it.
+func TestProjectIsNamedAfterItsDirectory(t *testing.T) {
+	home := t.TempDir()
+	ids := map[string]string{"/home/dev/src/github.com/org/a_tool": "11111111-0000-7000-8000-000000000001", "/home/dev/other/a_tool": "11111111-0000-7000-8000-000000000002"}
+	for cwd, id := range ids {
+		writeRollout(t, filepath.Join(home, "sessions", "rollout-2026-12-01T10-00-00-"+id+".jsonl"),
+			`{"timestamp":"2026-12-01T10:00:00Z","type":"session_meta","payload":{"id":"`+id+`","cwd":"`+cwd+`"}}`+"\n")
+	}
+	b := New(home)
+	projects, err := b.DiscoverProjects()
+	if err != nil || len(projects) != 2 {
+		t.Fatalf("projects = %d, %v", len(projects), err)
+	}
+	for _, p := range projects {
+		if got := p.Sessions[0].ProjectName; got != "a_tool" {
+			t.Errorf("the session is listed under %q, want a_tool", got)
+		}
+		if want := parser.EncodePath(p.Path); p.EncodedName != want {
+			t.Errorf("EncodedName = %q, links are made of %q", p.EncodedName, want)
+		}
+	}
+	full, err := b.ParseSession(projects[0].Sessions[0].FilePath)
+	if err != nil || full.ProjectName != "a_tool" {
+		t.Errorf("full parse: %q, %v", full.ProjectName, err)
+	}
+	for cwd, id := range ids {
+		for _, name := range []string{"a_tool", parser.EncodePath(cwd), cwd[len("/home/dev/"):]} {
+			if s, err := b.FindSession(name, id); err != nil || s == nil || s.CWD != cwd {
+				t.Errorf("%s:%s = %v, %v", name, id, s, err)
+			}
+		}
+	}
+}

@@ -147,14 +147,14 @@ func (m *Multi) DiscoverWorkspaces() ([]*parser.Workspace, error) {
 
 func (m *Multi) ListSessions(query catalog.SessionQuery) ([]*parser.Session, error) {
 	if query.Scope == catalog.ScopeProject {
-		project, err := m.FindProject(query.ProjectName)
-		if err != nil || project == nil {
+		projects, err := m.findProjects(query.ProjectName)
+		if err != nil || len(projects) == 0 {
 			return nil, err
 		}
 		projectQuery := query
 		projectQuery.Scope = catalog.ScopeAll
 		projectQuery.ProjectName = ""
-		return catalog.ApplySessionQuery([]*parser.Project{project}, projectQuery), nil
+		return catalog.ApplySessionQuery(projects, projectQuery), nil
 	}
 
 	var sessions []*parser.Session
@@ -186,22 +186,27 @@ func (m *Multi) ListSessions(query catalog.SessionQuery) ([]*parser.Session, err
 }
 
 func (m *Multi) FindProject(name string) (*parser.Project, error) {
+	projects, err := m.findProjects(name)
+	if err != nil || len(projects) == 0 {
+		return nil, err
+	}
+	return projects[0], nil
+}
+
+// findProjects returns every project a name means.
+func (m *Multi) findProjects(name string) ([]*parser.Project, error) {
 	projects, err := m.DiscoverProjects()
 	if err != nil {
 		return nil, err
 	}
-
-	query := strings.ToLower(strings.TrimSpace(name))
-	if query == "" {
+	if strings.TrimSpace(name) == "" {
 		return nil, nil
 	}
 
-	// Pass 1: exact match against the merged row's display name or
-	// the winner-take-all EncodedName.
-	for _, p := range projects {
-		if strings.ToLower(p.Name) == query || strings.ToLower(p.EncodedName) == query {
-			return p, nil
-		}
+	// Pass 1: exact match against the merged row's winner-take-all
+	// EncodedName, display name or directory.
+	if found := catalog.ProjectsNamed(projects, name); len(found) > 0 {
+		return found, nil
 	}
 
 	// Pass 2: match by canonical-path equivalence. A URL built from
@@ -213,20 +218,14 @@ func (m *Multi) FindProject(name string) (*parser.Project, error) {
 	if queryCanonical != "" {
 		for _, p := range projects {
 			if parser.CanonicalizeWorkspacePath(p.Path) == queryCanonical {
-				return p, nil
+				return []*parser.Project{p}, nil
 			}
 		}
 	}
 
 	// Pass 3: substring match — preserves the old fuzzy-find behaviour
 	// for `ccx view` interactive pickers.
-	for _, p := range projects {
-		if strings.Contains(strings.ToLower(p.Name), query) || strings.Contains(strings.ToLower(p.Path), query) {
-			return p, nil
-		}
-	}
-
-	return nil, nil
+	return catalog.ProjectsContaining(projects, name), nil
 }
 
 // decodeEncodedProjectName reverses the agent-side cwd encoding as

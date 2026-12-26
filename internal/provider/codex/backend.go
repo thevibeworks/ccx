@@ -253,7 +253,7 @@ func (b *Backend) DiscoverProjects() ([]*parser.Project, error) {
 	projectsByKey := make(map[string]*parser.Project)
 	for _, session := range sessions {
 		encodedName, displayName, projectPath := projectInfoForCWD(session.CWD)
-		session.ProjectName = encodedName
+		session.ProjectName = projectName(session.CWD)
 
 		project := projectsByKey[encodedName]
 		if project == nil {
@@ -306,7 +306,7 @@ func (b *Backend) ListSessions(query catalog.SessionQuery) ([]*parser.Session, e
 	projectsByKey := make(map[string]*parser.Project)
 	for _, session := range sessions {
 		encodedName, displayName, projectPath := projectInfoForCWD(session.CWD)
-		session.ProjectName = encodedName
+		session.ProjectName = projectName(session.CWD)
 		session.Provider = ProviderID
 
 		project := projectsByKey[encodedName]
@@ -335,37 +335,19 @@ func (b *Backend) FindProject(name string) (*parser.Project, error) {
 		return nil, err
 	}
 
-	query := strings.ToLower(strings.TrimSpace(name))
-	for _, project := range projects {
-		if strings.ToLower(project.Name) == query || strings.ToLower(project.EncodedName) == query {
-			return project, nil
-		}
-		if strings.Contains(strings.ToLower(project.Name), query) || strings.Contains(strings.ToLower(project.Path), query) {
-			return project, nil
-		}
+	if found := catalog.FindProjects(projects, name); len(found) > 0 {
+		return found[0], nil
 	}
-
 	return nil, nil
 }
 
 func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, error) {
-	if projectName != "" {
-		project, err := b.FindProject(projectName)
-		if err != nil || project == nil {
-			return nil, err
-		}
-		for _, session := range project.Sessions {
-			if matchSession(session, sessionID) {
-				session.Provider = ProviderID
-				return session, nil
-			}
-		}
-		return nil, nil
-	}
-
 	projects, err := b.DiscoverProjects()
 	if err != nil {
 		return nil, err
+	}
+	if projectName != "" {
+		projects = catalog.FindProjects(projects, projectName)
 	}
 	for _, project := range projects {
 		for _, session := range project.Sessions {
@@ -844,11 +826,10 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 		}
 	}
 
-	projectName, _, _ := projectInfoForCWD(meta.CWD)
 	return &parser.Session{
 		ID:          sessionID,
 		FilePath:    filePath,
-		ProjectName: projectName,
+		ProjectName: projectName(meta.CWD),
 		Summary:     chooseSummary(threadName, summary),
 		StartTime:   firstTime,
 		EndTime:     lastTime,
@@ -1635,11 +1616,10 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	}
 	stats.DurationSeconds = durationSeconds(firstTime, lastTime)
 
-	projectName, _, _ := projectInfoForCWD(sessionCWD)
 	return &parser.Session{
 		ID:           sessionID,
 		FilePath:     filePath,
-		ProjectName:  projectName,
+		ProjectName:  projectName(sessionCWD),
 		Summary:      chooseSummary(threadName, firstUserSummary),
 		StartTime:    firstTime,
 		EndTime:      lastTime,
@@ -1693,6 +1673,17 @@ func chooseSummary(threadName, firstUser string) string {
 		return preview
 	}
 	return "(no summary)"
+}
+
+// projectName is what a person calls the place a session ran in: the
+// directory. The encoded path stays the project's EncodedName, the key
+// in links and one of the forms a project argument takes.
+func projectName(cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return unknownProjectEncodedName
+	}
+	return filepath.Base(filepath.Clean(cwd))
 }
 
 func projectInfoForCWD(cwd string) (encodedName, displayName, path string) {
