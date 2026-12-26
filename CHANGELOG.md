@@ -20,6 +20,7 @@ ccx has a look of its own, and shares it with cctrace. One rule carries it: oran
 - `--turn` takes a step address, `3.4`, the one the web UI and citations use.
 
 ### Changed
+- **Search is quicker and stays small.** The search page shows sessions named after the query at once, then matches while it reads, and says how far it is and when it is done. A common word in 3,700 sessions (20 GB) took a minute and 6 GB of memory, and takes 20 s and 340 MB, with the same results; 2 s when you come back to it. A search you leave stops. `ccx search --content` went from 49 s to 20 s and from 6.9 GB to 300 MB.
 - **No folder is a dead end.** `sessions`, `trace`, `view`, `export` and `related` without a session take this folder, else the nearest folder above that has sessions, else all of them, and say which. Three of them stopped with "no sessions found". `ccx view` and `ccx export` no longer ask which one; they take the latest, like `ccx trace`.
 - **The outline of `ccx trace` says what happened in words**, `(3 calls, 2 edits, 1 failed)` for `[3t 2e 1x]`, and gives every step the address `--turn` takes, `1.3`. The tokens of a turn are in `--turn N` and in the JSON, which is unchanged.
 - A project has one name in every list, the name of its folder. `ccx projects` shows that folder, not the one with the transcripts.
@@ -45,6 +46,9 @@ ccx has a look of its own, and shares it with cctrace. One rule carries it: oran
 - The note that no repository was found stands after the turns, where the commits would be, and names the way to give one (`--repo`). It was a warning at the top of every trace read on another machine than it was recorded on. JSON keeps it in `warnings`.
 
 ### Fixed
+- **A search filled the disk.** Every session it read was kept in `~/.local/share/ccx/session-cache`: 23 GB for one common word. Searches keep nothing there now. What is there is only a cache; you can delete the folder.
+- Escape in a search field emptied it and left the results of the old query.
+- Of two subagents with the same brief, the session page and the search took one at random each time, so counts changed from one search to the next. They go in the order they started.
 - **Long requests are billed as such**: Haiku 5.5 over 100,000 input tokens and GPT models over 272,000 cost more for the whole request. Codex sessions are priced request by request for this, in the list as on the page.
 - A new price reaches old sessions. Costs were kept in the cache until the transcript changed.
 - Reasoning tokens of Codex sessions were counted twice in the tokens of a turn in Markdown and Org exports, and in `unpriced_tokens`.

@@ -1,0 +1,61 @@
+* [2026-12-26] Dev Log: Search reads what it needs, and keeps none of it   :PERF:WEB:SEARCH:
+
+** Context
+The search page took 41 to 50 s for a common word and 6 GB of memory.
+Measured on a store of 3,673 sessions, 20 GB in 8,900 files.
+
+** Why
+Reading all of the store takes 6 to 9 s here, so that much is the price of
+having no index. The rest was ours. For the word "error" (2,688 sessions
+match), in one run:
+
+- Every session that matched went through =ParseSession=, the reader's
+  door: into the 16-entry cache in memory, and into =session-cache= on disk.
+  23 GB were written for one search, under one lock.
+- A parsed session kept its lines as text, the JSON values they became, and
+  a second copy of what tools returned (=toolUseResult=, 5.4 of 16.7 GB of
+  Claude Code transcripts). None of the three is searched. Six sessions
+  were parsed at once, whatever their size.
+- Every match got its quote cut from the whole text, 135,000 of them, to
+  show three per session.
+- A parse could not be stopped, so a search somebody had left went on.
+
+** What
+- =FIX= =parser.Search=: a parse for a search leaves out what tools returned
+  before the JSON is decoded, unless the query may be in it, and record
+  kinds that hold nothing anybody said. =provider.ParseForSearch= goes past
+  both caches.
+- =FIX= All searches together parse at most 1 GB of files at a time
+  (=searchRoom=). What is kept of them is a small part of that.
+- =FIX= A search ends with its request, between two lines.
+- =FEAT= Titles answer before anything is read. Sessions whose title or first
+  prompt has the query are read first, the others newest first.
+- =FEAT= The answers to the last six queries are kept per session, with the
+  stamp of its files: going back reads only what changed.
+- =CHANGE= The byte search looks for the rarest byte of the query instead of
+  lowering 20 GB.
+- =FIX= Of two agents with the same brief the page took one at random. Found
+  because two runs of the same search did not agree.
+
+** How
+The rule for leaving something out: what a person or the agent said, thought
+or asked for is never cut, because turns and steps are read from it. An output
+is cut when a plain piece of the query (no quotes, slashes, spaces or letters
+with a case outside ASCII) is missing from its JSON. Colors in the middle of
+a word and escaped characters keep an output whole. If a match is in words
+the parser wrote around a cut output ("Exit code 1"), the session is read
+again uncut. =TestSearch_FindsWhatTheWholeSessionHas= compares this with the
+whole session, and has to be looked at when a parser reads more of an output.
+
+** Decisions
+| Decision | Alternatives | Rationale |
+|----------+--------------+-----------|
+| Cut lines, then use the parser as it is | a parser of its own for search | Two parsers would not agree on step numbers for long |
+| Name the record kinds to leave out | name the ones to read | A kind the parser learns to read is then found, not missed in silence |
+| Bound by size on disk | count what is kept | Known before the parse, so nobody waits holding half of what it needs |
+| No index | SQLite FTS, trigram file | A second copy of private text that can be stale; see Notes |
+
+** Notes
+- What remains is reading. A word that is nowhere, or only in one old
+  transcript, still needs the whole store read once.
+- =session-cache= from before stays on disk until somebody deletes it.

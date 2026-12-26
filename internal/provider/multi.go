@@ -400,16 +400,33 @@ func (m *Multi) ParseSession(filePath string) (*parser.Session, error) {
 // out so the cache layer can invoke it on miss without duplicating the
 // dispatch rules.
 func (m *Multi) parseThroughBackends(filePath, absPath string) (*parser.Session, error) {
+	return m.dispatch(absPath, func(b Backend) (*parser.Session, error) { return b.ParseSession(filePath) })
+}
+
+// ParseForSearch goes past both caches. A search reads thousands of
+// sessions nobody is about to open: kept, they pushed out the ones somebody
+// had open, and one search of a common word wrote 23 GB to the disk cache.
+func (m *Multi) ParseForSearch(find *parser.Search, filePath string) (*parser.Session, error) {
+	absPath, err := filepath.Abs(filePath)
+	if err != nil {
+		absPath = filePath
+	}
+	return m.dispatch(absPath, func(b Backend) (*parser.Session, error) { return ParseForSearch(b, find, filePath) })
+}
+
+// dispatch hands a file to the backend whose home it is in, else to each of
+// them until one can read it.
+func (m *Multi) dispatch(absPath string, parse func(Backend) (*parser.Session, error)) (*parser.Session, error) {
 	for _, b := range m.backends {
 		for _, home := range b.Homes() {
 			absHome, _ := filepath.Abs(home)
 			if strings.HasPrefix(absPath, absHome+string(filepath.Separator)) {
-				return b.ParseSession(filePath)
+				return parse(b)
 			}
 		}
 	}
 	for _, b := range m.backends {
-		session, err := b.ParseSession(filePath)
+		session, err := parse(b)
 		if err == nil && session != nil {
 			return session, nil
 		}

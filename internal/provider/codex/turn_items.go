@@ -2,6 +2,7 @@ package codex
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -49,6 +50,9 @@ func hasCompletedTurnMessages(filePath string) (bool, error) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBufferBytes)
 	for scanner.Scan() {
+		if !bytes.Contains(scanner.Bytes(), []byte("item_completed")) {
+			continue // cheaper than decoding every line of an older rollout
+		}
 		var rollout rolloutLine
 		if err := json.Unmarshal(scanner.Bytes(), &rollout); err != nil || rollout.Type != "event_msg" {
 			continue

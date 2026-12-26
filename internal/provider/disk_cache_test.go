@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/gob"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/thevibeworks/ccx/internal/catalog"
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/provider/claude"
 )
 
 // realParseBackend is a pointer-receiver Backend that parses real files
@@ -355,5 +357,29 @@ func TestDiskCache_MissOnFormatVersionMismatch(t *testing.T) {
 	}
 	if _, err := os.Stat(cp); !os.IsNotExist(err) {
 		t.Error("stale-format entry should be deleted on miss")
+	}
+}
+
+// A search reads thousands of sessions nobody opened. None of them may take
+// a place in a cache: on disk that was gigabytes for one query.
+func TestMulti_SearchLeavesNoSessionInTheCaches(t *testing.T) {
+	home, cacheDir := t.TempDir(), t.TempDir()
+	path := filepath.Join(home, "projects", "-w", "s.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"user","uuid":"u1","message":{"content":"hello"}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMultiWithDiskCache(cacheDir, claude.New(home))
+	found, err := m.ParseForSearch(parser.SearchFor(context.Background(), "hello"), path)
+	if err != nil || found == nil || len(found.RootMessages) != 1 || found.Provider != claude.ProviderID {
+		t.Fatalf("ParseForSearch = %+v, %v", found, err)
+	}
+	if n, held := m.disk.countEntries(), m.cache.size(); n != 0 || held != 0 {
+		t.Errorf("%d sessions on disk and %d in memory after a search, want none", n, held)
+	}
+	if _, err := m.ParseSession(path); err != nil || m.disk.countEntries() != 1 {
+		t.Errorf("a session that is opened is still cached: %v", err)
 	}
 }

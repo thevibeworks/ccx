@@ -127,7 +127,12 @@ func claudeEncodeWorkspacePath(path string) string {
 var claudeNonAlphanumeric = regexp.MustCompile(`[^a-zA-Z0-9]`)
 
 func (b *Backend) ParseSession(filePath string) (*parser.Session, error) {
-	s, err := parser.ParseSession(filePath)
+	return b.ParseForSearch(nil, filePath)
+}
+
+// ParseForSearch reads a session for a search (see parser.Search).
+func (b *Backend) ParseForSearch(find *parser.Search, filePath string) (*parser.Session, error) {
+	s, err := parser.ParseSessionFor(find, filePath)
 	if err != nil || s == nil {
 		return s, err
 	}

@@ -82,6 +82,12 @@ ccx/
 - All content blocks parsed
 - Used only when viewing individual sessions
 
+**Search parse** (search over all sessions): the full parse, with the
+output of tools left out before the JSON is decoded unless the query may be
+in it (`parser.Search`). Never cached. A parser change that shows more of an
+output, or reads more from it, has to be checked against what is cut;
+`TestSearch_FindsWhatTheWholeSessionHas` compares the two.
+
 ### Scanner Buffer
 
 Tool results can exceed 64KB. Use 10MB max:

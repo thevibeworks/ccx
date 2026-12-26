@@ -1,6 +1,7 @@
 package web
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,8 @@ type run struct {
 	Turns   []*turn
 	Agents  map[string]*agentRun
 
-	place map[string]string // message UUID -> step address ("3" or "3.4")
+	started []*agentRun       // the agents with a transcript, in the order they started
+	place   map[string]string // message UUID -> step address ("3" or "3.4")
 }
 
 // turn is one human ask and the work it caused. A block without an Ask
@@ -455,7 +457,9 @@ func (r *run) collectAgents(all []*parser.Message) {
 			}
 		}
 		r.Agents[id] = a
+		r.started = append(r.started, a)
 	}
+	sort.SliceStable(r.started, func(i, j int) bool { return r.started[i].Start.Before(r.started[j].Start) })
 	// Second pass: an agent's steps can name agents it started itself.
 	for _, id := range order {
 		var work []*parser.Message
@@ -489,7 +493,8 @@ func (r *run) attach(res *parser.SubAgentResultData) *agentRun {
 // attachByPrompt links calls whose result has not landed (a running or
 // interrupted agent) by the brief they were given, which is the agent's
 // first message word for word. No match means no link: an agent is
-// never pinned to a call by its position in a list.
+// never pinned to a call by its position in a list. Of several with the
+// same brief, the one that started first belongs to the first call.
 func (r *run) attachByPrompt(steps []*step) {
 	for _, st := range steps {
 		for i := range st.Items {
@@ -503,7 +508,7 @@ func (r *run) attachByPrompt(steps []*step) {
 				if prompt == "" {
 					continue
 				}
-				for _, a := range r.Agents {
+				for _, a := range r.started {
 					if !a.Attached && strings.TrimSpace(a.Task) == prompt {
 						a.Attached = true
 						it.Agent = a

@@ -2,6 +2,7 @@ package parser
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,7 +10,11 @@ import (
 	"time"
 )
 
-func ParseSession(filePath string) (*Session, error) {
+func ParseSession(filePath string) (*Session, error) { return ParseSessionFor(nil, filePath) }
+
+// ParseSessionFor parses what a search needs (see Search), or everything
+// when find is nil. A search gets no RawJSON.
+func ParseSessionFor(find *Search, filePath string) (*Session, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -29,13 +34,19 @@ func ParseSession(filePath string) (*Session, error) {
 	parseErrors := 0
 	for scanner.Scan() {
 		lineNum++
-		text := scanner.Text()
-		if strings.TrimSpace(text) == "" {
+		record := scanner.Bytes()
+		if find != nil {
+			if err := find.Err(); err != nil {
+				return nil, err
+			}
+			record = find.claudeLine(record)
+		}
+		if len(bytes.TrimSpace(record)) == 0 {
 			continue
 		}
 
 		var raw rawMessage
-		if err := json.Unmarshal([]byte(text), &raw); err != nil {
+		if err := json.Unmarshal(record, &raw); err != nil {
 			parseErrors++
 			continue
 		}
@@ -69,7 +80,9 @@ func ParseSession(filePath string) (*Session, error) {
 
 		msg := parseMessage(raw)
 		if msg != nil {
-			msg.RawJSON = text
+			if find == nil {
+				msg.RawJSON = string(record)
+			}
 			msg.SubAgentResult = parseToolUseResult(raw.ToolUseResult)
 			messages = append(messages, msg)
 			if raw.Type == "user" && !raw.IsMeta && !raw.IsCompactSummary && !raw.IsSidechain {
@@ -132,7 +145,10 @@ func ParseSession(filePath string) (*Session, error) {
 	// the main view by the IsSidechain flag but count in Stats and
 	// are available for sidechain-specific views (outline, timeline
 	// sub-agent satellites, export --shape=trace).
-	sidechainMsgs := loadSidechainFiles(filePath)
+	sidechainMsgs := loadSidechainFiles(find, filePath)
+	if err := find.Err(); err != nil {
+		return nil, err
+	}
 	if len(sidechainMsgs) > 0 {
 		stats.AgentSidechains += len(sidechainMsgs)
 		for _, msg := range sidechainMsgs {
@@ -190,7 +206,6 @@ func parseMessage(raw rawMessage) *Message {
 		AgentID:     raw.AgentID,
 		Model:       raw.Message.Model,
 		Subtype:     raw.Subtype,
-		raw:         raw,
 	}
 
 	// Populate per-message usage. Prefer message.usage (API response shape),
@@ -720,10 +735,10 @@ func countToolCalls(content any) int {
 // Returns a flat slice of all sidechain messages across all sub-agent
 // files. Returns nil if the subagents directory doesn't exist or is
 // empty.
-func loadSidechainFiles(mainSessionPath string) []*Message {
+func loadSidechainFiles(find *Search, mainSessionPath string) []*Message {
 	var allMsgs []*Message
 	for _, filePath := range SubagentFiles(mainSessionPath) {
-		allMsgs = append(allMsgs, parseSidechainFile(filePath)...)
+		allMsgs = append(allMsgs, parseSidechainFile(find, filePath)...)
 	}
 	return allMsgs
 }
@@ -788,7 +803,7 @@ func SourceStamp(mainSessionPath string) (mtime time.Time, size int64, err error
 // JSONL, so we just parse normally. If parsing fails we silently
 // return nil — a corrupt sidechain file shouldn't break the main
 // session.
-func parseSidechainFile(filePath string) []*Message {
+func parseSidechainFile(find *Search, filePath string) []*Message {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil
@@ -801,12 +816,18 @@ func parseSidechainFile(filePath string) []*Message {
 	scanner.Buffer(buf, 10*1024*1024)
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.TrimSpace(line) == "" {
+		line := scanner.Bytes()
+		if find != nil {
+			if find.Err() != nil {
+				return nil
+			}
+			line = find.claudeLine(line)
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		var raw rawMessage
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		if err := json.Unmarshal(line, &raw); err != nil {
 			continue
 		}
 		if raw.Type != "user" && raw.Type != "assistant" {
@@ -814,7 +835,9 @@ func parseSidechainFile(filePath string) []*Message {
 		}
 		msg := parseMessage(raw)
 		if msg != nil {
-			msg.RawJSON = line
+			if find == nil {
+				msg.RawJSON = string(line)
+			}
 			messages = append(messages, msg)
 		}
 	}
