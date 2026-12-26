@@ -22,6 +22,7 @@ type renderer struct {
 	run      *run
 	inline   bool
 	thinking bool // thinking blocks start open
+	answers  bool // draw only the asks and the last words of each answer
 }
 
 const (
@@ -260,19 +261,31 @@ func (r *renderer) turn(t *turn) {
 		r.ask(t)
 	}
 	for _, m := range t.Preamble {
+		if r.answers {
+			break
+		}
 		if m.Kind == parser.KindInterrupt {
 			r.stopped(m)
 			continue
 		}
 		r.note(m, false)
 	}
-	for _, st := range t.Steps {
+	for _, st := range r.shown(t.Steps) {
 		r.step(st, t.Ask != nil)
 	}
 	if t.Tail != nil {
 		r.compact(t.Tail)
 	}
 	r.w(`</section>`)
+}
+
+// shown is the steps that are drawn: all of them, or for a digest the one
+// the page keeps under "Answers".
+func (r *renderer) shown(steps []*step) []*step {
+	if r.answers && len(steps) > 1 {
+		return steps[len(steps)-1:]
+	}
+	return steps
 }
 
 func (r *renderer) ask(t *turn) {
@@ -438,6 +451,9 @@ func (r *renderer) step(st *step, addressed bool) {
 }
 
 func (r *renderer) work(st *step) {
+	if r.answers {
+		return
+	}
 	c := st.count()
 	if text := r.workText(c); text != "" {
 		r.w(`<details class="work"`)
@@ -504,7 +520,11 @@ func (r *renderer) agentLine(a *agentRun) {
 	}
 	r.w(`</span></summary>`)
 	if len(a.Steps) == 0 {
-		r.w(`<div class="body"><p class="none">`, esc(r.T("agent.no_transcript")), `</p></div>`)
+		why := "agent.no_transcript"
+		if a.LeftOut {
+			why = "agent.left_out"
+		}
+		r.w(`<div class="body"><p class="none">`, esc(r.T(why)), `</p></div>`)
 	} else if r.inline {
 		r.w(`<div class="body">`)
 		r.agentBody(a)
@@ -656,6 +676,12 @@ func (r *renderer) image(m *parser.Message, b parser.ContentBlock, n int) {
 			src += "&in=result"
 		}
 	}
+	if r.inline {
+		// Once in the file, and it grows in place: browsers do not open a
+		// link to a data: address.
+		r.w(`<span class="shot" tabindex="0"><img loading="lazy" alt="`, esc(r.T("common.image")), `" src="`, esc(src), `"></span>`)
+		return
+	}
 	r.w(`<a class="shot" href="`, esc(src), `" target="_blank"><img loading="lazy" alt="`, esc(r.T("common.image")), `" src="`, esc(src), `"></a>`)
 }
 
@@ -681,7 +707,7 @@ func (r *renderer) outline() {
 		r.w(r.marks(t.Steps), `</a>`)
 		if len(t.Steps) > 0 {
 			r.w(`<ol>`)
-			for _, st := range t.Steps {
+			for _, st := range r.shown(t.Steps) {
 				r.tocStep(st, t.Ask != nil)
 			}
 			r.w(`</ol>`)

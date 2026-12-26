@@ -126,6 +126,7 @@ var en = map[string]string{
 	"ask.image_only":      "(image)",
 	"agent.name":          "Agent",
 	"agent.no_transcript": "This agent's transcript is not on disk.",
+	"agent.left_out":      "This agent's own steps were left out of the file.",
 	"call.no_result":      "no result",
 	"call.empty":          "No output",
 	"call.cut":            "Showing the first %s of %s. The full output is in the result record.",

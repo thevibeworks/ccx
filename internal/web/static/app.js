@@ -385,6 +385,10 @@ if (reading) {
       await Promise.all($$(':scope > .work, :scope > .agent', holder).map(open));
       n = document.getElementById(id) || holder;
     }
+    if (!n) { // a digest holds the last step of a turn, not every one
+      const turn = /^step-([^.]+)\./.exec(id);
+      n = turn && document.getElementById('turn-' + turn[1]);
+    }
     if (!n) return false;
     await reveal(n);
     if (n.tagName === 'DETAILS') n.open = true;

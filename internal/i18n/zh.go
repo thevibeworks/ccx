@@ -126,6 +126,7 @@ var zhCN = map[string]string{
 	"ask.image_only":      "（图片）",
 	"agent.name":          "智能体",
 	"agent.no_transcript": "磁盘上没有这个智能体的对话记录。",
+	"agent.left_out":      "导出时没有包含这个智能体自己的步骤。",
 	"call.no_result":      "无结果",
 	"call.empty":          "没有输出",
 	"call.cut":            "仅显示前 %s，共 %s。完整输出见结果记录。",

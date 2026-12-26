@@ -12,6 +12,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
 	"github.com/thevibeworks/ccx/internal/render"
+	"github.com/thevibeworks/ccx/internal/web"
 )
 
 var exportCmd = &cobra.Command{
@@ -146,7 +147,10 @@ func runExport(cmd *cobra.Command, args []string) error {
 		TemplatePath:    exportTemplate,
 	}
 
-	content, err := render.Export(fullSession, opts)
+	if fullSession.Title == "" {
+		fullSession.Title = session.Title
+	}
+	content, err := exportContent(fullSession, session.ProjectName, opts)
 	if err != nil {
 		return fmt.Errorf("failed to render: %w", err)
 	}
@@ -169,6 +173,23 @@ func runExport(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("Exported to: %s\n", output)
 	return nil
+}
+
+// exportContent renders the export. An HTML file is the page ccx web shows;
+// the plainer renderer serves the pieces that go into other documents.
+func exportContent(s *parser.Session, project string, opts render.ExportOptions) (string, error) {
+	page := strings.EqualFold(opts.Format, "html") && opts.Envelope != render.EnvelopeFragment
+	switch {
+	case !page || opts.Shape == render.ShapeHuman:
+		return render.Export(s, opts)
+	case opts.Shape == render.ShapeBrief || opts.Shape == "" && opts.Brief:
+		s = render.BriefSession(s)
+	case opts.Shape == render.ShapeTrace:
+		opts.IncludeAgents = false
+	}
+	var b strings.Builder
+	err := web.ExportPage(&b, s, project, web.ExportOptions{Theme: opts.Theme, Thinking: opts.IncludeThinking, Agents: opts.IncludeAgents, Answers: opts.Shape == render.ShapeExchange})
+	return b.String(), err
 }
 
 func formatToExt(format string) string {

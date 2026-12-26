@@ -99,6 +99,7 @@ type agentRun struct {
 	Start    time.Time
 	End      time.Time
 	Attached bool // linked to the call that started it
+	LeftOut  bool // it has steps, and the export was asked not to show them
 }
 
 const gapCap = 5 * time.Minute // same cap trace uses for active time

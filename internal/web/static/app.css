@@ -265,6 +265,7 @@ pre { font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: a
 .box { display: inline-block; width: 11px; height: 11px; margin-right: 8px; border: 1px solid var(--line-2); border-radius: 3px; vertical-align: -1px; }
 .box.done { background: var(--ink); border-color: var(--ink); } .box.doing { background: linear-gradient(90deg, var(--ink) 50%, transparent 50%); border-color: var(--ink); }
 .shot { display: inline-block; margin: 6px 6px 6px 0; } .shot img { max-width: 100%; max-height: 320px; border: 1px solid var(--line); border-radius: var(--r); display: block; }
+.export .shot { cursor: zoom-in; } .export .shot:focus img { max-width: 100%; max-height: none; }
 .clamp { position: relative; } .clamp > div { max-height: 21em; overflow: hidden; mask-image: linear-gradient(#000 78%, transparent); }
 .clamp.all > div { max-height: none; mask-image: none; }
 .more { border: 0; background: none; color: var(--here); font-size: 12px; padding: 2px 0; cursor: pointer; } .more:hover { text-decoration: underline; }
@@ -356,7 +357,7 @@ dialog { border: 1px solid var(--line); border-radius: 6px; background: var(--ra
   body:not(.reader) .barfind { display: none; } body:not(.reader) .menu-wrap { margin-left: auto; }
   .reader .bar { height: auto; flex-wrap: wrap; padding: 6px 10px; --bar: 78px; } .reader .crumbs { flex: 1 1 60%; order: 1; } .reader .mark { order: 0; } .reader .menu-wrap { order: 2; } .reader #read-seg { order: 3; } .reader .barfind { order: 4; flex: 1 1 80px; margin: 0; } .reader [data-act="details"].btn:not(.icon) { order: 5; }
   .reader .side, #evidence { top: 80px; }
-  .row, .row.in-place { grid-template-columns: 48px minmax(0,1fr) 52px; column-gap: 8px; min-height: 40px; } .c-ws, .c-asks, .c-shape, .star, .row-head { display: none !important; }
+  .row, .row.in-place { grid-template-columns: 54px minmax(0,1fr) 52px; column-gap: 8px; min-height: 40px; } .c-ws, .c-asks, .c-shape, .star, .row-head { display: none !important; }
   .ask-head .facts { gap: 0 8px; } .ask-head { flex-wrap: wrap; }
   .place { display: block; }
 }

@@ -433,6 +433,54 @@ func TestExportHTML_IsWholeAndOffline(t *testing.T) {
 	}
 }
 
+// What the command line leaves out is out of the file, and the session's
+// figures do not change because of it.
+func TestExportPage_LeavesOutWhatWasNotAskedFor(t *testing.T) {
+	setupReader(t)
+	project, id, _ := strings.Cut(strings.TrimPrefix(at, "/"), "/")
+	found, err := findSession(project, id)
+	if err != nil || found == nil {
+		t.Fatal(err)
+	}
+	export := func(opts ExportOptions) string {
+		s, err := sessionProvider.ParseSession(found.FilePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		if err := ExportPage(&b, s, project, opts); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	whole, plain := export(ExportOptions{Thinking: true, Agents: true}), export(ExportOptions{Theme: "dark"})
+	for _, secret := range []string{"weighing the options", "AGENT_A_WORDS", "needle_in_agent"} {
+		if !strings.Contains(whole, secret) || strings.Contains(plain, secret) {
+			t.Errorf("%q: in the whole file %v, in the plain one %v", secret, strings.Contains(whole, secret), strings.Contains(plain, secret))
+		}
+	}
+	for _, want := range []string{"package login", "left out of the file", `data-theme="dark"`} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("plain export missing %q", want)
+		}
+	}
+	if n := strings.Count(whole, "iVBORw0KGgo="); n != 1 {
+		t.Errorf("a picture is in the file %d times", n)
+	}
+	digest := export(ExportOptions{Answers: true})
+	if strings.Contains(digest, "package login") || !strings.Contains(digest, "Shipped.") {
+		t.Error("the digest is the asks and the final answers, without the work")
+	}
+	steps := regexp.MustCompile(`id="step-[0-9.]+"`)
+	facts := regexp.MustCompile(`(?s)<p class="facts" id="facts">.*?</p>`)
+	if a, b := steps.FindAllString(whole, -1), steps.FindAllString(plain, -1); len(a) == 0 || strings.Join(a, " ") != strings.Join(b, " ") {
+		t.Errorf("steps differ: %v, %v", a, b)
+	}
+	if f := facts.FindString(whole); f == "" || f != facts.FindString(plain) || f != facts.FindString(digest) {
+		t.Error("the session's figures changed with what was left out")
+	}
+}
+
 func TestTail_ReturnsOnlyWhatFollows(t *testing.T) {
 	setupReader(t)
 	var r struct {

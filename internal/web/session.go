@@ -26,28 +26,29 @@ import (
 // says what it is waiting for.
 
 type sessionPage struct {
-	Project   string
-	ID        string
-	Short     string
-	Title     string
-	Workspace string
-	WsParent  string
-	WsHref    string
-	Provider  string
-	Live      bool
-	Starred   bool
-	Size      string
-	Target    string // element id to land on
-	Find      string
-	OpenWork  bool
-	Resume    string
-	Exports   []option
-	Facts     []fact
-	Outline   template.HTML
-	Tape      template.HTML
-	Body      template.HTML
-	Last      string
-	HasNav    bool
+	AnswersOnly bool // a digest: there is no work in the file to show
+	Project     string
+	ID          string
+	Short       string
+	Title       string
+	Workspace   string
+	WsParent    string
+	WsHref      string
+	Provider    string
+	Live        bool
+	Starred     bool
+	Size        string
+	Target      string // element id to land on
+	Find        string
+	OpenWork    bool
+	Resume      string
+	Exports     []option
+	Facts       []fact
+	Outline     template.HTML
+	Tape        template.HTML
+	Body        template.HTML
+	Last        string
+	HasNav      bool
 }
 
 type fact struct{ Label, Value, Tip, Href string }
@@ -750,7 +751,7 @@ func handleAPIExport(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(full)
 	case "html":
 		send("text/html; charset=utf-8", stem+".html")
-		_ = exportHTML(w, locFrom(r), project, full)
+		_ = exportHTML(w, locFrom(r), project, full, ExportOptions{Thinking: true, Agents: true})
 	case "md", "markdown":
 		send("text/markdown; charset=utf-8", stem+".md")
 		fmt.Fprint(w, exportMarkdown(full))
@@ -763,17 +764,6 @@ func handleAPIExport(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "Invalid format", http.StatusBadRequest)
 	}
-}
-
-// exportHTML writes the page as one file that needs no server: every
-// step inlined, styles and script included, links pointing inside.
-func exportHTML(w http.ResponseWriter, l loc, project string, s *parser.Session) error {
-	run := buildRun(s, project)
-	sp := l.sessionFrame(project, s)
-	sp.Live = false
-	l.fillSession(&sp, run, renderer{loc: l, run: run, inline: true})
-	p := page{loc: l, Title: sp.Title + " - ccx", Class: "reader export", Export: true, Data: sp}
-	return templates.ExecuteTemplate(w, "export.html", p)
 }
 
 func truncate(s string, n int) string {

@@ -2,7 +2,7 @@
 {{template "mark" $p}}
 <button type="button" class="btn icon only-narrow" data-act="outline" aria-label="{{$p.T "session.outline"}}">&#9776;</button>
 <div class="crumbs">{{if $p.Export}}<span class="crumb">{{.Workspace}}</span>{{else}}<a class="crumb" href="{{.WsHref}}" title="{{if .WsParent}}{{.WsParent}}/{{end}}{{.Workspace}}">{{.Workspace}}</a>{{end}}<span class="crumb-title" id="crumb-title">{{.Title}}</span><span class="live-word" id="live"{{if not .Live}} hidden{{end}}><i class="cursor-cell"></i>{{$p.T "sessions.live"}}</span></div>
-<span class="seg" id="read-seg" role="group" aria-label="{{$p.T "read.label"}}"><button type="button" data-read="all">{{$p.T "read.all"}}</button><button type="button" data-read="answers" title="b">{{$p.T "read.answers"}}</button></span>
+{{if not .AnswersOnly}}<span class="seg" id="read-seg" role="group" aria-label="{{$p.T "read.label"}}"><button type="button" data-read="all">{{$p.T "read.all"}}</button><button type="button" data-read="answers" title="b">{{$p.T "read.answers"}}</button></span>{{end}}
 {{if not $p.Export}}<form class="barfind" id="find-form" role="search"><input type="search" id="find" value="{{.Find}}" placeholder="{{$p.T "find.placeholder"}}" aria-label="{{$p.T "find.placeholder"}}" autocomplete="off"></form>
 <button type="button" class="btn" data-act="details" aria-expanded="false" title="i">{{$p.T "details.open"}}</button>{{end}}
 <div class="menu-wrap"><button type="button" class="btn icon" data-menu="menu" aria-expanded="false" aria-label="{{$p.T "nav.more"}}">&#8943;</button>
