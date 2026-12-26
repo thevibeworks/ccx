@@ -318,7 +318,15 @@ if (reading) {
     const top = reading.getBoundingClientRect().top + Math.min(140, reading.clientHeight / 4);
     let turn = null, step = null;
     for (const s of $$('.turn', turnsBox)) { if (s.getBoundingClientRect().top <= top) turn = s; else break; }
-    if (atEnd()) { const all = $$('.turn', turnsBox); turn = all[all.length - 1] || turn; const st = turn && $$(':scope > .step', turn).filter(s => s.offsetParent); return st && st.length ? st[st.length - 1] : turn; }
+    if (atEnd()) {
+      // The end cannot scroll far enough to bring every step to the top, so
+      // the step a link led to stays the place for as long as it is in view.
+      let aim = $('.step.at', turnsBox);
+      while (aim && aim.parentElement.closest('.step')) aim = aim.parentElement.closest('.step');
+      const r = aim && aim.offsetParent && aim.getBoundingClientRect(), box = reading.getBoundingClientRect();
+      if (r && r.bottom > box.top && r.top < box.bottom) return aim;
+      const all = $$('.turn', turnsBox); turn = all[all.length - 1] || turn; const st = turn && $$(':scope > .step', turn).filter(s => s.offsetParent); return st && st.length ? st[st.length - 1] : turn;
+    }
     turn = turn || $('.turn', turnsBox);
     if (turn) for (const s of $$(':scope > .step', turn)) { if (s.offsetParent && s.getBoundingClientRect().top <= top) step = s; }
     return step || turn;
@@ -361,6 +369,8 @@ if (reading) {
     });
   }, { passive: true });
   addEventListener('resize', drawTape);
+  // Opening a step moves everything below it without a scroll.
+  new ResizeObserver(() => { if (performance.now() > quiet) paint(place()); }).observe(turnsBox);
 
   function land(n) {
     if (!n) return;
