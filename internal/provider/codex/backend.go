@@ -402,14 +402,34 @@ func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, e
 	return nil, nil
 }
 
-// FindSessionFiles finds rollouts by the id in their name.
+// FindSessionFiles finds rollouts by the id in their name, one for each
+// id: of a thread in several files the one that the list shows.
 func (b *Backend) FindSessionFiles(prefix string) []parser.SessionFile {
 	files, _ := b.rolloutFiles() // what cannot be listed is not found here
-	var found []parser.SessionFile
+	var ids []string
+	byID := map[string][]string{}
 	for _, path := range files {
-		if m := rolloutName.FindStringSubmatch(filepath.Base(path)); m != nil && strings.HasPrefix(m[1], prefix) {
-			found = append(found, parser.SessionFile{ID: m[1], Path: path})
+		m := rolloutName.FindStringSubmatch(filepath.Base(path))
+		if m == nil || !strings.HasPrefix(m[1], prefix) {
+			continue
 		}
+		if byID[m[1]] == nil {
+			ids = append(ids, m[1])
+		}
+		byID[m[1]] = append(byID[m[1]], path)
+	}
+	found := make([]parser.SessionFile, 0, len(ids))
+	for _, id := range ids {
+		file := parser.SessionFile{ID: id, Path: byID[id][0]}
+		if len(byID[id]) > 1 {
+			var shown *parser.Session
+			for _, path := range byID[id] {
+				if s := b.cachedQuickParse(path); s != nil && shouldReplaceSession(shown, s) {
+					shown, file.Path = s, path
+				}
+			}
+		}
+		found = append(found, file)
 	}
 	return found
 }
@@ -561,7 +581,7 @@ func (b *Backend) quickParseOrSkip(filePath string) *parser.Session {
 }
 
 func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
-	file, err := parser.OpenTranscript(filePath)
+	file, err := openThread(filePath)
 	if err != nil {
 		return nil, err
 	}
@@ -872,7 +892,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	if err != nil {
 		return nil, err
 	}
-	file, err := parser.OpenTranscript(filePath)
+	file, err := openThread(filePath)
 	if err != nil {
 		return nil, err
 	}
@@ -1738,10 +1758,6 @@ func matchSession(session *parser.Session, query string) bool {
 func shouldReplaceSession(existing, candidate *parser.Session) bool {
 	if existing == nil {
 		return true
-	}
-
-	if was, is := parser.IsPacked(existing.FilePath), parser.IsPacked(candidate.FilePath); was != is {
-		return was
 	}
 
 	existingArchived := isArchivedSession(existing.FilePath)

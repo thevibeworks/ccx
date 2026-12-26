@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"strings"
-
-	"github.com/thevibeworks/ccx/internal/parser"
 )
 
 // Codex 0.147 made item_completed TurnItems the persisted, UI-facing
@@ -42,7 +40,7 @@ type turnItemContent struct {
 }
 
 func hasCompletedTurnMessages(filePath string) (bool, error) {
-	file, err := parser.OpenTranscript(filePath)
+	file, err := openThread(filePath)
 	if err != nil {
 		return false, err
 	}
