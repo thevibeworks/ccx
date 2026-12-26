@@ -113,3 +113,25 @@ func TestQuickParseShape(t *testing.T) {
 		t.Errorf("shape = %q, want u0396u0", meta.Shape)
 	}
 }
+
+// The same cases as cctrace's tests/shape.test.ts.
+func TestScriptWeight(t *testing.T) {
+	for src, want := range map[string]Weight{
+		"await tools.apply_patch(`*** Begin Patch`)":                                                                 Changed,
+		"const r = await tools.exec_command({cmd: \"ls -la\\nrg foo src\"}); text(r)":                                Looked,
+		"await Promise.all([tools.exec_command({cmd:'cat a'}), tools.exec_command({cmd:`make test`, workdir:'x'})])": Ran,
+		"await tools.exec_command({\"cmd\":\"sed -i \\\"s/a/b/\\\" x.go\"})":                                         Changed,
+		"for (const f of files) await tools.exec_command({cmd: \"cat \" + f})":                                       Looked,
+		"await tools.exec_command({cmd: build})":                                                                     Ran,
+		"await tools.exec_command({cmd:\"ls\"}); await tools.exec_command(opts)":                                     Ran,
+		"await tools.write_stdin({session_id: 3})":                                                                   Looked,
+		"text(\"hi\")": Ran,
+	} {
+		if got := ScriptWeight(src); got != want {
+			t.Errorf("ScriptWeight(%q) = %d, want %d", src, got, want)
+		}
+		if got := ToolWeight("exec", map[string]any{"input": src}); got != want {
+			t.Errorf("ToolWeight(exec, %q) = %d, want %d", src, got, want)
+		}
+	}
+}

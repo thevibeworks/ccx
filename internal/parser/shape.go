@@ -27,8 +27,19 @@ const shapeAsk = 'u'
 // ShapeCells is the most cells a shape has. A short session has one per act.
 const ShapeCells = 40
 
-// ToolWeight ranks a call by the tool, and a shell call by its command.
+// ToolWeight ranks a call by the tool, a shell call by its command and a
+// Codex script by its calls.
 func ToolWeight(name string, input any) Weight {
+	if name == "exec" {
+		switch in := input.(type) {
+		case string:
+			return ScriptWeight(in)
+		case map[string]any:
+			if src, ok := in["input"].(string); ok {
+				return ScriptWeight(src)
+			}
+		}
+	}
 	if name == "Bash" {
 		m, _ := input.(map[string]any)
 		for _, key := range []string{"command", "cmd"} {
@@ -46,6 +57,33 @@ func ToolWeight(name string, input any) Weight {
 		return Looked
 	}
 	return Ran
+}
+
+var (
+	scriptPatch   = regexp.MustCompile(`\bapply_patch\s*\(`)
+	scriptCommand = regexp.MustCompile("\\bexec_command\\(\\s*\\{[^{}\"'`]*?\"?cmd\"?\\s*:\\s*(\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|'(?:[^'\\\\]|\\\\[\\s\\S])*'|`(?:[^`\\\\]|\\\\[\\s\\S])*`)")
+	scriptRun     = regexp.MustCompile(`\bexec_command\b`)
+	scriptCall    = regexp.MustCompile(`\btools\s*[.\[]`)
+	scriptEscape  = regexp.MustCompile(`\\([\s\S])`)
+)
+
+// ScriptWeight ranks a Codex script (its one tool, exec, takes a JavaScript
+// program) by the heaviest call written in it. A command the script
+// computes counts as run.
+func ScriptWeight(src string) Weight {
+	if scriptPatch.MatchString(src) {
+		return Changed
+	}
+	weight := Looked
+	commands := scriptCommand.FindAllStringSubmatch(src, -1)
+	for _, m := range commands {
+		cmd := strings.ReplaceAll(m[1][1:len(m[1])-1], `\n`, "\n")
+		weight = max(weight, ShellWeight(scriptEscape.ReplaceAllString(cmd, "$1")))
+	}
+	if !scriptCall.MatchString(src) || len(scriptRun.FindAllString(src, -1)) > len(commands) {
+		weight = max(weight, Ran)
+	}
+	return weight
 }
 
 var (
