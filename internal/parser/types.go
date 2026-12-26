@@ -71,9 +71,6 @@ type Session struct {
 type SessionFile struct {
 	ID   string
 	Path string
-	// Compressed: Codex packs old rollouts as .jsonl.zst, which ccx
-	// cannot read.
-	Compressed bool
 }
 
 // Label is what a person should read as the session's name: its title

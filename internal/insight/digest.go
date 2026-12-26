@@ -391,6 +391,7 @@ func BuildReport(bundle *sessionlog.Bundle, lookup SessionLookup, includeRecords
 		report.Metrics.RecordsReturned = len(report.Records)
 		report.Metrics.Truncated = bundle.Metrics.Truncated || len(report.Records) < len(bundle.Records)
 	}
+	report.Warnings = append(report.Warnings, bundle.Warnings...)
 	if lookup == nil {
 		report.Warnings = append(report.Warnings, "no provider accounting joined: model, summary, and cost are empty")
 	}

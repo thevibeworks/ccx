@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/provider/codex"
 )
 
 // Search reads files, not an index. To stay quick it asks each file the
@@ -88,7 +89,7 @@ func escapeRune(r rune) string {
 // fileMentions reports whether the file holds any of the needles,
 // ignoring ASCII case.
 func fileMentions(ctx context.Context, path string, want [][]byte) bool {
-	f, err := os.Open(path)
+	f, err := parser.OpenTranscript(path)
 	if err != nil {
 		return false
 	}
@@ -122,10 +123,11 @@ func fileMentions(ctx context.Context, path string, want [][]byte) bool {
 	return false
 }
 
-// sessionFiles is the transcript plus the subagent transcripts that
-// belong to it.
+// sessionFiles is the transcript, the subagent transcripts that belong
+// to it, and the files that a page of a Codex thread goes on from.
 func sessionFiles(path string) []string {
-	return append([]string{path}, parser.SubagentFiles(path)...)
+	files := append([]string{path}, parser.SubagentFiles(path)...)
+	return append(files, codex.EarlierFiles(path)...)
 }
 
 // searchRun finds the query in everything a reader can open in the

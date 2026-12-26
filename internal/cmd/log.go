@@ -277,6 +277,9 @@ func printLogTable(out io.Writer, bundle *sessionlog.Bundle) error {
 		bundle.Scope.End.Format("2006-01-02 15:04"),
 		bundle.Metrics.Sessions,
 		recordsLabel)
+	for _, w := range bundle.Warnings {
+		fmt.Fprintln(os.Stderr, "warning: "+w)
+	}
 	if len(bundle.Records) == 0 {
 		fmt.Fprintln(out, "No log records in this scope.")
 		return nil

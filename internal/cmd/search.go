@@ -21,6 +21,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/provider/codex"
 	"github.com/thevibeworks/ccx/internal/redact"
 	"github.com/thevibeworks/ccx/internal/when"
 )
@@ -965,12 +966,18 @@ func sessionHasRawMatch(sessionPath string, m textMatcher) bool {
 	if n, _, _ := scanRawLines(sessionPath, m, true, false); n > 0 {
 		return true
 	}
-	for _, f := range parser.SubagentFiles(sessionPath) {
+	for _, f := range otherFiles(sessionPath) {
 		if n, _, _ := scanRawLines(f, m, true, false); n > 0 {
 			return true
 		}
 	}
 	return false
+}
+
+// otherFiles are the files a session has besides its own: subagents, and
+// what a page of a Codex thread goes on from.
+func otherFiles(sessionPath string) []string {
+	return append(parser.SubagentFiles(sessionPath), codex.EarlierFiles(sessionPath)...)
 }
 
 // countContentMatches counts transcript lines matching m across the
@@ -983,7 +990,7 @@ func countContentMatches(sessionPath string, m textMatcher, wantHits bool) (int,
 		return 0, time.Time{}, nil
 	}
 	count, first, hits := scanRawLines(sessionPath, m, false, wantHits)
-	for _, f := range parser.SubagentFiles(sessionPath) {
+	for _, f := range otherFiles(sessionPath) {
 		n, t, h := scanRawLines(f, m, false, wantHits)
 		count += n
 		first = earlier(first, t)
@@ -1016,7 +1023,7 @@ type rawHit struct {
 // "0 hits". The earliest top-level "timestamp" among matching lines
 // is returned when counting (every provider stamps its lines).
 func scanRawLines(path string, m textMatcher, stopAtFirst, wantHits bool) (int, time.Time, []rawHit) {
-	file, err := os.Open(path)
+	file, err := parser.OpenTranscript(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: skipping unreadable %s: %v\n", filepath.Base(path), err)
 		return 0, time.Time{}, nil

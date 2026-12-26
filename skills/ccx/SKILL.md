@@ -301,7 +301,7 @@ providers:
 
 Data locations:
 - Claude Code: `~/.claude/projects/` (read-only)
-- Codex: `~/.codex/sessions/` (read-only)
+- Codex: `~/.codex/sessions/` (read-only); older rollouts are packed, `.jsonl.zst`, and ccx reads them. To read one yourself: `ccx log --json --raw` or `zstd -dc`
 - Grok: `~/.grok/sessions/` (read-only)
 - Config: `~/.config/ccx/config.yaml`
 - Data: `~/.local/share/ccx/` (stars)

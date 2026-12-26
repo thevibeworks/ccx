@@ -3,7 +3,6 @@ package codex
 import (
 	"bufio"
 	"encoding/json"
-	"os"
 	"strings"
 )
 
@@ -41,7 +40,7 @@ type turnItemContent struct {
 }
 
 func hasCompletedTurnMessages(filePath string) (bool, error) {
-	file, err := os.Open(filePath)
+	file, err := openThread(filePath)
 	if err != nil {
 		return false, err
 	}

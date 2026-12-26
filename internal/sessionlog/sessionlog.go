@@ -23,7 +23,7 @@ import (
 
 const (
 	Kind                  = "ccx.log.v1"
-	maxScannerBufferBytes = 10 * 1024 * 1024
+	maxScannerBufferBytes = 64 * 1024 * 1024 // as for the Codex parser
 )
 
 type Source struct {
@@ -75,6 +75,9 @@ type Bundle struct {
 	Workspaces []Aggregate    `json:"workspaces,omitempty"`
 	Sessions   []SessionSlice `json:"sessions"`
 	Records    []Record       `json:"records"`
+	// Warnings name the transcripts that could not be read: what they
+	// hold is in no number here.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Aggregate is one bucket of activity: a calendar day (in the scope's
@@ -223,6 +226,7 @@ func Collect(sources []Source, opts Options) (*Bundle, error) {
 	}
 
 	var scans []fileScan
+	var warnings []string
 	for _, source := range sources {
 		source.Provider = strings.TrimSpace(source.Provider)
 		source.Home = strings.TrimSpace(source.Home)
@@ -236,10 +240,11 @@ func Collect(sources []Source, opts Options) (*Bundle, error) {
 		if err != nil {
 			return nil, err
 		}
-		found, err := scanFiles(source, files, opts)
+		found, skipped, err := scanFiles(source, files, opts)
 		if err != nil {
 			return nil, err
 		}
+		warnings = append(warnings, skipped...)
 		for _, scan := range found {
 			if scan == nil || len(scan.Records) == 0 {
 				continue
@@ -255,6 +260,7 @@ func Collect(sources []Source, opts Options) (*Bundle, error) {
 	}
 
 	bundle := &Bundle{
+		Warnings:    warnings,
 		Kind:        Kind,
 		GeneratedAt: now,
 		Scope: ScopeSummary{
@@ -462,10 +468,7 @@ func discoverFiles(source Source) ([]string, error) {
 	case "claude-code":
 		roots = []string{filepath.Join(source.Home, "projects")}
 	case "codex":
-		roots = []string{
-			filepath.Join(source.Home, "sessions"),
-			filepath.Join(source.Home, "archived_sessions"),
-		}
+		return codex.RolloutFiles(codex.RolloutDirs(source.Home)...)
 	default:
 		return nil, fmt.Errorf("unknown provider %q", source.Provider)
 	}
@@ -505,8 +508,10 @@ const clockSlack = 24 * time.Hour
 // scanFiles reads the files that can hold a record of the window, several
 // at once, and returns what they hold in the order of files. Transcripts
 // are only added to, so one last written before the window has nothing in it.
-func scanFiles(source Source, files []string, opts Options) ([]*fileScan, error) {
-	scans := make([]*fileScan, len(files))
+// skipped names the packed files that are cut off or damaged: one of those
+// must not hide the rest.
+func scanFiles(source Source, files []string, opts Options) (scans []*fileScan, skipped []string, err error) {
+	scans = make([]*fileScan, len(files))
 	errs := make([]error, len(files))
 	var next atomic.Int64
 	var wg sync.WaitGroup
@@ -527,16 +532,18 @@ func scanFiles(source Source, files []string, opts Options) ([]*fileScan, error)
 		}()
 	}
 	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return nil, err
+	for i, err := range errs {
+		if err != nil && parser.IsPacked(files[i]) {
+			skipped = append(skipped, fmt.Sprintf("skipped unreadable %s: %v", filepath.Base(files[i]), err))
+		} else if err != nil {
+			return nil, nil, err
 		}
 	}
-	return scans, nil
+	return scans, skipped, nil
 }
 
 func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
-	file, err := os.Open(filePath)
+	file, err := parser.OpenTranscript(filePath)
 	if err != nil {
 		return nil, err
 	}
@@ -1125,7 +1132,7 @@ func claudeWorkspaceForFile(home, filePath string) (string, string) {
 }
 
 func fallbackSessionID(filePath string) string {
-	base := filepath.Base(filePath)
+	base := parser.PlainName(filepath.Base(filePath))
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 

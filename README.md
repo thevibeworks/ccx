@@ -54,6 +54,8 @@ ccx reads session files from `~/.claude/`, `~/.codex/`, and `~/.grok/` and gives
 - **Date filter** — `--after 2026-03-01 --before 2026-04-01`
 - **Keyboard** — `/` find, `j/k` next and previous, `Enter` open, `Esc` close, `d` theme, `?` for the rest
 
+Codex packs rollouts it has not touched for a while (`.jsonl.zst`); ccx reads those as well, in memory.
+
 Single binary, zero dependencies, read-only. Never touches your session files.
 
 ## Install

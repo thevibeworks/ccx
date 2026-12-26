@@ -58,19 +58,8 @@ func sessionByFileName(backend provider.Backend, id string) (*parser.Session, er
 	if id = strings.ToLower(id); !ok || !idStart.MatchString(id) {
 		return nil, nil
 	}
-	var readable, packed []parser.SessionFile
-	for _, file := range finder.FindSessionFiles(id) {
-		if file.Compressed {
-			packed = append(packed, file)
-		} else {
-			readable = append(readable, file)
-		}
-	}
-	switch {
-	case len(readable) == 1:
-		return backend.ParseSession(readable[0].Path)
-	case len(readable) == 0 && len(packed) == 1:
-		return nil, fmt.Errorf("session %s is there, but Codex has compressed it and ccx cannot read .zst yet: %s", packed[0].ID, packed[0].Path)
+	if files := finder.FindSessionFiles(id); len(files) == 1 {
+		return backend.ParseSession(files[0].Path)
 	}
 	return nil, nil
 }
