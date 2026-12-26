@@ -21,6 +21,7 @@ ccx has a look of its own, and shares it with cctrace. One rule carries it: oran
 
 ### Changed
 - **Search is quicker and stays small.** The search page shows sessions named after the query at once, then matches while it reads, and says how far it is and when it is done. A common word in 3,700 sessions (20 GB) took a minute and 6 GB of memory, and takes 20 s and 340 MB, with the same results; 2 s when you come back to it. A search you leave stops. `ccx search --content` went from 49 s to 20 s and from 6.9 GB to 300 MB.
+- The search page has one search field, the one in the bar, and its results have the width of the page.
 - **No folder is a dead end.** `sessions`, `trace`, `view`, `export` and `related` without a session take this folder, else the nearest folder above that has sessions, else all of them, and say which. Three of them stopped with "no sessions found". `ccx view` and `ccx export` no longer ask which one; they take the latest, like `ccx trace`.
 - **The outline of `ccx trace` says what happened in words**, `(3 calls, 2 edits, 1 failed)` for `[3t 2e 1x]`, and gives every step the address `--turn` takes, `1.3`. The tokens of a turn are in `--turn N` and in the JSON, which is unchanged.
 - A project has one name in every list, the name of its folder. `ccx projects` shows that folder, not the one with the transcripts.

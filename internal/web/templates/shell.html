@@ -28,7 +28,7 @@
 {{define "bar"}}<header class="bar">
 {{template "mark" .}}
 {{template "tabs" .}}
-<form class="barfind" action="/search" role="search"><input type="search" name="q" id="global-search" value="{{if eq .Active "search"}}{{.Data}}{{end}}" placeholder="{{.T "nav.search_all"}}" aria-label="{{.T "nav.search_all"}}"></form>
+<form class="barfind" action="/search" role="search">{{if eq .Active "search"}}<input type="search" name="q" id="q" value="{{.Data}}" placeholder="{{.T "search.placeholder"}}" aria-label="{{.T "nav.search_all"}}" autocomplete="off" autofocus>{{else}}<input type="search" name="q" id="global-search" placeholder="{{.T "nav.search_all"}}" aria-label="{{.T "nav.search_all"}}">{{end}}</form>
 <div class="menu-wrap"><button type="button" class="btn icon" data-menu="menu" aria-expanded="false" aria-label="{{.T "nav.more"}}">&#8943;</button>
 <div class="menu" id="menu" hidden>{{template "menu-common" .}}</div></div>
 </header>{{end}}

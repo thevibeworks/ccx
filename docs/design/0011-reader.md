@@ -78,7 +78,8 @@ by the quick parse, on the scale that gives the tape its height
 
 - The frame is sent before the transcript is parsed. A first scan shows how
   many files are read.
-- Search reads files, there is no index: what is named after the query is there at once, then transcripts
+- Search has one field, the one in the bar. It reads files, there is no
+  index: what is named after the query is there at once, then transcripts
   are read, newest first, and the page says how many are done. It ends when
   the reader types on or leaves.
 - What a search finds is what the whole sessions hold, in the same steps and
@@ -103,6 +104,7 @@ by the quick parse, on the scale that gives the tape its height
 | Per-block fold, raw and copy buttons | One line per step opens it; raw is a link on each call |
 | Filter chips inside a session | Find covers every kind and labels each match with it |
 | Rotating status words in the live bar | A dot and the word "live" |
+| The second field on the search page, and the results beside a column | The bar has a field, and it holds the query. Results have the width of every other page |
 | Per-session theme and layout toggles | The page has one layout; `d` switches the theme everywhere |
 
 ## Where it lives

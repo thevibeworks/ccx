@@ -368,6 +368,21 @@ func TestSearch_NamesComeFirst(t *testing.T) {
 	}
 }
 
+func TestSearchPage_HasOneField(t *testing.T) {
+	setupReader(t)
+	body := must(t, "/search?q=login+page")
+	if n := strings.Count(body, `type="search"`); n != 1 {
+		t.Errorf("%d search fields on the page, want 1", n)
+	}
+	bar, _, _ := strings.Cut(body, "</header>")
+	if !strings.Contains(bar, `id="q" value="login page"`) || !strings.Contains(bar, "autofocus") {
+		t.Error("the field in the bar should have the query and the focus")
+	}
+	if body := must(t, "/memory"); strings.Contains(body, "autofocus") || !strings.Contains(body, `id="global-search"`) {
+		t.Error("other pages keep their field in the bar, without the focus")
+	}
+}
+
 // Two agents with the same brief, neither of them back yet. Which call has
 // which must not change from one reading to the next, and neither may what
 // a search counts.
