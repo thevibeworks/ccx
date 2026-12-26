@@ -41,9 +41,10 @@ func (l loc) Code() string {
 
 // localeMiddleware persists an explicit ?lang= choice as a cookie.
 // Pages resolve their language with locFrom, so detection has one path.
+// A link or an image on another site may not make the choice.
 func localeMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if code := i18n.Normalize(r.URL.Query().Get(i18n.QueryParam)); code != "" {
+		if code := i18n.Normalize(r.URL.Query().Get(i18n.QueryParam)); code != "" && sameOrigin(r) {
 			http.SetCookie(w, i18n.Cookie(code))
 		}
 		next.ServeHTTP(w, r)

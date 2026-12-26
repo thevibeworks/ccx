@@ -7,11 +7,18 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+ccx has a look of its own, and shares it with cctrace. One rule carries it: orange is you. What a person typed is orange and nothing else is, what the agent did is ink, and an outline means not measured. The whole of it is in `docs/design/house.md`.
+
 ### Added
+- **Every session in the list has a shape**: a strip of cells, orange for each prompt, and for the work a height that says how much it touched the world, from talking (low) over reading and running to changing files (full). Shell commands and Codex scripts are read for it. You can recognise a session before you read its title.
 - **`ccx trace <id> --turn 3.4 --tools` prints what was run, whole**: every tool call of a step (or of a turn, `--turn 3`) with its input and output uncut, and for Codex the program that made the calls. No command did; the evidence bundle cuts a command at 200 characters. `--json` gives it as `ccx.calls.v1`.
 - `--turn` takes a step address, `3.4`, the one the web UI and citations use.
 
 ### Changed
+- **`ccx export -f html` writes the page the web UI shows**, in one file that needs no server. It had a plainer renderer of its own. Thinking and subagents stay out unless you ask for them, as before; `--shape exchange` is that page with the prompts and the final answers. `--envelope fragment` is unchanged.
+- The tape over a session uses the same cells, and height instead of a color for each kind of tool.
+- The web UI has its own typeface, Atkinson Hyperlegible, built into the binary. Nothing is loaded from another host.
+- A long prompt is set as text, not as a heading.
 - **`ccx trace --turn N` prints text. Scripts must add `--json`.** It printed JSON without being asked, while `ccx trace` printed text and had a `--json` flag. `--turn N --json` gives the same document as before, and works in older versions too, so a script can add the flag now. The bundled skills do; run `ccx skills install` to update them.
 - **`ccx view` spends its lines on what was run.** A tool's result is headed `[RESULT: Bash]`, not `[USER]`; a command is shown to 12 lines and its output to 4 (10 when it failed), and the last line says how to get a call whole. One Codex turn went from 1.9 MB to 177 KB.
 - **Times for people are local and say the zone**, everywhere: `view` and the Markdown, Org and HTML exports printed UTC without saying so, a day off from what `trace` and the web UI showed. JSON stays UTC.
@@ -22,6 +29,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - The note that no repository was found stands after the turns, where the commits would be, and names the way to give one (`--repo`). It was a warning at the top of every trace read on another machine than it was recorded on. JSON keeps it in `warnings`.
 
 ### Fixed
+- A picture was in an exported page twice, the second time behind a link browsers refuse to open. One session went from 8.3 MB to 4.7 MB.
+- The outline and the tape could point at the last step while you were reading another one.
+- On a phone, the mark of a live session touched its title.
 - **A pasted link works as a session**: `codex://threads/<uuid>`, a ccx web address, a file name, or any text with a session's UUID in it. `codex` was taken for a project, and the error advised `--all` to someone who had passed it. A session that is not in the project you named is reported with the project it is in.
 - Tool results that are content blocks were printed as Go values (`[map[text:...`) by `view` and every text export. The arguments of a call came in a different order on every run.
 - A reasoning summary that Codex 0.144 and 0.145 wrote as a message, `<thinking>**A****B**</thinking>`, is thinking (#29): it is folded like all thinking, its headings stand apart, and it opens no step. The step numbers of a session that has them change.
@@ -34,6 +44,17 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Grok sessions said "0 files edited" and "0 tool errors": ccx did not know the names of Grok's edit tools nor how it writes a failure, and dropped every tool's output. It reads all three. In `sessions --json`, `tool_calls` and `tokens` of a Grok session are `null`: its list does not have them, and 0 was not a count.
 - A step without narration has the time of its first call instead of `0001-01-01T00:00:00Z`; a time that is not in the record is left out.
 - `ccx insight` counts the edits and commits of Codex sessions (over three days on one machine: 0 and 0 before, 135 and 13 now) and lists every file of a patch.
+
+## [0.19.1] - 2026-12-26
+
+A security release for `ccx web` and exported pages: please update.
+
+### Security
+- **`ccx web` answers only to names it knows.** It accepted any `Host`, so a web site that pointed its own name at your machine could read your sessions through your browser. It now answers to `localhost`, IP addresses, names without a dot, names under `.localhost`, `.local` and `.internal`, and the `--host` name; anything else gets a 403. **If you reach ccx through a tunnel or a reverse proxy, add its name**: `ccx web --allow-host ccx.example.com` (repeatable), or `CCX_ALLOW_HOSTS=ccx.example.com` in the environment (`.env` for the bundled `docker-compose.yml`), or `allow_hosts: [ccx.example.com]` in `config.yaml`. The 403 page prints these lines with your name filled in.
+- Requests that change something are refused when they come from another site, and no page of ccx can be framed.
+- A crafted transcript could run script in the session page and in an HTML export. If you open transcripts other people gave you, upgrade first, and export again what you exported from them.
+- Reports under `/insights` run in a sandbox: their scripts work, and cannot reach the sessions. A report that keeps state in the browser's storage loses it there; opened as a file it does not.
+- The parse cache in `$XDG_DATA_HOME/ccx` holds copies of transcripts that every user of the machine could read. It is private now, and so are new insight reports.
 
 ## [0.19.0] - 2026-12-22
 

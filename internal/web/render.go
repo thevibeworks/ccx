@@ -430,7 +430,8 @@ func (r *renderer) step(st *step, addressed bool) {
 	if st.Final {
 		class += " final"
 	}
-	r.w(`<div class="`, class, `" id="step-`, st.Key, `" data-key="`, st.Key, `">`)
+	key := esc(st.Key) // an agent's step carries the agent's id, which a transcript can set
+	r.w(`<div class="`, class, `" id="step-`, key, `" data-key="`, key, `">`)
 	if st.Compact != nil {
 		r.compact(st.Compact)
 	}

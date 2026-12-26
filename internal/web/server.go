@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -73,14 +74,21 @@ type GlobalConfig struct {
 	EditorMode  string `json:"editorMode"`
 }
 
-func Serve(addr string, backend provider.Backend) error {
+// Serve runs the web UI on addr. allow lists the host names it answers to
+// besides local ones and the one it was bound with (see guard.go).
+func Serve(addr string, allow []string, backend provider.Backend) error {
+	host, _, _ := net.SplitHostPort(addr)
+	names, err := newHostNames(host, allow)
+	if err != nil {
+		return err
+	}
 	sessionProvider = backend
 	providerHomes = backend.Homes()
 	lib.refresh(backend) // start reading now; the first page may not be asked for yet
 
 	server := &http.Server{
 		Addr:         addr,
-		Handler:      localeMiddleware(logRequest(routes())),
+		Handler:      handler(names),
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 0, // disabled for SSE and large exports
 		IdleTimeout:  120 * time.Second,
@@ -88,6 +96,11 @@ func Serve(addr string, backend provider.Backend) error {
 
 	log.Printf("ccx web server listening on http://%s", addr)
 	return server.ListenAndServe()
+}
+
+// handler is everything between a request and its route.
+func handler(names hostNames) http.Handler {
+	return guard(names, localeMiddleware(logRequest(routes())))
 }
 
 func routes() *http.ServeMux {
@@ -652,69 +665,23 @@ func handleAPIFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	absPath = filepath.Clean(absPath)
-	info, err := os.Stat(absPath)
-	if err != nil {
-		http.Error(w, "file not found", http.StatusNotFound)
-		return
-	}
-	if info.IsDir() {
-		http.Error(w, "path is a directory", http.StatusBadRequest)
-		return
-	}
-
 	resolvedPath, err := filepath.EvalSymlinks(absPath)
 	if err != nil {
-		http.Error(w, "file not found", http.StatusNotFound)
+		// "Not found" is itself an answer: give it only about the places
+		// this route may look in.
+		if readable(absPath, func(p string) string { return p }) {
+			http.Error(w, "file not found", http.StatusNotFound)
+		} else {
+			http.Error(w, "access denied", http.StatusForbidden)
+		}
 		return
 	}
-
-	var allowedRoots []string
-	for _, home := range providerHomes {
-		allowedRoots = append(allowedRoots, filepath.Join(home, "agents"))
-		allowedRoots = append(allowedRoots, filepath.Join(home, "skills"))
-		allowedRoots = append(allowedRoots, filepath.Join(home, "projects"))
-		allowedRoots = append(allowedRoots, filepath.Join(home, "memories"))
-		allowedRoots = append(allowedRoots, filepath.Join(home, "rules"))
-	}
-
-	allowedFiles := make(map[string]bool)
-	for _, home := range providerHomes {
-		for _, name := range []string{"CLAUDE.md", "instructions.md", "AGENTS.md"} {
-			candidate := filepath.Join(home, name)
-			if resolved, err := filepath.EvalSymlinks(filepath.Clean(candidate)); err == nil {
-				allowedFiles[resolved] = true
-			}
-		}
-	}
-	for _, file := range loadConfigFiles() {
-		resolvedFile, err := filepath.EvalSymlinks(filepath.Clean(file.FilePath))
-		if err != nil {
-			continue
-		}
-		allowedFiles[resolvedFile] = true
-	}
-
-	allowed := false
-	for _, root := range allowedRoots {
-		absRoot, err := filepath.Abs(root)
-		if err != nil {
-			continue
-		}
-		resolvedRoot, err := filepath.EvalSymlinks(filepath.Clean(absRoot))
-		if err != nil {
-			continue
-		}
-		if isSubpath(resolvedPath, resolvedRoot) {
-			allowed = true
-			break
-		}
-	}
-	if !allowed && allowedFiles[resolvedPath] {
-		allowed = true
-	}
-	if !allowed {
+	if !readable(resolvedPath, resolved) {
 		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	if info, err := os.Stat(resolvedPath); err == nil && info.IsDir() {
+		http.Error(w, "path is a directory", http.StatusBadRequest)
 		return
 	}
 
@@ -729,6 +696,40 @@ func handleAPIFile(w http.ResponseWriter, r *http.Request) {
 		"path":    resolvedPath,
 		"content": string(content),
 	})
+}
+
+// resolved follows symlinks; "" when the path does not exist.
+func resolved(path string) string {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return ""
+	}
+	return real
+}
+
+// readable reports whether /api/file may show a path: what the memory
+// and settings pages list, and nothing else in or outside an agent's
+// home. Roots pass through resolve, so that a link out of one is judged
+// by where it leads.
+func readable(path string, resolve func(string) string) bool {
+	for _, home := range providerHomes {
+		for _, dir := range []string{"agents", "skills", "projects", "memories", "rules"} {
+			if root := resolve(filepath.Join(home, dir)); root != "" && isSubpath(path, root) {
+				return true
+			}
+		}
+		for _, name := range []string{"CLAUDE.md", "instructions.md", "AGENTS.md"} {
+			if path == resolve(filepath.Join(home, name)) {
+				return true
+			}
+		}
+	}
+	for _, file := range loadConfigFiles() {
+		if path == resolve(file.FilePath) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSubpath(path, root string) bool {
