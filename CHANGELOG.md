@@ -7,6 +7,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-26
+
 ccx has a look of its own, and shares it with cctrace. One rule carries it: orange is you. What a person typed is orange and nothing else is, what the agent did is ink, and an outline means not measured. The whole of it is in `docs/design/house.md`.
 
 ### Added

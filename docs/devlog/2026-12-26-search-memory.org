@@ -58,4 +58,8 @@ whole session, and has to be looked at when a parser reads more of an output.
 ** Notes
 - What remains is reading. A word that is nowhere, or only in one old
   transcript, still needs the whole store read once.
-- =session-cache= from before stays on disk until somebody deletes it.
+- =session-cache= had no limit at all. It has three now: only sessions that
+  take 300 ms or more to parse, 1 GB in all, and a week since a copy was last
+  opened. Without it, the largest Codex threads would take 0.6 to 2.9 s to
+  open again instead of 0.1 to 1.3 s. The copies of older versions go by the
+  same rule, in the background.

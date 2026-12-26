@@ -3,10 +3,11 @@
 **Session viewer for coding agents** — Browse, search, and export conversations from Claude Code, Codex, and Grok.
 
 ```
-ccx web
+ccx        # your latest sessions, in the terminal
+ccx web    # all of them, in the browser
 ```
 
-Opens a browser at `localhost:8080`. That's it.
+Nothing to set up, and nothing leaves your machine.
 
 ## Screenshots
 
@@ -14,7 +15,7 @@ Every session, titled by what it was about:
 
 ![The session list](screenshots/ccx-sessions.png)
 
-A session reads as a conversation. Each step's work is one line:
+A session reads as a conversation. What you typed is orange, also what you said while the agent worked, and each step's work is one line:
 
 ![A session](screenshots/ccx-session.png)
 

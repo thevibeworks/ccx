@@ -39,6 +39,11 @@ class Session:
         self.put("user", {"role": "user", "content": text})
         self.tick(4)
 
+    def step_in(self, text):
+        """What is typed while the agent works goes into the transcript as an attachment."""
+        self.put("attachment", None, attachment={"type": "queued_command", "prompt": text, "commandMode": "prompt", "origin": {"kind": "human"}})
+        del self.lines[-1]["message"]
+
     def step(self, words, calls=(), out=900):
         """calls: (tool, input, seconds, result, failed, extra)"""
         rid = f"r{self.id[:4]}{self.n}"
@@ -104,6 +109,7 @@ def retry(root, length=0):
     s.step("The delay lives in an in-memory heap, and the store never hears about it. A test that restarts the queue between the failure and the retry should show it.", [
         call("Write", {"file_path": f"{HOME}orchard/worker/restart_test.go", "content": "func TestRetrySurvivesRestart(t *testing.T) {\n\ts := NewMemStore()\n\tq := New(s)\n\tq.Fail(Job{ID: \"a\"}, errBoom)\n\n\tq = New(s) // the restart\n\tif got := q.Waiting(); got != 1 {\n\t\tt.Fatalf(\"waiting = %d, want 1\", got)\n\t}\n}\n"}, 1),
         bash("go test ./worker -run TestRetrySurvivesRestart", 14, "--- FAIL: TestRetrySurvivesRestart (0.00s)\n    restart_test.go:9: waiting = 0, want 1\nFAIL", True)])
+    s.step_in("Old workers must still be able to read the stored jobs. We deploy one machine at a time.")
     s.step("That is the bug, reproduced. Storing the due time with the job fixes it, and the heap can be rebuilt from the store when the worker starts.", [
         edit("worker/store.go", "type record struct {\n\tID      string\n\tPayload []byte\n\tDone    bool\n}", "type record struct {\n\tID          string\n\tPayload     []byte\n\tDone        bool\n\tNextAttempt time.Time // zero when the job is not waiting\n}"),
         edit("worker/queue.go", "func New(s Store) *Queue {\n\treturn &Queue{store: s}\n}", "func New(s Store) *Queue {\n\tq := &Queue{store: s}\n\tfor _, r := range s.Waiting() {\n\t\theap.Push(&q.due, r)\n\t}\n\treturn q\n}"),

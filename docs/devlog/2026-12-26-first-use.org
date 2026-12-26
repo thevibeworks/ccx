@@ -75,11 +75,11 @@ of clicking and typing. What they found that is not above:
 | 3, 4, 5 | one name for a project, its real folder, one list that fits the line (=listing.go=) |
 | 6 | the outline is in words, every step has the address =--turn= takes |
 | 7 | =doctor= names each agent once and calls a missing one missing |
-| 9 | on its way, with the memory use of the search |
-| 10 | =ccx trace= ends with the resume line; in the page it stays in the menu |
+| 9 | the search page has one field, results as wide as a page; a common word takes 15-20 s and 320 MB, from a minute and 6 GB |
+| 10 | =ccx trace= and the page both end with the resume line |
 | 11, 12 | one screen of help, a text per command, a hint for a mistyped one |
 | 13, 14, 15 | =ps=, =history=, =view= and =insights= share one list, with the tape |
-| 16 | open |
+| 16 | the compiled binary records such a client at the proxy |
 | 17 | stays: the root is the entry for =cctrace.localhost= and leads to the runs |
 | 18 | a reply finds its request by the id of its tool call |
 | 19 | three inks, two greens, and orange for the human only |
