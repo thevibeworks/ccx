@@ -89,7 +89,7 @@ x"})`, want: []string{"exec_command:printf 'a\tb\n' \"$HOME\" \\d x"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			scan := scanScript(tt.src)
+			scan := scanScript(tt.src, map[string]bool{})
 			if got := found(scan); !reflect.DeepEqual(got, tt.want) || scan.Opaque != tt.opaque {
 				t.Errorf("got %q opaque=%v\nwant %q opaque=%v", got, scan.Opaque, tt.want, tt.opaque)
 			}
@@ -101,18 +101,50 @@ x"})`, want: []string{"exec_command:printf 'a\tb\n' \"$HOME\" \\d x"}},
 // ends, and in time that grows with its length.
 func TestScanScriptEndsOnHostileInput(t *testing.T) {
 	for _, src := range []string{"", "`${`${", "({[(", ")]}", "/", "/*", "'\\", "\\u", "for (", "tools", "tools.", "tools.a", "tools.a(", "tools.a({", "tools.a({b", "tools.a({b:", "tools.a({b:'", "tools.a({b:1", "tools.a('x'", "eval(", "${", "}`"} {
-		scanScript(src)
+		scanScript(src, map[string]bool{})
 	}
 	start := time.Now()
 	for _, unit := range []string{"(", "{", "`${", "}", "tools.a(", "tools.a({b:", "tools.a({b:{", "tools.a({b:1,", "'", "\"", "`", "/", "/[", "/*", "//", "\\", "=>", "a?", "'\\", "x", " ", "\n"} {
 		for _, closing := range []string{"", "'", "`"} {
-			scanScript(strings.Repeat(unit, maxScriptBytes/16/len(unit)) + closing)
+			scanScript(strings.Repeat(unit, maxScriptBytes/16/len(unit))+closing, map[string]bool{})
 		}
 	}
-	if !scanScript(strings.Repeat(" ", maxScriptBytes+1)).Opaque {
+	if !scanScript(strings.Repeat(" ", maxScriptBytes+1), map[string]bool{}).Opaque {
 		t.Error("a script too long to read must be unknown, not empty")
 	}
 	if took := time.Since(start); took > 10*time.Second {
 		t.Errorf("66 scripts of 256 KB took %v", took)
+	}
+}
+
+// A helper kept with store() and run with eval(load()) is judged by its text.
+func TestScanScriptStoredHelpers(t *testing.T) {
+	const poll = "store('po', `async () => text(await tools.write_stdin({session_id: 4}))`)"
+	for _, tt := range []struct {
+		name    string
+		scripts []string
+		opaque  bool
+	}{
+		{"it only polls", []string{poll, "await eval(load('po'))()"}, false},
+		{"in one script", []string{poll + "; await eval(load(\"po\"))()"}, false},
+		{"it runs commands", []string{"store('run', `c => tools.exec_command({cmd: c})`)", "await eval(load('run'))('ls')"}, true},
+		{"it patches", []string{"store('p', 'p => tools.apply_patch(p)')", "eval(load('p'))(x)"}, true},
+		{"it is handed the tools", []string{poll, "eval(load('po'))(tools)"}, true},
+		{"it runs text itself", []string{"store('e', 's => eval(s)')", "eval(load('e'))('x')"}, true},
+		{"never stored here", []string{"eval(load('po'))()"}, true},
+		{"not a literal", []string{poll, "store('po', helper)", "eval(load('po'))()"}, true},
+		{"replaced", []string{poll, "store('po', 'c => tools.exec_command({cmd: c})')", "eval(load('po'))()"}, true},
+		{"perhaps replaced", []string{"store('po', 'c => tools.exec_command({cmd: c})')", "if (x) " + poll, "eval(load('po'))()"}, true},
+		{"any name replaced", []string{poll, "store(name, text)", "eval(load('po'))()"}, true},
+		{"another text", []string{poll, "eval(load('po') + more)()"}, true},
+	} {
+		harmless := map[string]bool{}
+		var last scriptScan
+		for _, src := range tt.scripts {
+			last = scanScript(src, harmless)
+		}
+		if last.Opaque != tt.opaque {
+			t.Errorf("%s: opaque = %v, want %v", tt.name, last.Opaque, tt.opaque)
+		}
 	}
 }

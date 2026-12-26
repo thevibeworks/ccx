@@ -109,6 +109,7 @@ type codeMode struct {
 	byCall   map[string]*script
 	records  []*record
 	recorded map[callKind]bool
+	harmless map[string]bool   // stored texts that cannot write (see scanScript)
 	waits    map[string]string // wait call id -> the cell it waits for
 	over     map[string]bool   // turn ids that have ended
 	alone    []*record         // calls that are only in the file as records
@@ -118,6 +119,7 @@ func newCodeMode() *codeMode {
 	return &codeMode{
 		byCall:   map[string]*script{},
 		recorded: map[callKind]bool{},
+		harmless: map[string]bool{},
 		waits:    map[string]string{},
 		over:     map[string]bool{},
 	}
@@ -131,7 +133,7 @@ func (c *codeMode) call(payload customToolCallPayload, ts time.Time, message *pa
 		return false
 	}
 	s := &script{callID: payload.CallID, source: source, start: ts, message: message}
-	s.scan = scanScript(source)
+	s.scan = scanScript(source, c.harmless)
 	c.scripts = append(c.scripts, s)
 	c.byCall[payload.CallID] = s
 	return true

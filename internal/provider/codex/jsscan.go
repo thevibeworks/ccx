@@ -26,7 +26,11 @@ const maxScriptBytes = 4 << 20 // more is not a program anyone wrote
 
 // scanScript goes over the tokens once. Loose ends only where a statement
 // surely does, so it may cover a call that did run once.
-func scanScript(src string) (scan scriptScan) {
+//
+// harmless is the session's: Codex keeps small helpers with store(name, text)
+// and runs them later with eval(load(name)). Such a text is not run here
+// either; what is remembered is whether it can write at all.
+func scanScript(src string, harmless map[string]bool) (scan scriptScan) {
 	if len(src) > maxScriptBytes {
 		return scriptScan{Opaque: true}
 	}
@@ -57,8 +61,22 @@ func scanScript(src string) (scan scriptScan) {
 			switch t[k].text {
 			case "if", "else", "case", "catch", "for", "while", "do", "function":
 				loose = true
-			case "eval", "Function":
+			case "eval":
+				name, ok := tokensAre(t[k+1:], "((", "load")
+				if !ok || t[k+5].kind != ')' || t[k+6].kind != ')' || !harmless[name] {
+					scan.Opaque = true
+				}
+			case "Function":
 				scan.Opaque = true
+			case "store":
+				name, ok := tokensAre(t[k+1:], "(", "")
+				if !ok { // any name could be meant
+					clear(harmless)
+					continue
+				}
+				was, seen := harmless[name]
+				harmless[name] = t[k+3].kind == ',' && t[k+4].kind == 's' && t[k+5].kind == ')' && !canWrite(t[k+4].text) &&
+					(was || !seen || !loose)
 			case "tools":
 				if next != '.' || t[k+2].kind != 'w' || t[k+3].kind != '(' {
 					scan.Opaque = true
@@ -70,6 +88,36 @@ func scanScript(src string) (scan scriptScan) {
 		}
 	}
 	return scan
+}
+
+// tokensAre reads the name in ("name" or in (load("name": the brackets, with
+// the word between them if there is one, and then a string.
+func tokensAre(t []scriptToken, brackets, word string) (name string, ok bool) {
+	at := 0
+	for i := range brackets {
+		if i > 0 {
+			if t[at].kind != 'w' || t[at].text != word {
+				return "", false
+			}
+			at++
+		}
+		if t[at].kind != brackets[i] {
+			return "", false
+		}
+		at++
+	}
+	return t[at].text, t[at].kind == 's'
+}
+
+// canWrite reports whether a stored text could run a command or a patch.
+func canWrite(src string) bool {
+	scan := scanScript(src, map[string]bool{})
+	for _, call := range scan.Calls {
+		if kind := kindOfCall(call.Tool); kind == callCommand || kind == callPatch {
+			return true
+		}
+	}
+	return scan.Opaque
 }
 
 // literalArgs reads what a call's ( opens: nothing, one string, or an
@@ -151,7 +199,7 @@ func lexScript(src string) []scriptToken {
 			out = append(out, scriptToken{kind: c})
 		}
 	}
-	return append(out, make([]scriptToken, 5)...)
+	return append(out, make([]scriptToken, 6)...)
 }
 
 // readText reads a string, a template or a pattern from just after its
