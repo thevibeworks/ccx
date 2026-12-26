@@ -39,7 +39,7 @@ they do not know.
   except the `omitempty`-marked optionals.
 - A cost of 0 is never "free" on its own: check `cost_status`
   (`priced` / `partial` / `unpriced`) or `unpriced_tokens` wherever a
-  cost is emitted. `unpriced` means ccx has no pricing row for the
+  cost is emitted. `unpriced` means ccx has no price for the
   model (or, for Grok, declines to guess by contract).
 
 ## Semantics worth knowing

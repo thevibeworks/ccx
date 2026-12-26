@@ -1,7 +1,10 @@
 // Command ccx-verify-pricing compares ccx's embedded pricing table
-// against Claude Code's source of truth at
+// against the prices in a Claude Code checkout,
 // reference/claude-code-2188/src/utils/modelCost.ts. Exits non-zero on
 // drift so CI / Makefile can gate on it.
+//
+// The table itself is read from the vendors' pricing pages, which know
+// models a checkout does not; only models that are in both are compared.
 //
 // Usage:
 //
@@ -233,36 +236,6 @@ func parseFirstPartyNames(path string) (map[string]string, error) {
 	return out, nil
 }
 
-// canonicalize mirrors Claude Code's firstPartyNameToCanonical in
-// model.ts. Keep in sync manually — if Claude Code changes its
-// canonicalization rules, so must we.
-func canonicalize(name string) string {
-	n := strings.ToLower(name)
-	// More specific versions first
-	patterns := []string{
-		"claude-fable-5",
-		"claude-opus-4-8",
-		"claude-opus-4-7",
-		"claude-opus-4-6",
-		"claude-opus-4-5",
-		"claude-opus-4-1",
-		"claude-opus-4",
-		"claude-sonnet-4-6",
-		"claude-sonnet-4-5",
-		"claude-sonnet-4",
-		"claude-haiku-4-5",
-		"claude-3-7-sonnet",
-		"claude-3-5-sonnet",
-		"claude-3-5-haiku",
-	}
-	for _, p := range patterns {
-		if strings.Contains(n, p) {
-			return p
-		}
-	}
-	return n
-}
-
 func compareAgainstCCX(
 	tiers map[string]costTier,
 	modelToTier map[string]string, // CLAUDE_SONNET_4_5_CONFIG → COST_TIER_3_15
@@ -291,7 +264,7 @@ func compareAgainstCCX(
 			drift = append(drift, fmt.Sprintf("%s: no firstParty found in configs.ts", configName))
 			continue
 		}
-		canonical := canonicalize(firstParty)
+		canonical := parser.CanonicalModel(firstParty)
 
 		ccxPricing, ccxHas := ccxTable[canonical]
 		if !ccxHas {
@@ -310,27 +283,6 @@ func compareAgainstCCX(
 			))
 		} else if verbose {
 			fmt.Printf("  OK  %s (%s) [tier %s]\n", configName, canonical, tierName)
-		}
-	}
-
-	// Check for ccx models that Claude Code doesn't recognise — stale rows
-	ccxByCanonical := make(map[string]bool)
-	for _, configName := range configNames {
-		firstParty := configs[configName]
-		canonical := canonicalize(firstParty)
-		ccxByCanonical[canonical] = true
-	}
-	ccxKeys := make([]string, 0, len(ccxTable))
-	for k := range ccxTable {
-		ccxKeys = append(ccxKeys, k)
-	}
-	sort.Strings(ccxKeys)
-	for _, k := range ccxKeys {
-		if !strings.HasPrefix(k, "claude-") {
-			continue
-		}
-		if !ccxByCanonical[k] {
-			drift = append(drift, fmt.Sprintf("ccx has %q but Claude Code source does not reference it", k))
 		}
 	}
 

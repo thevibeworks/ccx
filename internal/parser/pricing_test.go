@@ -2,145 +2,154 @@ package parser
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
-func TestLookupPricing_ExactMatch(t *testing.T) {
-	p := LookupPricing("claude-sonnet-4-5")
-	if p == nil {
-		t.Fatal("expected pricing for claude-sonnet-4-5, got nil")
+// Transcripts name a model in many ways. All of them must come down to its
+// own row, and to no other model's.
+func TestLookupPricing_NamesOneModelEach(t *testing.T) {
+	for name, want := range map[string]string{
+		"claude-opus-5-6":                              "claude-opus-5-6",
+		"claude-opus-5-5":                              "claude-opus-5-5",
+		"claude-opus-5":                                "claude-opus-5",
+		"claude-opus-5[1m]":                            "claude-opus-5",
+		"claude-opus-5-20260601":                       "claude-opus-5",
+		"claude-opus-4-20250514":                       "claude-opus-4",
+		"claude-opus-4-0":                              "claude-opus-4",
+		"claude-opus-4-1-20250805":                     "claude-opus-4-1",
+		"CLAUDE-HAIKU-4-5-20251001":                    "claude-haiku-4-5",
+		"claude-sonnet-4-5@20250929":                   "claude-sonnet-4-5",
+		"claude-3-5-haiku-latest":                      "claude-3-5-haiku",
+		"us.anthropic.claude-sonnet-4-5-20250929-v1:0": "claude-sonnet-4-5",
+		"anthropic.claude-opus-4-6-v1":                 "claude-opus-4-6",
+		"anthropic/claude-opus-4.5":                    "claude-opus-4-5",
+		"gpt-6.3-astra":                                "gpt-6.3-astra",
+		"openai/gpt-5.6-terra":                         "gpt-5.6-terra",
+		"gpt-5.6":                                      "gpt-5.6-sol",
+		"gpt-5-2025-08-07":                             "gpt-5",
+		"gpt-5-codex":                                  "gpt-5-codex",
+	} {
+		if p := LookupPricing(name); p == nil || p.Model != want {
+			t.Errorf("LookupPricing(%q) = %+v, want the row of %s", name, p, want)
+		}
 	}
-	if p.InputPer1M != 3.00 {
-		t.Errorf("InputPer1M = %v, want 3.00", p.InputPer1M)
-	}
-	if p.OutputPer1M != 15.00 {
-		t.Errorf("OutputPer1M = %v, want 15.00", p.OutputPer1M)
-	}
-}
-
-func TestLookupPricing_DateSuffixStripped(t *testing.T) {
-	p := LookupPricing("claude-sonnet-4-5-20250929")
-	if p == nil {
-		t.Fatal("expected pricing for dated sonnet, got nil")
-	}
-	if p.Model != "claude-sonnet-4-5" {
-		t.Errorf("Model = %q, want %q", p.Model, "claude-sonnet-4-5")
-	}
-}
-
-func TestLookupPricing_UnknownReturnsNil(t *testing.T) {
-	if p := LookupPricing("gpt-4"); p != nil {
-		t.Errorf("expected nil for unknown model, got %+v", p)
-	}
-}
-
-func TestLookupPricing_EmptyReturnsNil(t *testing.T) {
-	if p := LookupPricing(""); p != nil {
-		t.Errorf("expected nil for empty model, got %+v", p)
-	}
-}
-
-func TestLookupPricing_UnknownFamilyReturnsNil(t *testing.T) {
-	// Guard against cross-family mismatches: any model name that's
-	// not in a family we explicitly price (Claude, GPT-5/5.4) must
-	// return nil. Keeps us from silently pricing Grok or Llama
-	// requests at Claude rates.
-	unknown := []string{
-		"gpt-4",
-		"gpt-4-turbo",
-		"grok-2",
-		"llama-3-70b",
-		"mistral-large",
-		"",
-	}
-	for _, model := range unknown {
-		if p := LookupPricing(model); p != nil {
-			t.Errorf("LookupPricing(%q) = %+v, want nil (unknown family)", model, p)
+	// A new version of a family is a new model with a price of its own.
+	for _, name := range []string{"", "<synthetic>", "claude-opus-5-7", "claude-opus-6", "claude-fable-5-3", "claude-opus-42", "claude-opus-5-fast",
+		"gpt-7-astra", "gpt-5.6-nova", "gpt-51", "gpt-5o-mini", "gpt-5.4-pro", "gpt-4", "grok-4.5", "kimi-k2-thinking", "llama-3-70b"} {
+		if p := LookupPricing(name); p != nil {
+			t.Errorf("LookupPricing(%q) = %+v, want no price", name, p)
 		}
 	}
 }
 
-func TestLookupPricing_GPT5Family(t *testing.T) {
-	cases := []struct {
-		model     string
-		canonical string
-		wantInput float64
+// Spot checks of the table against the vendors' pages: input, output, cache
+// read, cache write, 1-hour cache write.
+func TestPricingTable_MatchesThePages(t *testing.T) {
+	for name, want := range map[string][5]float64{
+		"claude-fable-5-2": {8, 40, 0.20, 10, 16},
+		"claude-fable-5-1": {10, 50, 0.25, 12.5, 20},
+		"claude-opus-5-6":  {4, 20, 0.20, 5, 8},
+		"claude-opus-5":    {5, 25, 0.50, 6.25, 10},
+		"claude-opus-4-1":  {15, 75, 1.50, 18.75, 30},
+		"claude-sonnet-5":  {2, 10, 0.20, 2.5, 4},
+		"claude-haiku-5-5": {0.10, 0.50, 0.01, 0.125, 0.20},
+		"gpt-6.3-astra":    {8, 40, 0.40, 10, 0},
+		"gpt-5.6-sol":      {5, 30, 0.50, 6.25, 0},
+		"gpt-5.4":          {2.50, 15, 0.25, 0, 0},
+		"gpt-5":            {1.25, 10, 0.125, 0, 0},
+	} {
+		p := LookupPricing(name)
+		if got := [5]float64{p.InputPer1M, p.OutputPer1M, p.CacheReadPer1M, p.CacheWritePer1M, p.CacheWrite1hPer1M}; got != want {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestPriceRequest_LongRequestsCostMore(t *testing.T) {
+	cost := func(model string, u MessageUsage) float64 { return priceUsage(&u, model).CostUSD }
+	const M = 1e6
+	for _, c := range []struct {
+		name  string
+		model string
+		usage MessageUsage
+		want  float64
 	}{
-		{"gpt-5", "gpt-5.4", 10.00},
-		{"gpt-5.4", "gpt-5.4", 10.00},
-		{"gpt-5-mini", "gpt-5.4-mini", 0.25},
-		{"gpt-5.4-mini", "gpt-5.4-mini", 0.25},
-		{"gpt-5-nano", "gpt-5.4-nano", 0.05},
-		{"gpt-5.4-nano", "gpt-5.4-nano", 0.05},
-		{"GPT-5.4-MINI", "gpt-5.4-mini", 0.25},
-		// Real-world adversarial strings from round 1 review:
-		// ccx was previously mis-tiering these as full gpt-5 (~40x overcharge).
-		{"openai/gpt-5-codex-mini", "gpt-5.4-mini", 0.25},
-		{"gpt-5.4-turbo-mini-v2", "gpt-5.4-mini", 0.25},
-		{"anthropic/gpt-5.4-nano-preview", "gpt-5.4-nano", 0.05},
-	}
-	for _, c := range cases {
-		p := LookupPricing(c.model)
-		if p == nil {
-			t.Errorf("LookupPricing(%q) returned nil, want %q tier", c.model, c.canonical)
-			continue
-		}
-		if p.Model != c.canonical {
-			t.Errorf("LookupPricing(%q).Model = %q, want %q", c.model, p.Model, c.canonical)
-		}
-		if p.InputPer1M != c.wantInput {
-			t.Errorf("LookupPricing(%q).InputPer1M = %v, want %v", c.model, p.InputPer1M, c.wantInput)
+		{"at the limit", "claude-haiku-5-5", MessageUsage{InputTokens: 10_000, CacheReadTokens: 90_000, OutputTokens: 1000}, (10_000*0.10 + 90_000*0.01 + 1000*0.50) / M},
+		{"over it with cached tokens", "claude-haiku-5-5", MessageUsage{InputTokens: 10_001, CacheReadTokens: 90_000, OutputTokens: 1000}, (10_001*0.50 + 90_000*0.05 + 1000*2.50) / M},
+		{"input doubles, output does not", "gpt-6.3-astra", MessageUsage{InputTokens: 100_000, CacheReadTokens: 200_000, OutputTokens: 1000}, (100_000*16 + 200_000*0.80 + 1000*60) / M},
+		{"one price for every length", "claude-opus-5-6", MessageUsage{InputTokens: 900_000, OutputTokens: 1000}, (900_000*4 + 1000*20) / M},
+	} {
+		if got := cost(c.model, c.usage); math.Abs(got-c.want) > 1e-12 {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
 }
 
-func TestLookupPricing_RejectsNonDelimitedMatches(t *testing.T) {
-	// These strings LOOK like they contain a known model prefix but the
-	// prefix isn't followed by a delimiter. They must resolve to nil so
-	// ccx doesn't mis-price hypothetical future models that happen to
-	// start with one of our known names.
-	rejected := []string{
-		"gpt-51",           // gpt-5 prefix but "1" is not a delimiter
-		"gpt-51-mini",      // same — "51" not 5
-		"gpt-5o",           // gpt-5 prefix but "o" is not a delimiter
-		"gpt-5o-mini",      // ditto (hypothetical)
-		"claude-opus-42",   // claude-opus-4 prefix but "2" is not a delimiter
-		"claude-sonnet-40", // claude-sonnet-4 prefix but "0" is not a delimiter
+func TestPriceCatalog_FillsInWhatTheTableDoesNotKnow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pricing.json")
+	catalog := `{"checkedAt":"2027-02-01T10:00:00Z","catalog":{
+		"claude-opus-5-7":{"input":3,"output":15,"cacheRead":0.15,"cacheWrite":3.75},
+		"gpt-7-astra":{"input":7,"output":35,"cacheRead":0.35},
+		"claude-opus-5-6":{"input":99,"output":99,"cacheRead":99},
+		"gpt-7-free":{"input":0,"output":0,"cacheRead":0},
+		"gpt-7-half":{"input":1,"output":5},
+		"grok-4.5":{"input":2,"output":6,"cacheRead":0.3},
+		"kimi-k2-thinking":{"input":0.4,"output":2.5,"cacheRead":0.4}}}`
+	if err := os.WriteFile(path, []byte(catalog), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	for _, model := range rejected {
-		if p := LookupPricing(model); p != nil {
-			t.Errorf("LookupPricing(%q) = %+v, want nil (no delimiter after prefix)", model, p)
+	var uses ModelUses
+	uses.Add("claude-opus-5-7", 10)
+	uses.Add("claude-opus-5-6", 10)
+	t.Cleanup(func() { SetPriceCatalog("") })
+	SetPriceCatalog(path)
+
+	if p := LookupPricing("claude-opus-5-7-20270115"); p == nil || p.InputPer1M != 3 || p.CacheWrite1hPer1M != 6 {
+		t.Errorf("a new Claude model = %+v, want the catalog's price and Anthropic's rule for cache writes", p)
+	}
+	if p := LookupPricing("gpt-7-astra"); p == nil || p.OutputPer1M != 35 {
+		t.Errorf("a new GPT model = %+v, want the catalog's price", p)
+	}
+	if p := LookupPricing("claude-opus-5-6"); p.InputPer1M != 4 {
+		t.Errorf("the catalog replaced a row of the table: %+v", p)
+	}
+	for _, name := range []string{"gpt-7-free", "gpt-7-half", "grok-4.5", "kimi-k2-thinking", "gpt-8"} {
+		if p := LookupPricing(name); p != nil {
+			t.Errorf("LookupPricing(%q) = %+v, want no price", name, p)
 		}
+	}
+	// What was cached without a price is out of date now.
+	if uses.Current() {
+		t.Error("a price has appeared, and the cache would keep the old cost")
+	}
+	if uses = uses[1:]; !uses.Current() {
+		t.Error("a model whose price is the same must not be read again")
+	}
+	SetPriceCatalog(filepath.Join(t.TempDir(), "missing.json"))
+	if p := LookupPricing("gpt-7-astra"); p != nil {
+		t.Errorf("without a catalog: %+v", p)
 	}
 }
 
-func TestHasVariantToken_DelimitedBoundaries(t *testing.T) {
-	cases := []struct {
-		name, variant string
-		want          bool
-	}{
-		{"gpt-5-mini", "mini", true},
-		{"openai/gpt-5-codex-mini", "mini", true},
-		{"gpt-5.4-mini-2025", "mini", true},
-		{"gpt-5-mini_prod", "mini", true},
-		{"foo-terminal", "mini", false}, // "mini" not present at all
-		{"foo-cuminary", "mini", false}, // "mini" present but not delimited
-		{"examining-text", "mini", false},
-		{"nano-second", "nano", true}, // prefix delimited (actually — leading boundary is start of string, but our helper requires a delimiter BEFORE. Let me check...)
+// A cost in the cache is worth as much as the prices behind it. New prices
+// must reach sessions whose files have not changed.
+func TestMetaCache_ForgetsCostsAtOtherPrices(t *testing.T) {
+	InitMetaCache("")
+	at := time.Now()
+	good, old := &Session{ID: "a"}, &Session{ID: "b"}
+	good.Models.Add("claude-opus-5-6", 5)
+	old.Models.Add("claude-opus-5-6", 5)
+	old.Models[0].Rate.InputPer1M = 5
+	MetaStore("a", at, 1, good)
+	MetaStore("b", at, 1, old)
+	if _, hit := MetaLookup("a", at, 1); !hit {
+		t.Error("a session at today's prices should come from the cache")
 	}
-	// Note: hasVariantToken requires a leading delimiter before the
-	// variant token. "nano-second" has "nano" at position 0 with no
-	// leading delimiter, so our helper considers it a miss. If you
-	// want prefix matches to count, relax the check. For ccx we only
-	// care about variants that are SUFFIXES / embedded middle tokens
-	// in model names, not prefixes.
-	_ = cases[7] // silence "nano-second" case; see comment
-
-	// Real-world cases we DO care about:
-	for _, c := range cases[:7] {
-		if got := hasVariantToken(c.name, c.variant); got != c.want {
-			t.Errorf("hasVariantToken(%q, %q) = %v, want %v", c.name, c.variant, got, c.want)
-		}
+	if _, hit := MetaLookup("b", at, 1); hit {
+		t.Error("a session at other prices must be read again")
 	}
 }
 
@@ -158,81 +167,6 @@ func TestComputeCost_ReasoningTokensNotBilledSeparately(t *testing.T) {
 	want := 10.0 + 80.0 // 90 USD
 	if got != want {
 		t.Errorf("ComputeCost = %v, want %v", got, want)
-	}
-}
-
-func TestLookupPricing_DatedBedrockAndBareNamesAllMap(t *testing.T) {
-	// Mirror Claude Code's firstPartyNameToCanonical behaviour: dated
-	// IDs, Bedrock ARNs, and bare canonical names should all resolve
-	// to the same pricing.
-	variants := []string{
-		"claude-sonnet-4-5",
-		"claude-sonnet-4-5-20250929",
-		"us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-	}
-	for _, v := range variants {
-		p := LookupPricing(v)
-		if p == nil {
-			t.Errorf("LookupPricing(%q) returned nil", v)
-			continue
-		}
-		if p.InputPer1M != 3.00 {
-			t.Errorf("LookupPricing(%q) InputPer1M = %v, want 3.00", v, p.InputPer1M)
-		}
-	}
-}
-
-func TestLookupPricing_OpusMoreSpecificBeforeLess(t *testing.T) {
-	// Match order matters: "claude-opus-4-6" must win before
-	// "claude-opus-4" because opus 4.6 is priced at tier 5/25,
-	// not tier 15/75.
-	p46 := LookupPricing("claude-opus-4-6")
-	if p46 == nil || p46.InputPer1M != 5.00 {
-		t.Errorf("claude-opus-4-6 InputPer1M = %v, want 5.00", p46)
-	}
-
-	p4 := LookupPricing("claude-opus-4-20250514")
-	if p4 == nil || p4.InputPer1M != 15.00 {
-		t.Errorf("claude-opus-4 (bare) InputPer1M = %v, want 15.00 (not 5.00)", p4)
-	}
-
-	p41 := LookupPricing("claude-opus-4-1-20250805")
-	if p41 == nil || p41.InputPer1M != 15.00 {
-		t.Errorf("claude-opus-4-1 InputPer1M = %v, want 15.00", p41)
-	}
-}
-
-func TestLookupPricing_LatestModels(t *testing.T) {
-	// Newest models must resolve to their correct tier. Guards match
-	// order: claude-opus-4-8 / 4-7 must win before claude-opus-4
-	// (tier 5/25, not the legacy 15/75 Opus 4/4.1 tier).
-	cases := []struct {
-		model      string
-		canonical  string
-		wantInput  float64
-		wantOutput float64
-	}{
-		{"claude-opus-4-8", "claude-opus-4-8", 5.00, 25.00},
-		{"claude-opus-4-8-20260101", "claude-opus-4-8", 5.00, 25.00},
-		{"claude-opus-4-7", "claude-opus-4-7", 5.00, 25.00},
-		{"claude-fable-5", "claude-fable-5", 10.00, 50.00},
-		{"claude-fable-5-20260101", "claude-fable-5", 10.00, 50.00},
-	}
-	for _, c := range cases {
-		p := LookupPricing(c.model)
-		if p == nil {
-			t.Errorf("LookupPricing(%q) returned nil, want %q tier", c.model, c.canonical)
-			continue
-		}
-		if p.Model != c.canonical {
-			t.Errorf("LookupPricing(%q).Model = %q, want %q", c.model, p.Model, c.canonical)
-		}
-		if p.InputPer1M != c.wantInput {
-			t.Errorf("LookupPricing(%q).InputPer1M = %v, want %v", c.model, p.InputPer1M, c.wantInput)
-		}
-		if p.OutputPer1M != c.wantOutput {
-			t.Errorf("LookupPricing(%q).OutputPer1M = %v, want %v", c.model, p.OutputPer1M, c.wantOutput)
-		}
 	}
 }
 
@@ -287,40 +221,6 @@ func TestKnownModels_DeterministicOrder(t *testing.T) {
 		if a[i] != b[i] {
 			t.Errorf("KnownModels[%d]: %q vs %q (non-deterministic)", i, a[i], b[i])
 		}
-	}
-}
-
-func TestLookupPricing_Claude5AndGPT56FamiliesArePriced(t *testing.T) {
-	// Sessions on newer models priced at $0 because the
-	// table stopped at opus-4-8 / gpt-5.4. Every current model resolves.
-	cases := []struct {
-		model               string
-		canonical           string
-		wantIn, wantOut     float64
-		wantRead, wantWrite float64
-	}{
-		{"claude-opus-5", "claude-opus-5", 5, 25, 0.5, 6.25},
-		{"claude-opus-5-20260601", "claude-opus-5", 5, 25, 0.5, 6.25},
-		{"claude-sonnet-5", "claude-sonnet-5", 2, 10, 0.2, 2.5},
-		{"gpt-5.6-sol", "gpt-5.6-sol", 4, 20, 0.4, 5},
-		{"gpt-5.6", "gpt-5.6-sol", 4, 20, 0.4, 5},
-		{"openai/gpt-5.6-terra", "gpt-5.6-terra", 2, 12, 0.2, 2.5},
-		{"gpt-5.6-luna", "gpt-5.6-luna", 0.2, 1.2, 0.02, 0.25},
-	}
-	for _, c := range cases {
-		p := LookupPricing(c.model)
-		if p == nil {
-			t.Errorf("LookupPricing(%q) = nil, want %s", c.model, c.canonical)
-			continue
-		}
-		if p.Model != c.canonical || p.InputPer1M != c.wantIn || p.OutputPer1M != c.wantOut || p.CacheReadPer1M != c.wantRead || p.CacheWritePer1M != c.wantWrite {
-			t.Errorf("LookupPricing(%q) = %+v, want %s %v/%v/%v/%v", c.model, *p, c.canonical, c.wantIn, c.wantOut, c.wantRead, c.wantWrite)
-		}
-	}
-	// Opus 5 must not fall through to the Opus 4 legacy tier and
-	// Sonnet 5 must not inherit Sonnet 4's 3/15.
-	if p := LookupPricing("claude-opus-5"); p.Model == "claude-opus-4" {
-		t.Errorf("opus-5 matched the opus-4 tier")
 	}
 }
 

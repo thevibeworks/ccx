@@ -19,8 +19,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - The settings page and `/api/settings` hide keys in the config files they show, as the list of environment values already did.
 - `trace`, `insight`, `related` and `search` call a session by its title when it has one, as the list does, and `search` finds it by that title. `summary` in their JSON was the first prompt; the prompt itself is in `turns[]` and `prompts[]` as before. A session nobody named has an empty `summary` in `ccx.outline.v1`, not `(no summary)`.
 - In `ccx.log.v1`, the text of a `user_prompt` is what the human said and that of a `command` is `/name args`. Both carried the tags of the transcript; `raw_json` still does.
+- **Costs are different, mostly lower.** A model was priced as the family it belongs to: Opus 5.5 and 5.6 as Opus 5, Fable 5.1 and 5.2 as Fable 5, Sonnet 5.5 and 5.6 as Sonnet 5, and every GPT-5.x before 5.6 at one rate that was never published. Each model now has its own row, taken from the vendor's pricing page, and a model without a row is unknown. On a store that has used all of them, the Claude total is 19% lower.
+- `ccx doctor` names the models it has no price for, with their share of the tokens. For Claude and GPT models newer than your ccx it reads the price list [cctrace](https://github.com/thevibeworks/cctrace) keeps, when there is one, and says so. ccx still makes no network requests.
+
+### Added
+- Prices for Fable 5.1 and 5.2, Opus 5.5 and 5.6, Sonnet 5.5 and 5.6, Haiku 5.5, the GPT-6 family, GPT-5.5, and the GPT-5.x models Codex has used.
 
 ### Fixed
+- **Long requests are billed as such**: Haiku 5.5 over 100,000 input tokens and GPT models over 272,000 cost more for the whole request. Codex sessions are priced request by request for this, in the list as on the page.
+- A new price reaches old sessions. Costs were kept in the cache until the transcript changed.
+- Reasoning tokens of Codex sessions were counted twice in the tokens of a turn in Markdown and Org exports, and in `unpriced_tokens`.
 - **Pasted text no longer drags its tags along.** Claude Code now closes a paste with `</pasted_content id="...">`, so the outline, the heads of turns and the exports began with `<pasted_content id="178d">`. One function now says what the human said, and every view, trace, search and export asks it: tags go, the pasted text stays, also when a tag never closes, and lines the harness put into the same message (`<system-reminder>`) are left out. The session page still shows them, folded.
 - **A session is named after the conversation as it stands** (#46): the user's title, then the last generated one, then the first prompt that was not edited or taken back. A session that begins with `/clear` is named after what came next. Titles in the older `summary` form are used only when they are about this conversation; files that hold nothing but titles of other conversations are no longer listed.
 - **`ccx view --at` shows the message it lands on in full** (#39): its thinking, its call and its result. It printed `[thinking collapsed...]` for the very text a search had cited. The messages around it stay short.

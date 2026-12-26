@@ -383,8 +383,8 @@ func TestRealFixture_Codex_Stats(t *testing.T) {
 	}
 	// Sanity bounds: this specific capture should be in a recognizable
 	// range. Wide tolerance so minor pricing-table tweaks don't break.
-	if session.Stats.CostUSD < 1.0 || session.Stats.CostUSD > 50.0 {
-		t.Errorf("CostUSD = %.4f, want in [1, 50] for this fixture", session.Stats.CostUSD)
+	if session.Stats.CostUSD < 0.1 || session.Stats.CostUSD > 5.0 {
+		t.Errorf("CostUSD = %.4f, want in [0.1, 5] for this fixture", session.Stats.CostUSD)
 	}
 }
 

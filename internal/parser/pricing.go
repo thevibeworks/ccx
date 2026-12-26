@@ -1,19 +1,16 @@
 package parser
 
-import "strings"
+import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+)
 
-// ModelPricing holds the per-million-token USD price for each token category.
-// Rates mirror Anthropic's public list pricing and are pinned from Claude
-// Code's own cost tiers (`src/utils/modelCost.ts` in the claude-code source).
-//
-// Cache reads are typically 10% of input; cache writes are typically
-// 125% of input for the 5-minute-TTL variant. Different models follow
-// different tiers — see pricingTable below.
-//
-// Pricing is verified against Claude Code source via `cmd/ccx-verify-pricing`.
-// Run `go run ./cmd/ccx-verify-pricing` (or `make verify-pricing`) after
-// bumping either this file or updating the reference/claude-code-2188
-// checkout to catch drift.
+// ModelPricing holds the per-million-token USD price for each token
+// category. It stays comparable: a cache asks with == whether the price it
+// used is still the price.
 type ModelPricing struct {
 	Model           string  // Canonical short model name
 	InputPer1M      float64 // USD per 1,000,000 input tokens
@@ -24,308 +21,260 @@ type ModelPricing struct {
 	// every Anthropic tier. Zero means the vendor has one write rate,
 	// and every cache-write token is billed at CacheWritePer1M.
 	CacheWrite1hPer1M float64
+	// Some models cost more when a request is long. A request with more
+	// than LongOver input tokens, cached ones included, pays LongInput
+	// times every input rate and LongOutput times the output rate, for all
+	// of its tokens. Zero LongOver means one price for every length.
+	LongOver              int
+	LongInput, LongOutput float64
 }
 
-// Named Claude cost tiers — mirror the constants in Claude Code's
-// modelCost.ts so drift detection can compare tier-by-tier.
+// PricesReadOn is when the rows below were last compared with the pages
+// they cite.
+const PricesReadOn = "2026-12-26"
+
+// claude builds a row from Anthropic's base prices. Cache writes cost 1.25x
+// (5 minutes) and 2x (1 hour) the input price on every model; cache reads
+// differ by model.
+func claude(input, output, cacheRead float64) ModelPricing {
+	return ModelPricing{InputPer1M: input, OutputPer1M: output, CacheReadPer1M: cacheRead,
+		CacheWritePer1M: input * 1.25, CacheWrite1hPer1M: input * 2}
+}
+
+// openai builds a row from OpenAI's short-context prices. Reasoning tokens
+// are output tokens. Older models have no price for cache writes.
+func openai(input, output, cached, write float64) ModelPricing {
+	return ModelPricing{InputPer1M: input, OutputPer1M: output, CacheReadPer1M: cached, CacheWritePer1M: write}
+}
+
+func (p ModelPricing) long(over int, input, output float64) ModelPricing {
+	p.LongOver, p.LongInput, p.LongOutput = over, input, output
+	return p
+}
+
+// pricingTable maps canonical model names to their list price, Standard
+// speed. A model is priced under its own name only: the next version of a
+// family has often had another price, and a wrong number is worse than
+// "unknown". So a new model needs a row here, taken from the vendor's own
+// page and nowhere else.
+var pricingTable = map[string]ModelPricing{
+	// Anthropic. https://platform.claude.com/docs/en/about-claude/pricing
+	"claude-fable-5-2":  claude(8, 40, 0.20),
+	"claude-fable-5-1":  claude(10, 50, 0.25),
+	"claude-fable-5":    claude(10, 50, 1),
+	"claude-mythos-5-2": claude(8, 40, 0.20),
+	"claude-mythos-5-1": claude(10, 50, 0.25),
+	"claude-mythos-5":   claude(10, 50, 1),
+	"claude-opus-5-6":   claude(4, 20, 0.20),
+	"claude-opus-5-5":   claude(4, 20, 0.20),
+	"claude-opus-5":     claude(5, 25, 0.50),
+	"claude-opus-4-8":   claude(5, 25, 0.50),
+	"claude-opus-4-7":   claude(5, 25, 0.50),
+	"claude-opus-4-6":   claude(5, 25, 0.50),
+	"claude-opus-4-5":   claude(5, 25, 0.50),
+	"claude-opus-4-1":   claude(15, 75, 1.50),
+	"claude-opus-4":     claude(15, 75, 1.50),
+	"claude-sonnet-5-6": claude(2, 10, 0.10),
+	"claude-sonnet-5-5": claude(2, 10, 0.10),
+	"claude-sonnet-5":   claude(2, 10, 0.20),
+	"claude-sonnet-4-6": claude(3, 15, 0.30),
+	"claude-sonnet-4-5": claude(3, 15, 0.30),
+	"claude-sonnet-4":   claude(3, 15, 0.30),
+	"claude-haiku-5-5":  claude(0.10, 0.50, 0.01).long(100_000, 5, 5),
+	"claude-haiku-4-5":  claude(1, 5, 0.10),
+	// No longer on that page. From modelCost.ts in the Claude Code source,
+	// which `make verify-pricing` compares against.
+	"claude-3-7-sonnet": claude(3, 15, 0.30),
+	"claude-3-5-sonnet": claude(3, 15, 0.30),
+	"claude-3-5-haiku":  claude(0.80, 4, 0.08),
+
+	// OpenAI. https://developers.openai.com/api/docs/pricing
+	// "Above 272,000 input tokens, Long rates apply to all input and output
+	// tokens in that request."
+	"gpt-6.3-astra": openai(8, 40, 0.40, 10).long(272_000, 2, 1.5),
+	"gpt-6.2-astra": openai(8, 40, 0.40, 10).long(272_000, 2, 1.5),
+	"gpt-6-astra":   openai(10, 50, 1, 12.50).long(272_000, 2, 1.5),
+	"gpt-6.2-sol":   openai(2, 10, 0.10, 2.50).long(272_000, 2, 1.5),
+	"gpt-6.1-sol":   openai(2, 10, 0.10, 2.50).long(272_000, 2, 1.5),
+	"gpt-6-sol":     openai(2, 10, 0.20, 2.50).long(272_000, 2, 1.5),
+	"gpt-6.1-terra": openai(1, 5, 0.05, 1.25).long(272_000, 2, 1.5),
+	"gpt-6-luna":    openai(0.10, 0.50, 0.01, 0.125).long(272_000, 2, 1.5),
+	"gpt-5.6-sol":   openai(5, 30, 0.50, 6.25).long(272_000, 2, 1.5),
+	"gpt-5.6-terra": openai(2, 12, 0.20, 2.50).long(272_000, 2, 1.5),
+	"gpt-5.6-luna":  openai(0.20, 1.20, 0.02, 0.25).long(272_000, 2, 1.5),
+	"gpt-5.5":       openai(5, 30, 0.50, 0).long(272_000, 2, 1.5),
+	"gpt-5.4":       openai(2.50, 15, 0.25, 0).long(272_000, 2, 1.5),
+	"gpt-5.4-mini":  openai(0.75, 4.50, 0.075, 0),
+	"gpt-5.4-nano":  openai(0.20, 1.25, 0.02, 0),
+	"gpt-5.3-codex": openai(1.75, 14, 0.175, 0),
+	"gpt-5.2":       openai(1.75, 14, 0.175, 0),
+	"gpt-5.1":       openai(1.25, 10, 0.125, 0),
+	// OpenAI, no longer on that page: each model's own page,
+	// https://developers.openai.com/api/docs/models/<model>
+	"gpt-5.2-codex":      openai(1.75, 14, 0.175, 0),
+	"gpt-5.1-codex-max":  openai(1.25, 10, 0.125, 0),
+	"gpt-5.1-codex":      openai(1.25, 10, 0.125, 0),
+	"gpt-5.1-codex-mini": openai(0.25, 2, 0.025, 0),
+	"gpt-5-codex":        openai(1.25, 10, 0.125, 0),
+	"gpt-5":              openai(1.25, 10, 0.125, 0),
+	"gpt-5-mini":         openai(0.25, 2, 0.025, 0),
+	"gpt-5-nano":         openai(0.05, 0.40, 0.005, 0),
+}
+
+// modelAliases are other names the vendors give to a model above.
+var modelAliases = map[string]string{
+	"claude-opus-4-0":   "claude-opus-4",
+	"claude-sonnet-4-0": "claude-sonnet-4",
+	"gpt-5.6":           "gpt-5.6-sol",
+}
+
+// modelSuffix is what follows a model's name without making it another
+// model: a snapshot date, a Bedrock revision.
+var modelSuffix = regexp.MustCompile(`(-latest|[-@]\d{8}|-\d{4}-\d{2}-\d{2})?(-v\d+(:\d+)?)?$`)
+
+// CanonicalModel is the name a model has in the table. Transcripts name it
+// as it was asked for: with a date, a context size ("[1m]"), or the prefix
+// of a gateway or a cloud region.
+func CanonicalModel(model string) string {
+	name, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(model)), "[")
+	name = name[strings.LastIndex(name, "/")+1:]
+	if _, after, ok := strings.Cut(name, "anthropic."); ok {
+		name = after
+	}
+	name = modelSuffix.ReplaceAllString(name, "")
+	if strings.HasPrefix(name, "claude-") {
+		name = strings.ReplaceAll(name, ".", "-") // OpenRouter: claude-opus-4.5
+	}
+	if to, ok := modelAliases[name]; ok {
+		name = to
+	}
+	return name
+}
+
+// LookupPricing returns the price of a model, or nil when ccx does not know
+// one: callers treat nil as "cost unavailable" rather than guessing. The
+// result is shared; do not change it.
 //
-// Source: reference/claude-code-2188/src/utils/modelCost.ts
-var (
-	costTier_3_15 = ModelPricing{
-		InputPer1M: 3.00, OutputPer1M: 15.00,
-		CacheReadPer1M: 0.30, CacheWritePer1M: 3.75,
-		CacheWrite1hPer1M: 6.00,
+// KNOWN LIMITATION: these are Standard rates. Fast mode (usage.speed) costs
+// twice as much and is billed here like the rest.
+func LookupPricing(model string) *ModelPricing {
+	if known, ok := prices.byModel.Load(model); ok {
+		return known.(*ModelPricing)
 	}
-	costTier_15_75 = ModelPricing{
-		InputPer1M: 15.00, OutputPer1M: 75.00,
-		CacheReadPer1M: 1.50, CacheWritePer1M: 18.75,
-		CacheWrite1hPer1M: 30.00,
+	name := CanonicalModel(model)
+	p, ok := pricingTable[name]
+	if !ok {
+		p, ok = fromCatalog(name)
 	}
-	costTier_5_25 = ModelPricing{
-		InputPer1M: 5.00, OutputPer1M: 25.00,
-		CacheReadPer1M: 0.50, CacheWritePer1M: 6.25,
-		CacheWrite1hPer1M: 10.00,
+	var found *ModelPricing
+	if ok {
+		p.Model = name
+		found = &p
 	}
-	costHaiku_35 = ModelPricing{
-		InputPer1M: 0.80, OutputPer1M: 4.00,
-		CacheReadPer1M: 0.08, CacheWritePer1M: 1.00,
-		CacheWrite1hPer1M: 1.60,
-	}
-	costHaiku_45 = ModelPricing{
-		InputPer1M: 1.00, OutputPer1M: 5.00,
-		CacheReadPer1M: 0.10, CacheWritePer1M: 1.25,
-		CacheWrite1hPer1M: 2.00,
-	}
+	prices.byModel.Store(model, found)
+	return found
+}
 
-	// Fable 5 tier. Input/output ($10/$50 per MTok) are VERIFIED against the
-	// public claude-api model catalog (shared/models.md: "$10/$50 per MTok").
-	// Cache rates follow Anthropic's universal multipliers — cache-read = 10%
-	// of input, 5-minute cache-write = 125% of input — the same ratio every
-	// Claude tier obeys; the catalog publishes no per-model cache rate that
-	// deviates from it, and Fable 5 shares Opus's API surface.
-	costTier_10_50 = ModelPricing{
-		InputPer1M: 10.00, OutputPer1M: 50.00,
-		CacheReadPer1M: 1.00, CacheWritePer1M: 12.50, // 0.1x / 1.25x of input (standard ratio)
-		CacheWrite1hPer1M: 20.00,
-	}
+// PriceCatalog is the list cctrace keeps at
+// ~/.local/share/cctrace/pricing.json. It learns of new models without an
+// upgrade, which this binary cannot: ccx makes no network requests.
+type PriceCatalog struct {
+	CheckedAt string `json:"checkedAt"`
+	Models    map[string]struct {
+		Input      float64  `json:"input"`
+		Output     float64  `json:"output"`
+		CacheRead  *float64 `json:"cacheRead"`
+		CacheWrite float64  `json:"cacheWrite"`
+	} `json:"catalog"`
+}
 
-	// Sonnet 5 tier: $2/$10 per MTok, VERIFIED against the claude-api
-	// model catalog (cached 2026-06-24). Cache rates follow the same
-	// universal 0.1x / 1.25x multipliers as every other Claude tier.
-	// Opus 5 is $5/$25 from the same catalog — costTier_5_25 above.
-	costTier_2_10 = ModelPricing{
-		InputPer1M: 2.00, OutputPer1M: 10.00,
-		CacheReadPer1M: 0.20, CacheWritePer1M: 2.50,
-		CacheWrite1hPer1M: 4.00,
-	}
+var prices struct {
+	byModel sync.Map // model as written -> *ModelPricing
+	path    string
+	load    func() PriceCatalog
+}
 
-	// Codex / GPT-5.x tiers.
-	//
-	// UNVERIFIED: these rates are pinned from OpenAI's published
-	// gpt-5 pricing circa late 2025 (list pricing, no enterprise
-	// discount). Cache reads are billed at ~50% of input per OpenAI's
-	// cached-prompt pricing — OpenAI does NOT split cache into 5m/1h
-	// creation tiers the way Anthropic does, so CacheWritePer1M stays 0.
-	// Reasoning output tokens are priced at the same rate as regular
-	// output tokens.
-	//
-	// If OpenAI rebases gpt-5.4 rates these constants MUST be updated.
-	// No automated verification tool yet (there's no equivalent of
-	// Claude Code's modelCost.ts in the Codex reference checkout).
-	costGPT54_10_80 = ModelPricing{
-		InputPer1M: 10.00, OutputPer1M: 80.00,
-		CacheReadPer1M: 5.00, CacheWritePer1M: 0,
-	}
-	costGPT54Mini_025_2 = ModelPricing{
-		InputPer1M: 0.25, OutputPer1M: 2.00,
-		CacheReadPer1M: 0.125, CacheWritePer1M: 0,
-	}
-	costGPT54Nano_005_04 = ModelPricing{
-		InputPer1M: 0.05, OutputPer1M: 0.40,
-		CacheReadPer1M: 0.025, CacheWritePer1M: 0,
-	}
+// SetPriceCatalog names the file to ask about models the table does not
+// have. Call it once at startup. A missing file is no error; it is read
+// when the first unknown model turns up.
+func SetPriceCatalog(path string) {
+	prices.byModel.Clear()
+	prices.path = path
+	prices.load = sync.OnceValue(func() (c PriceCatalog) {
+		if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &c) != nil {
+			return PriceCatalog{}
+		}
+		return c
+	})
+}
 
-	// GPT-5.6 family (Sol / Terra / Luna), the models Codex runs today.
-	//
-	// Sol input/output ($4/$20) and the cache-write multiplier (1.25x
-	// input) are VERIFIED against developers.openai.com/api/docs/models/
-	// gpt-5.6-sol (promotional pricing through at least 2026-11-21).
-	// Cached input is 10% of input, and Terra/Luna are derived from the
-	// published rate card ratios (Sol:Terra:Luna = 100:50:5 input,
-	// 500:300:30 output, 10:5:0.5 cached) — the same ratios OpenAI
-	// publishes for these three models; re-verify when the promotion
-	// ends. Long-context requests (>272K input: 2x input, 1.5x output)
-	// are NOT modeled, same class of limitation as Claude fast mode.
-	costGPT56Sol_4_20 = ModelPricing{
-		InputPer1M: 4.00, OutputPer1M: 20.00,
-		CacheReadPer1M: 0.40, CacheWritePer1M: 5.00,
-	}
-	costGPT56Terra_2_12 = ModelPricing{
-		InputPer1M: 2.00, OutputPer1M: 12.00,
-		CacheReadPer1M: 0.20, CacheWritePer1M: 2.50,
-	}
-	costGPT56Luna_02_12 = ModelPricing{
-		InputPer1M: 0.20, OutputPer1M: 1.20,
-		CacheReadPer1M: 0.02, CacheWritePer1M: 0.25,
-	}
+func init() { SetPriceCatalog("") }
+
+// PriceCatalogInUse returns the catalog and its path. It has no models when
+// there is no file.
+func PriceCatalogInUse() (PriceCatalog, string) { return prices.load(), prices.path }
+
+// Where the price of a model comes from.
+type PriceOrigin int
+
+const (
+	PriceUnknown PriceOrigin = iota
+	PriceFromTable
+	PriceFromCatalog
 )
 
-// pricingTable maps canonical model names to their pricing tier. Keys
-// match Claude Code's `MODEL_COSTS` map. The canonical names are the
-// ShortNames produced by `firstPartyNameToCanonical` in Claude Code's
-// model.ts — matching is case-insensitive substring, with more specific
-// names checked first.
-//
-// IMPORTANT: when a new Claude model ships, add its entry HERE AND
-// update the match order in LookupPricing. Then run the verify tool.
-var pricingTable = map[string]ModelPricing{
-	// Haiku
-	"claude-3-5-haiku": costHaiku_35,
-	"claude-haiku-4-5": costHaiku_45,
-
-	// Sonnet (all Sonnet 3.x and 4.x on tier 3/15)
-	"claude-3-5-sonnet": costTier_3_15,
-	"claude-3-7-sonnet": costTier_3_15,
-	"claude-sonnet-4":   costTier_3_15,
-	"claude-sonnet-4-5": costTier_3_15,
-	"claude-sonnet-4-6": costTier_3_15,
-
-	// Opus 4 / 4.1 on tier 15/75; Opus 4.5+ dropped to tier 5/25
-	"claude-opus-4":   costTier_15_75,
-	"claude-opus-4-1": costTier_15_75,
-	"claude-opus-4-5": costTier_5_25,
-	"claude-opus-4-6": costTier_5_25, // Default (non-fast-mode)
-	"claude-opus-4-7": costTier_5_25,
-	"claude-opus-4-8": costTier_5_25,
-
-	// Fable 5 — new tier above Opus ($10/$50). See costTier_10_50.
-	"claude-fable-5": costTier_10_50,
-	// Claude 5 family: Opus 5 stays on the 5/25 tier, Sonnet 5 drops
-	// to 2/10. Without these two rows every current session priced at
-	// $0 and rollups silently summed the zeros.
-	"claude-opus-5":   costTier_5_25,
-	"claude-sonnet-5": costTier_2_10,
-
-	// Codex / GPT-5.6 models — see tier constants above for caveats.
-	"gpt-5.6-sol":   costGPT56Sol_4_20,
-	"gpt-5.6-terra": costGPT56Terra_2_12,
-	"gpt-5.6-luna":  costGPT56Luna_02_12,
-
-	// Codex / GPT-5.x models — see tier constants above for caveats.
-	"gpt-5":        costGPT54_10_80,
-	"gpt-5-mini":   costGPT54Mini_025_2,
-	"gpt-5-nano":   costGPT54Nano_005_04,
-	"gpt-5.4":      costGPT54_10_80,
-	"gpt-5.4-mini": costGPT54Mini_025_2,
-	"gpt-5.4-nano": costGPT54Nano_005_04,
+func PriceSource(model string) PriceOrigin {
+	if _, ok := pricingTable[CanonicalModel(model)]; ok {
+		return PriceFromTable
+	}
+	if LookupPricing(model) != nil {
+		return PriceFromCatalog
+	}
+	return PriceUnknown
 }
 
-// LookupPricing returns pricing for a model name. Matching uses
-// delimiter-aware substring checks so "gpt-5" inside "gpt-51" doesn't
-// trigger the GPT-5 tier and "gpt-5" inside "openai/gpt-5-codex-mini"
-// correctly resolves to the mini tier.
-//
-// Order matters: more-specific versions are checked first, and within
-// the GPT-5 family the nano/mini variant checks run AFTER a family
-// match is established but BEFORE the default full tier returns.
-//
-// Returns nil when the model is unknown — callers treat nil as
-// "cost unavailable" rather than mis-attributing.
-//
-// KNOWN LIMITATION: Opus 4.6 in fast mode is billed at tier 30/150,
-// not tier 5/25. ccx currently returns the default tier for Opus 4.6
-// regardless of speed. Fast-mode support would require piping the
-// message's `usage.speed` field through cost computation.
-func LookupPricing(model string) *ModelPricing {
-	if model == "" {
-		return nil
+// fromCatalog prices a model only the catalog knows. The table wins where
+// both have it: its rows are read from the vendor's page and know about
+// long requests, the catalog is a third party's copy and does not. Only
+// Claude and GPT models are taken, whose vendors sell them at one list
+// price; what an open model costs depends on who runs it, and Grok costs
+// are not estimated at all.
+func fromCatalog(name string) (ModelPricing, bool) {
+	anthropic := strings.HasPrefix(name, "claude-")
+	if !anthropic && !strings.HasPrefix(name, "gpt-") {
+		return ModelPricing{}, false
 	}
-	name := strings.ToLower(model)
-
-	// Claude family — more specific before less specific
-	for _, key := range []string{
-		"claude-fable-5",
-		"claude-opus-5",
-		"claude-sonnet-5",
-		"claude-opus-4-8",
-		"claude-opus-4-7",
-		"claude-opus-4-6",
-		"claude-opus-4-5",
-		"claude-opus-4-1",
-		"claude-opus-4",
-		"claude-sonnet-4-6",
-		"claude-sonnet-4-5",
-		"claude-sonnet-4",
-		"claude-haiku-4-5",
-		"claude-3-7-sonnet",
-		"claude-3-5-sonnet",
-		"claude-3-5-haiku",
-	} {
-		if containsDelimited(name, key) {
-			p := pricingTable[key]
-			p.Model = key
-			return &p
-		}
+	m, ok := prices.load().Models[name]
+	if !ok || m.Input <= 0 || m.Output <= 0 || m.CacheRead == nil {
+		return ModelPricing{}, false // free tiers and half a price are no price
 	}
-
-	// GPT-5.6 family: the variant is part of the name (sol / terra /
-	// luna), and the bare "gpt-5.6" alias routes to Sol upstream.
-	if containsDelimited(name, "gpt-5.6") {
-		switch {
-		case hasVariantToken(name, "terra"):
-			p := pricingTable["gpt-5.6-terra"]
-			p.Model = "gpt-5.6-terra"
-			return &p
-		case hasVariantToken(name, "luna"):
-			p := pricingTable["gpt-5.6-luna"]
-			p.Model = "gpt-5.6-luna"
-			return &p
-		default:
-			p := pricingTable["gpt-5.6-sol"]
-			p.Model = "gpt-5.6-sol"
-			return &p
-		}
+	if anthropic {
+		return claude(m.Input, m.Output, *m.CacheRead), true
 	}
-
-	// GPT-5 / GPT-5.4 family — match the family prefix first, then
-	// check for the nano/mini variant token as a post-filter so the
-	// match order is "family then variant" instead of "each variant
-	// tried in sequence". Prevents "gpt-5o-mini" from false-matching
-	// the base tier and "gpt-51" from being treated as gpt-5.
-	if containsDelimited(name, "gpt-5.4") || containsDelimited(name, "gpt-5") {
-		switch {
-		case hasVariantToken(name, "nano"):
-			p := pricingTable["gpt-5.4-nano"]
-			p.Model = "gpt-5.4-nano"
-			return &p
-		case hasVariantToken(name, "mini"):
-			p := pricingTable["gpt-5.4-mini"]
-			p.Model = "gpt-5.4-mini"
-			return &p
-		default:
-			p := pricingTable["gpt-5.4"]
-			p.Model = "gpt-5.4"
-			return &p
-		}
-	}
-
-	return nil
+	return openai(m.Input, m.Output, *m.CacheRead, m.CacheWrite), true
 }
 
-// containsDelimited returns true when `family` appears in `name`
-// followed by a delimiter (-, ., /, _, space) or the end of the
-// string. Prevents false matches like `gpt-5` inside `gpt-51` or
-// `claude-opus-4` inside `claude-opus-42`.
-func containsDelimited(name, family string) bool {
-	start := 0
-	for {
-		idx := strings.Index(name[start:], family)
-		if idx < 0 {
-			return false
-		}
-		end := start + idx + len(family)
-		if end >= len(name) {
-			return true
-		}
-		next := name[end]
-		if next == '-' || next == '.' || next == '/' || next == '_' || next == ' ' || next == ':' {
-			return true
-		}
-		start = start + idx + 1
-		if start >= len(name) {
-			return false
-		}
+// forRequest is p for a request with that many input tokens.
+func (p *ModelPricing) forRequest(input int) *ModelPricing {
+	if p == nil || p.LongOver == 0 || input <= p.LongOver {
+		return p
 	}
+	long := *p
+	long.InputPer1M *= p.LongInput
+	long.CacheReadPer1M *= p.LongInput
+	long.CacheWritePer1M *= p.LongInput
+	long.CacheWrite1hPer1M *= p.LongInput
+	long.OutputPer1M *= p.LongOutput
+	return &long
 }
 
-// hasVariantToken returns true when the given variant token (`mini`,
-// `nano`) appears in name surrounded by delimiters on both sides
-// (either a leading delimiter + trailing delimiter, or at end-of-
-// string). Matches `-mini-`, `-mini/`, `-mini_`, `.mini.`, and
-// anything-of-that-shape. Does NOT match `cuminary` or `terminal`.
-func hasVariantToken(name, variant string) bool {
-	delims := "-./_ :"
-	for _, sep := range delims {
-		needle := string(sep) + variant
-		// Suffix match: "...-mini" / "...:nano"
-		if strings.HasSuffix(name, needle) {
-			return true
-		}
-		// Embedded match: "...-mini-..." / "...-mini/..."
-		idx := strings.Index(name, needle)
-		for idx >= 0 {
-			end := idx + len(needle)
-			if end < len(name) && strings.ContainsRune(delims, rune(name[end])) {
-				return true
-			}
-			next := strings.Index(name[idx+1:], needle)
-			if next < 0 {
-				break
-			}
-			idx = idx + 1 + next
-		}
-	}
-	return false
+// PriceRequest fills in what one API request cost. input is the length of
+// its prompt, cached tokens included. Priced is false when ccx has no price
+// for the model, and the figure is then "unknown", never 0.
+func PriceRequest(u *MessageUsage, model string, input int) {
+	pricing := LookupPricing(model)
+	u.CostUSD = ComputeCost(u, pricing.forRequest(input))
+	u.Priced = pricing != nil
 }
 
 // ComputeCost returns USD for the given token usage at the given pricing.
@@ -356,6 +305,61 @@ func ComputeCost(u *MessageUsage, p *ModelPricing) float64 {
 	cost += float64(write5m) * p.CacheWritePer1M / perMillion
 	cost += float64(write1h) * p.CacheWrite1hPer1M / perMillion
 	return cost
+}
+
+// ModelUse is how many tokens a session used of one model, and the price
+// they were given.
+type ModelUse struct {
+	Model  string
+	Tokens int
+	Rate   ModelPricing // zero when the model had no price
+}
+
+// ModelUses goes with every cost ccx keeps in a cache. A cost is only as
+// good as the price list that was in force, and that changes with the
+// binary and with the catalog.
+type ModelUses []ModelUse
+
+func (m *ModelUses) Add(model string, tokens int) {
+	if tokens == 0 {
+		return
+	}
+	for i := range *m {
+		if (*m)[i].Model == model {
+			(*m)[i].Tokens += tokens
+			return
+		}
+	}
+	*m = append(*m, ModelUse{Model: model, Tokens: tokens, Rate: rateOf(model)})
+}
+
+// With returns the uses of both, and changes neither.
+func (m ModelUses) With(other ModelUses) ModelUses {
+	if len(other) == 0 {
+		return m
+	}
+	sum := append(ModelUses(nil), m...)
+	for _, u := range other {
+		sum.Add(u.Model, u.Tokens)
+	}
+	return sum
+}
+
+// Current reports whether every price is still the one ccx would use.
+func (m ModelUses) Current() bool {
+	for _, u := range m {
+		if u.Rate != rateOf(u.Model) {
+			return false
+		}
+	}
+	return true
+}
+
+func rateOf(model string) ModelPricing {
+	if p := LookupPricing(model); p != nil {
+		return *p
+	}
+	return ModelPricing{}
 }
 
 // KnownModels returns the sorted list of canonical model names with

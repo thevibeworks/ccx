@@ -94,8 +94,10 @@ func ParseSession(filePath string) (*Session, error) {
 	// collapse is one figure per API response. Computed here so the
 	// session total is guaranteed equal to the sum of per-turn costs
 	// every surface renders (single source of truth).
+	var models ModelUses
 	for _, msg := range messages {
 		if msg.Usage != nil {
+			models.Add(msg.Model, msg.Usage.Total())
 			stats.InputTokens += msg.Usage.InputTokens
 			stats.OutputTokens += msg.Usage.OutputTokens
 			stats.CacheReadTokens += msg.Usage.CacheReadTokens
@@ -135,6 +137,7 @@ func ParseSession(filePath string) (*Session, error) {
 		stats.AgentSidechains += len(sidechainMsgs)
 		for _, msg := range sidechainMsgs {
 			stats.Agents.add(msg.Usage)
+			models.Add(msg.Model, msg.Usage.Total())
 		}
 		rootMessages = append(rootMessages, buildMessageTree(sidechainMsgs)...)
 	}
@@ -153,6 +156,7 @@ func ParseSession(filePath string) (*Session, error) {
 		GitBranch:    sessionBranch,
 		CWD:          sessionCWD,
 		Model:        extractModel(messages),
+		Models:       models,
 	}
 
 	return session, nil
@@ -507,6 +511,7 @@ type SessionMeta struct {
 	GitBranch string
 	CWD       string
 	Model     string
+	Models    ModelUses
 	Title     string
 }
 
@@ -668,7 +673,7 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 	if summary == "" {
 		summary = "(no summary)"
 	}
-	usageByResponse.addTo(&stats)
+	meta.Models = usageByResponse.addTo(&stats)
 	meta.Title = titles.best(branch.title())
 
 	return summary, firstTime, lastTime, stats, meta

@@ -62,11 +62,12 @@ func (e *Exchange) Duration() time.Duration {
 }
 
 // TotalTokens returns the sum of all token categories for the exchange.
+// Reasoning is part of the output and not counted again.
 func (e *Exchange) TotalTokens() int {
 	if e == nil {
 		return 0
 	}
-	return e.InputTokens + e.OutputTokens + e.CacheReadTokens + e.CacheCreateTokens + e.ReasoningTokens
+	return e.InputTokens + e.OutputTokens + e.CacheReadTokens + e.CacheCreateTokens
 }
 
 // CountSteps returns how many steps of a given kind live in this

@@ -62,7 +62,7 @@ ccx
 ├── skills                        # Manage bundled agent skills
 │   └── install --scope user|project  # Install skills matching this binary
 ├── config                        # Show / init config
-└── doctor                        # Check setup, transcript retention, and months where history has prompts but no transcript
+└── doctor                        # Check setup, transcript retention, months where history has prompts but no transcript, and models without a price
 ```
 
 `trace`, `export`, `log`, `insight`, `search`, `sessions` and `related`

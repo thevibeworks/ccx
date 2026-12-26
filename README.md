@@ -100,7 +100,7 @@ ccx search --content -w --sort first goose # Whole-word content hits, earliest f
 ccx search --content -w --hits goose      # Every mention, quoted + anchored (time, session, message id)
 ccx run ccx-recap --agent claude # Run a bundled skill via an agent CLI
 ccx fork abc123                  # Fork session to current project
-ccx doctor                       # Check setup
+ccx doctor                       # Check setup, retention, and models without a price
 ```
 
 ## Configuration
@@ -120,6 +120,22 @@ providers:
   grok:
     enabled: true
 ```
+
+### Costs
+
+A cost is what the recorded tokens cost at the vendor's list price for
+that model, request by request: cache reads and writes at their own rates,
+long requests at the higher rate where there is one. A plan or a discount
+does not show in it. A model ccx has no price for costs "unknown", never
+$0, and a new version of a model is never billed as the one before it.
+
+The prices are in the binary (`internal/parser/pricing.go` cites the
+pages), and ccx makes no network requests, so a model that comes out after
+your version of ccx has none. `ccx doctor` names such models and their
+share of the tokens. If you use [cctrace](https://github.com/thevibeworks/cctrace),
+ccx takes the Claude and GPT models it does not know from the price list
+cctrace keeps at `~/.local/share/cctrace/pricing.json`, and `doctor` says
+which.
 
 Grok sessions show token counts but never cost: pricing is
 unverified, and a guessed dollar figure is worse than none.

@@ -342,10 +342,10 @@ func TestParseSessionTokenCountFromEventMsg(t *testing.T) {
 	if assistant.Usage.ReasoningTokens != 50 {
 		t.Fatalf("assistant.Usage.ReasoningTokens = %d, want 50", assistant.Usage.ReasoningTokens)
 	}
-	// gpt-5 tier 10/80, cache read 5: 400*10 + 200*80 + 100*5 per 1M.
+	// gpt-5 is 1.25/10, cache read 0.125: 400*1.25 + 200*10 + 100*0.125 per 1M.
 	// Cached input billed once (at the cache rate) and reasoning not
 	// billed on top of output — the double-billing regression guard.
-	wantCost := 0.0205
+	wantCost := 0.0025125
 	if diff := assistant.Usage.CostUSD - wantCost; diff < -1e-9 || diff > 1e-9 {
 		t.Fatalf("assistant.Usage.CostUSD = %v, want %v", assistant.Usage.CostUSD, wantCost)
 	}

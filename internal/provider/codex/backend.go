@@ -97,6 +97,7 @@ type tokenCountPayload struct {
 
 type tokenUsageInfo struct {
 	TotalTokenUsage tokenUsageTotals `json:"total_token_usage"`
+	LastTokenUsage  tokenUsageTotals `json:"last_token_usage"`
 }
 
 type tokenUsageTotals struct {
@@ -562,6 +563,8 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	completedMessageCount := 0
 	completedUserPrompts := 0
 	completedSummary := ""
+	currentModel := ""
+	var meter usageMeter
 
 	countToolCall := func(callID string) {
 		callID = strings.TrimSpace(callID)
@@ -612,9 +615,10 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			}
 
 		case "turn_context":
-			if meta.Model == "" {
-				var payload turnContextPayload
-				if err := json.Unmarshal(rollout.Payload, &payload); err == nil && payload.Model != "" {
+			var payload turnContextPayload
+			if err := json.Unmarshal(rollout.Payload, &payload); err == nil && payload.Model != "" {
+				currentModel = payload.Model
+				if meta.Model == "" {
 					meta.Model = payload.Model
 				}
 			}
@@ -713,6 +717,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 					stats.InputTokens = clampNonNegative(total.InputTokens - total.CachedInputTokens)
 					stats.CacheReadTokens = total.CachedInputTokens
 					stats.OutputTokens = total.OutputTokens
+					meter.read(payload.Info, currentModel)
 				}
 
 			case "thread_name_updated":
@@ -781,19 +786,9 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	}
 	stats.DurationSeconds = durationSeconds(firstTime, lastTime)
 
-	// Price the token_count totals the way the full parse prices
-	// per-message usage (the math is linear, so the totals give the
-	// same figure). Without this every Codex session listed at $0 and,
-	// with no unpriced tokens either, read as "priced" — while its
-	// transcript view showed the real number.
-	usage := parser.MessageUsage{InputTokens: stats.InputTokens, OutputTokens: stats.OutputTokens, CacheReadTokens: stats.CacheReadTokens}
-	if usage.Total() > 0 {
-		if pricing := parser.LookupPricing(meta.Model); pricing != nil {
-			stats.CostUSD = parser.ComputeCost(&usage, pricing)
-		} else {
-			stats.UnpricedTokens = usage.Total()
-		}
-	}
+	// Priced request by request, as in the full parse: what a request costs
+	// can depend on its length, so the totals alone do not say.
+	stats.CostUSD, stats.UnpricedTokens = meter.cost, meter.unpriced
 
 	projectName, _, _ := projectInfoForCWD(meta.CWD)
 	return &parser.Session{
@@ -808,6 +803,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 		GitBranch:   meta.GitBranch,
 		CWD:         meta.CWD,
 		Model:       meta.Model,
+		Models:      meter.models,
 	}, nil
 }
 
@@ -845,7 +841,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	// handles multi-assistant turns (reasoning + agent_message) and
 	// turns that produce multiple agent_message events between
 	// token_count events.
-	var previousTotals tokenUsageTotals
+	var meter usageMeter
 	var pendingUsageDelta parser.MessageUsage
 	usageWatermark := 0
 
@@ -1321,10 +1317,9 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					stats.CacheReadTokens = total.CachedInputTokens
 					stats.OutputTokens = total.OutputTokens
 
-					// Per-message attribution: diff this total against the
-					// running previousTotals and distribute the delta
-					// evenly across every untagged assistant message since
-					// the last token_count event.
+					// Per-message attribution: distribute what was used
+					// since the last token_count event evenly across every
+					// untagged assistant message since then.
 					//
 					// Even-split isn't perfectly accurate per-message for
 					// multi-assistant turns (reasoning + agent_message +
@@ -1333,14 +1328,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					// turn sums all its messages. Without this fix, only
 					// the latest assistant got tokens and all earlier
 					// ones in the burst showed $0.00.
-					inputDelta := clampNonNegative(total.InputTokens - previousTotals.InputTokens)
-					cachedDelta := clampNonNegative(total.CachedInputTokens - previousTotals.CachedInputTokens)
-					delta := parser.MessageUsage{
-						InputTokens:     clampNonNegative(inputDelta - cachedDelta),
-						OutputTokens:    clampNonNegative(total.OutputTokens - previousTotals.OutputTokens),
-						CacheReadTokens: cachedDelta,
-						ReasoningTokens: clampNonNegative(total.ReasoningOutputTokens - previousTotals.ReasoningOutputTokens),
-					}
+					delta := meter.read(payload.Info, currentModel)
 					if delta.Total() > 0 && usageWatermark <= len(messages) {
 						if hasUntaggedAssistant(messages[usageWatermark:]) {
 							distributeCodexDelta(messages[usageWatermark:], delta)
@@ -1349,15 +1337,6 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 							pendingUsageDelta = addUsage(pendingUsageDelta, delta)
 						}
 					}
-					// Use max() as the new floor so a running-total
-					// regression doesn't double-count on recovery:
-					// 100→200→150→250 should emit deltas 100, 0, 50 — not
-					// 100, 0, 100.
-					previousTotals.InputTokens = maxInt(previousTotals.InputTokens, total.InputTokens)
-					previousTotals.OutputTokens = maxInt(previousTotals.OutputTokens, total.OutputTokens)
-					previousTotals.CachedInputTokens = maxInt(previousTotals.CachedInputTokens, total.CachedInputTokens)
-					previousTotals.ReasoningOutputTokens = maxInt(previousTotals.ReasoningOutputTokens, total.ReasoningOutputTokens)
-					previousTotals.TotalTokens = maxInt(previousTotals.TotalTokens, total.TotalTokens)
 				}
 
 			case "thread_name_updated":
@@ -1583,6 +1562,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 		GitBranch:    sessionBranch,
 		CWD:          sessionCWD,
 		Model:        currentModel,
+		Models:       meter.models,
 	}, nil
 }
 
@@ -1901,6 +1881,8 @@ func addUsage(a, b parser.MessageUsage) parser.MessageUsage {
 		CacheReadTokens:   a.CacheReadTokens + b.CacheReadTokens,
 		CacheCreateTokens: a.CacheCreateTokens + b.CacheCreateTokens,
 		ReasoningTokens:   a.ReasoningTokens + b.ReasoningTokens,
+		CostUSD:           a.CostUSD + b.CostUSD,
+		Priced:            b.Priced && (a.Priced || a.Total() == 0),
 	}
 }
 
@@ -1924,7 +1906,7 @@ func sumMessageCosts(messages []*parser.Message) (float64, int) {
 
 // distributeCodexDelta evenly splits a token delta across every
 // assistant message in `recent` that doesn't already carry Usage.
-// Computes per-message cost via LookupPricing on the target's model.
+// The cost of the delta is split the same way.
 //
 // The distribution is even by count, not proportional to individual
 // message output size, because Codex's wire format doesn't expose
@@ -1957,6 +1939,8 @@ func distributeCodexDelta(recent []*parser.Message, delta parser.MessageUsage) {
 		CacheReadTokens:   delta.CacheReadTokens / n,
 		CacheCreateTokens: delta.CacheCreateTokens / n,
 		ReasoningTokens:   delta.ReasoningTokens / n,
+		CostUSD:           delta.CostUSD / float64(n),
+		Priced:            delta.Priced,
 	}
 	// First message absorbs any integer-division remainder so the sum
 	// of per-message usage equals the delta exactly.
@@ -1976,9 +1960,6 @@ func distributeCodexDelta(recent []*parser.Message, delta parser.MessageUsage) {
 			per.CacheCreateTokens += remainder.CacheCreateTokens
 			per.ReasoningTokens += remainder.ReasoningTokens
 		}
-		pricing := parser.LookupPricing(m.Model)
-		per.CostUSD = parser.ComputeCost(&per, pricing)
-		per.Priced = pricing != nil
 		m.Usage = &per
 	}
 }
