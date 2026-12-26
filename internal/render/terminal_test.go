@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/trace"
 )
 
 // Embedded escapes in session content must never reach the terminal:
@@ -85,11 +86,10 @@ func TestTerminalHeadsAResultWithItsTool(t *testing.T) {
 			parser.ContentBlock{Type: "tool_result", ToolID: "2", IsError: true, ToolResult: []any{map[string]any{"type": "text", "text": "no such file"}}}),
 	}})
 	for _, want := range []string{
-		"Started: 2026-12-25 22:26 UTC-8",
-		"[USER] 22:26:00\ngo",
-		"[RESULT: Bash] 22:26:00\n  line\n  line\n  line\n  line\n  ... (26 more lines)",
-		"[ERROR: Read] 22:26:00\n  no such file\n",
-		" END\n  cwd: /w",
+		"s  2026-12-25 22:26 UTC-8",
+		"     you  22:26:00\n     go\n",
+		" END\n       cwd: /w\n       line\n       line\n       line\n       line\n       ... 26 more lines\n", // under its call
+		"     Read  /w/a\n       failed\n       no such file\n",
 		"Whole: ccx trace s --turn N.M --tools",
 	} {
 		if !strings.Contains(out, want) {
@@ -99,8 +99,39 @@ func TestTerminalHeadsAResultWithItsTool(t *testing.T) {
 	if strings.Contains(out, "map[") {
 		t.Errorf("a Go value was printed:\n%s", out)
 	}
-	if strings.Count(out, "[USER]") != 1 {
+	if strings.Count(out, "you  ") != 1 {
 		t.Errorf("a tool's output is not the user speaking:\n%s", out)
+	}
+}
+
+// Orange is the human: what an agent wrote to its subagent is not theirs,
+// and neither is what the harness adds. A result whose call is not on
+// screen says which tool it is from.
+func TestTerminalKnowsWhoSpoke(t *testing.T) {
+	at := time.Date(2026, 12, 26, 6, 26, 0, 0, time.UTC)
+	text := func(s string) []parser.ContentBlock { return []parser.ContentBlock{{Type: "text", Text: s}} }
+	var b strings.Builder
+	p := &printer{out: &b, margin: 5, names: map[string]string{"9": "Bash"}, paired: map[string]bool{}, results: map[string]parser.ContentBlock{},
+		opts: TerminalOptions{ShowAgents: true, Address: map[string]string{"u": "3", "a": "3.4"}, Paint: trace.Paint{You: func(s string) string { return "<" + s + ">" }}}}
+	for _, m := range []*parser.Message{
+		{UUID: "u", Type: "user", Kind: parser.KindUserPrompt, Content: text("ASK")},
+		{UUID: "a", Type: "assistant", Kind: parser.KindAssistant, Content: text("ANSWER")},
+		{UUID: "s", Type: "user", Kind: parser.KindUserPrompt, IsSidechain: true, Content: text("BRIEF")},
+		{UUID: "h", Type: "user", Kind: parser.KindMeta, Content: text("REMINDER")},
+		{UUID: "q", Type: "user", Kind: parser.KindInterjection, Content: text("WAIT")},
+		{UUID: "r", Type: "user", Kind: parser.KindToolResult, Content: []parser.ContentBlock{{Type: "tool_result", ToolID: "9", ToolResult: "OUT"}}},
+	} {
+		m.Timestamp = at
+		p.message(m, 0)
+	}
+	out := b.String()
+	for _, want := range []string{"<3    you>", "3.4  agent", "<you stepped in>", "brief  ", "not typed by you", "result of Bash\n       OUT"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if n := strings.Count(out, "<"); n != 2 {
+		t.Errorf("%d things are the human's, want 2:\n%s", n, out)
 	}
 }
 

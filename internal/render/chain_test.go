@@ -90,8 +90,8 @@ func TestTerminal_LosesNobodysWords(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"FIRST_ASK", "[USER, while the agent worked]", "STEPPED_IN", "AFTER_SUMMARY", "LAST_WORDS", "SECOND_ASK"} {
-			if n := strings.Count(string(out), want); n != 1 && want[0] != '[' || n == 0 {
+		for _, want := range []string{"FIRST_ASK", "you stepped in", "STEPPED_IN", "AFTER_SUMMARY", "LAST_WORDS", "SECOND_ASK"} {
+			if n := strings.Count(string(out), want); n == 0 || n != 1 && want != "you stepped in" {
 				t.Errorf("flat %v: %s is there %d times", opts.FlatMode, want, n)
 			}
 		}

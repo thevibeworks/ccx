@@ -2,10 +2,13 @@ package render
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/trace"
 	"github.com/thevibeworks/ccx/internal/when"
 )
 
@@ -27,127 +30,161 @@ type TerminalOptions struct {
 	ShowThinking bool
 	ShowAgents   bool
 	FlatMode     bool
-	Color        bool
-	Theme        string
+	// Paint is the house's: the human in one color, the rest in ink. None
+	// is plain text, which grep can read.
+	Paint trace.Paint
+	// Failed paints what went wrong.
+	Failed func(string) string
+	// Address says where a message stands, "3" or "3.4", by its id.
+	Address map[string]string
 	// Target is the id of the message somebody came to see: nothing in it
 	// is collapsed or cut.
 	Target string
 }
 
-const (
-	ansiReset   = "\033[0m"
-	ansiBold    = "\033[1m"
-	ansiDim     = "\033[2m"
-	ansiUser    = "\033[34m" // Blue
-	ansiAssist  = "\033[32m" // Green
-	ansiTool    = "\033[35m" // Magenta
-	ansiThink   = "\033[33m" // Yellow
-	ansiError   = "\033[31m" // Red
-	ansiCompact = "\033[36m" // Cyan
-)
-
-// Rendering reads colors through package vars so piped output can drop
-// ANSI entirely (escapes make grep treat the output as binary). The CLI
-// renders one session per process, so this never races.
-var (
-	colorReset   = ansiReset
-	colorBold    = ansiBold
-	colorDim     = ansiDim
-	colorUser    = ansiUser
-	colorAssist  = ansiAssist
-	colorTool    = ansiTool
-	colorThink   = ansiThink
-	colorError   = ansiError
-	colorCompact = ansiCompact
-)
-
-func setColors(enabled bool) {
-	if enabled {
-		colorReset, colorBold, colorDim = ansiReset, ansiBold, ansiDim
-		colorUser, colorAssist, colorTool = ansiUser, ansiAssist, ansiTool
-		colorThink, colorError, colorCompact = ansiThink, ansiError, ansiCompact
-		return
-	}
-	colorReset, colorBold, colorDim = "", "", ""
-	colorUser, colorAssist, colorTool = "", "", ""
-	colorThink, colorError, colorCompact = "", "", ""
-}
-
+// Terminal prints the conversation the way `ccx trace` prints its outline:
+// addresses in the margin, the human's words under theirs, and every call
+// followed by what it returned.
 func Terminal(session *parser.Session, opts TerminalOptions) error {
-	setColors(opts.Color)
+	p := &printer{out: os.Stdout, opts: opts, cwd: session.CWD, margin: 5, results: map[string]parser.ContentBlock{}, names: map[string]string{}, paired: map[string]bool{}}
+	for _, address := range opts.Address {
+		p.margin = max(p.margin, len(address)+1)
+	}
+	for _, m := range parser.FlattenSessionMessages(session) {
+		for _, b := range m.Content {
+			switch {
+			case b.Type == "tool_use":
+				p.names[b.ToolID] = b.ToolName
+			case b.Type == "tool_result" && b.ToolID != "" && (opts.Target == "" || m.UUID != opts.Target):
+				p.results[b.ToolID] = b
+			}
+		}
+	}
 
-	fmt.Printf("%s%sSession: %s%s\n", colorBold, colorUser, session.ID, colorReset)
-	fmt.Printf("%sStarted: %s | Messages: %d | Tools: %d%s\n\n",
-		colorDim, when.Stamp(session.StartTime),
-		session.Stats.MessageCount, session.Stats.ToolCalls, colorReset)
+	if label := session.Label(); label != "" {
+		p.line(0, p.strong(sanitizeContent(strings.Join(strings.Fields(label), " "))))
+	}
+	p.line(0, p.quiet(fmt.Sprintf("%s  %s  %d messages, %d calls", session.ID, when.Stamp(session.StartTime), session.Stats.MessageCount, session.Stats.ToolCalls)))
 
-	printSeparator()
-
-	resultTools = map[string]string{}
-	callsCut = false
 	messages := session.RootMessages
 	if opts.FlatMode { // no indentation, not no children
 		messages = parser.FlattenSessionMessages(session)
 	}
 	for _, msg := range messages {
-		printMessage(msg, 0, opts)
+		p.message(msg, 0)
 	}
-	if callsCut {
-		fmt.Printf("\n%sCalls are cut to a few lines. Whole: ccx trace %s --turn N.M --tools%s\n", colorDim, session.ID, colorReset)
+	if p.cut {
+		p.line(0, "\n"+p.quiet(fmt.Sprintf("Calls are cut to a few lines. Whole: ccx trace %s --turn N.M --tools", session.ID)))
 	}
-
-	return nil
+	if p.thought {
+		p.line(0, p.quiet("The thinking is left out: --show-thinking"))
+	}
+	return p.err
 }
 
-// resultTools names the tool of each call id, for its result: Claude
-// Code's results carry the id alone. callsCut is set when a call was
-// shortened. Like the colors: one session per process.
-var (
-	resultTools = map[string]string{}
-	callsCut    bool
-)
+type printer struct {
+	out    io.Writer
+	opts   TerminalOptions
+	cwd    string
+	margin int
+	// A result belongs under its call. results has them by call id, paired
+	// those already printed there, names the tool of each call: Claude
+	// Code's results carry the id alone.
+	results map[string]parser.ContentBlock
+	names   map[string]string
+	paired  map[string]bool
+	cut     bool // something was shortened
+	thought bool // thinking was left out
+	err     error
+}
 
-func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
-	indent := strings.Repeat("  ", depth)
+func (p *printer) line(indent int, text string) {
+	if _, err := fmt.Fprintln(p.out, strings.Repeat(" ", indent)+text); err != nil && p.err == nil {
+		p.err = err
+	}
+}
 
-	whole := opts.Target != "" && msg.UUID == opts.Target
+func apply(paint func(string) string, text string) string {
+	if paint == nil || text == "" {
+		return text
+	}
+	return paint(text)
+}
+
+func (p *printer) you(text string) string    { return apply(p.opts.Paint.You, text) }
+func (p *printer) strong(text string) string { return apply(p.opts.Paint.Strong, text) }
+func (p *printer) quiet(text string) string  { return apply(p.opts.Paint.Quiet, text) }
+
+func (p *printer) message(msg *parser.Message, depth int) {
+	whole := p.opts.Target != "" && msg.UUID == p.opts.Target
+	indent := depth * 2
 	if msg.IsCompacted {
-		printCompacted(msg, indent, whole)
-		printChildren(msg, depth, opts)
+		p.compacted(msg, indent, whole)
+		p.children(msg, depth)
+		return
+	}
+	if msg.IsSidechain && !p.opts.ShowAgents && !whole {
 		return
 	}
 
-	if msg.IsSidechain && !opts.ShowAgents && !whole {
-		return
-	}
-
-	ts := when.Clock(msg.Timestamp)
-
+	address := fmt.Sprintf("%-*s", p.margin, p.opts.Address[msg.UUID])
+	at := when.Clock(msg.Timestamp)
+	paint := func(line string) string { return line }
 	switch {
 	case msg.Kind == parser.KindToolResult && !hasText(msg):
 		// The user's role, not the user's words: each result is headed by
 		// its tool.
 	case msg.Kind == parser.KindInterjection:
-		fmt.Printf("\n%s%s%s[USER, while the agent worked] %s%s\n", indent, colorBold, colorUser, ts, colorReset)
+		p.line(0, "\n"+strings.Repeat(" ", indent+p.margin)+p.you("you stepped in")+p.quiet("  "+at))
+		paint = p.strong
+	case msg.IsSidechain && msg.Type == "user":
+		// The agent that started this one wrote it.
+		p.line(0, "\n"+strings.Repeat(" ", indent)+p.quiet(address+"brief  "+at))
+	case msg.Kind == parser.KindUserPrompt || msg.Kind == parser.KindCommand:
+		p.line(0, "\n"+strings.Repeat(" ", indent)+p.you(address+"you")+p.quiet("  "+at))
+		paint = p.strong
 	case msg.Type == "user":
-		fmt.Printf("\n%s%s%s[USER] %s%s\n", indent, colorBold, colorUser, ts, colorReset)
-	case msg.Type == "assistant":
-		fmt.Printf("\n%s%s%s[ASSISTANT] %s%s\n", indent, colorBold, colorAssist, ts, colorReset)
-	}
-
-	for _, block := range msg.Shown() {
-		if block.Type == "tool_result" {
-			printToolResult(block, indent, ts, whole)
-			continue
+		p.line(0, "\n"+strings.Repeat(" ", indent)+address+p.quiet("not typed by you  "+at))
+	case msg.Type == "assistant" && saysText(msg):
+		who := "agent"
+		if msg.IsSidechain {
+			who = "subagent"
 		}
-		printContentBlock(block, indent, opts, whole)
+		p.line(0, "\n"+strings.Repeat(" ", indent)+p.quiet(address+who+"  "+at))
 	}
-
-	printChildren(msg, depth, opts)
+	indent += p.margin
+	for _, block := range msg.Shown() {
+		switch block.Type {
+		case "text":
+			for _, line := range strings.Split(wrapText(strings.Trim(sanitizeContent(block.Text), "\n"), max(40, 84-indent)), "\n") {
+				p.line(indent, paint(line))
+			}
+		case "thinking":
+			p.thinking(block.Text, indent, whole)
+		case "tool_use":
+			p.call(block, indent, whole)
+		case "tool_result":
+			if !p.paired[block.ToolID] || whole {
+				p.result(block, indent, whole, true)
+			}
+		case "image":
+			p.line(indent, p.quiet("(image, "+block.MediaType+")"))
+		}
+	}
+	p.children(msg, depth)
 }
 
-func printChildren(msg *parser.Message, depth int, opts TerminalOptions) {
-	if opts.FlatMode {
+func saysText(msg *parser.Message) bool {
+	for _, b := range msg.Content {
+		if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *printer) children(msg *parser.Message, depth int) {
+	if p.opts.FlatMode {
 		return // each is printed by itself
 	}
 	for _, child := range msg.Children {
@@ -158,55 +195,37 @@ func printChildren(msg *parser.Message, depth int, opts TerminalOptions) {
 		if child.IsSidechain != msg.IsSidechain || child.AgentID != msg.AgentID {
 			childDepth = depth + 1
 		}
-		printMessage(child, childDepth, opts)
+		p.message(child, childDepth)
 	}
 }
 
-func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOptions, whole bool) {
-	switch block.Type {
-	case "text":
-		if block.Text != "" {
-			text := wrapText(sanitizeContent(block.Text), 80-len(indent))
-			for _, line := range strings.Split(text, "\n") {
-				fmt.Printf("%s%s\n", indent, line)
-			}
-		}
-
-	case "thinking":
-		if (opts.ShowThinking || whole) && block.Text != "" {
-			fmt.Printf("\n%s%s[THINKING]%s\n", indent, colorThink, colorReset)
-			text := wrapText(sanitizeContent(block.Text), 80-len(indent))
-			for _, line := range strings.Split(text, "\n") {
-				fmt.Printf("%s%s%s%s\n", indent, colorDim, line, colorReset)
-			}
-		} else if block.Text != "" {
-			fmt.Printf("%s%s[thinking collapsed...]%s\n", indent, colorDim, colorReset)
-		}
-
-	case "tool_use":
-		resultTools[block.ToolID] = block.ToolName
-		fmt.Printf("\n%s%s[TOOL: %s]%s\n", indent, colorTool, block.ToolName, colorReset)
-		if block.ToolInput != nil {
-			printToolInput(block.ToolInput, indent+"  ", whole)
-		}
-
-	case "image":
-		fmt.Printf("%s%s[IMAGE: %s]%s\n", indent, colorDim, block.MediaType, colorReset)
+func (p *printer) thinking(text string, indent int, whole bool) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	if !p.opts.ShowThinking && !whole {
+		p.thought = true
+		return
+	}
+	p.line(indent, p.quiet("thinking"))
+	for _, line := range strings.Split(wrapText(sanitizeContent(text), max(40, 82-indent)), "\n") {
+		p.line(indent+2, p.quiet(line))
 	}
 }
 
-func printCompacted(msg *parser.Message, indent string, whole bool) {
-	fmt.Printf("\n%s%s═══ [COMPACTED] ═══%s\n", indent, colorCompact, colorReset)
+func (p *printer) compacted(msg *parser.Message, indent int, whole bool) {
+	p.line(0, "\n"+strings.Repeat(" ", indent+p.margin)+p.strong("The context was compacted")+p.quiet("  "+when.Clock(msg.Timestamp)))
 	for _, block := range msg.Content {
 		if block.Type == "text" && block.Text != "" {
 			summary := sanitizeContent(block.Text)
-			if !whole && len(summary) > 200 {
-				summary = summary[:197] + "..."
+			if r := []rune(summary); !whole && len(r) > 200 {
+				summary = string(r[:197]) + "..."
 			}
-			fmt.Printf("%s%s%s%s\n", indent, colorDim, summary, colorReset)
+			for _, line := range strings.Split(summary, "\n") {
+				p.line(indent+p.margin, p.quiet(line))
+			}
 		}
 	}
-	fmt.Printf("%s%s═══════════════════%s\n", indent, colorCompact, colorReset)
 }
 
 // A call is worth more lines than its output: the command is short and
@@ -218,73 +237,110 @@ const (
 	errorOutputLines = 10
 )
 
-func printToolInput(input any, indent string, whole bool) {
-	fields, ok := input.(map[string]any)
-	if !ok {
-		if text, isText := input.(string); isText {
-			printLines(text, indent, inputLines, "", whole)
-		} else {
-			printLines(compactJSON(input), indent, inputLines, "", whole)
+// leadKeys are the arguments that say what a call was, on its own line.
+var leadKeys = []string{"command", "file_path", "notebook_path", "pattern", "query", "url", "skill", "description", "path"}
+
+// call prints one call, then what it returned.
+func (p *printer) call(block parser.ContentBlock, indent int, whole bool) {
+	fields, _ := block.ToolInput.(map[string]any)
+	lead, leadKey := "", ""
+	for _, key := range leadKeys {
+		text, _ := fields[key].(string)
+		if text = strings.TrimRight(text, "\n"); text != "" && !strings.Contains(text, "\n") && len([]rune(text)) <= callLineWidth {
+			lead, leadKey = sanitizeContent(text), key
+			if p.cwd != "" {
+				lead = strings.TrimPrefix(lead, strings.TrimRight(p.cwd, "/")+"/")
+			}
+			break
 		}
-		return
+	}
+	line := p.strong(sanitizeContent(block.ToolName))
+	if lead != "" {
+		line += "  " + lead
+	}
+	p.line(indent, line)
+	if fields == nil {
+		if text, isText := block.ToolInput.(string); isText {
+			p.lines(text, indent+2, inputLines, nil, whole)
+		} else if block.ToolInput != nil {
+			p.lines(compactJSON(block.ToolInput), indent+2, inputLines, nil, whole)
+		}
 	}
 	for _, key := range inputKeys(fields) {
+		if key == leadKey {
+			continue
+		}
 		text, isText := fields[key].(string)
 		if !isText {
 			text = compactJSON(fields[key])
 		}
 		if text = strings.TrimRight(text, "\n"); strings.Contains(text, "\n") {
-			fmt.Printf("%s%s:\n", indent, key)
-			printLines(text, indent+"  ", inputLines, "", whole)
+			p.line(indent+2, key+":")
+			p.lines(text, indent+4, inputLines, nil, whole)
 		} else {
-			printLines(key+": "+text, indent, inputLines, "", whole)
+			p.lines(key+": "+text, indent+2, inputLines, nil, whole)
 		}
 	}
+	if result, ok := p.results[block.ToolID]; ok && block.ToolID != "" {
+		p.paired[block.ToolID] = true
+		p.result(result, indent, whole, false)
+	}
 }
 
-func printToolResult(block parser.ContentBlock, indent, ts string, whole bool) {
-	tool := block.ToolName
-	if tool == "" {
-		tool = resultTools[block.ToolID]
-	}
-	label, color, lines := "RESULT", colorDim, outputLines
+// result prints what a call returned. Away from its call it is headed by
+// the name of its tool.
+func (p *printer) result(block parser.ContentBlock, indent int, whole, alone bool) {
+	limit, paint := outputLines, p.opts.Paint.Quiet
+	word := "result"
 	if block.IsError {
-		label, color, lines = "ERROR", colorError, errorOutputLines
+		limit, word = errorOutputLines, "failed"
 	}
-	if tool != "" {
-		label += ": " + tool
+	if alone {
+		tool := block.ToolName
+		if tool == "" {
+			tool = p.names[block.ToolID]
+		}
+		word = strings.TrimSpace(word + " of " + tool)
+		if tool == "" {
+			word = "result of a call"
+		}
 	}
-	fmt.Printf("\n%s%s[%s] %s%s\n", indent, color, label, ts, colorReset)
+	if block.IsError {
+		p.line(indent+2, apply(p.opts.Failed, word))
+	} else if alone {
+		p.line(indent, p.quiet(word))
+	}
 	if text := strings.Trim(ResultText(block.ToolResult), "\n"); text != "" {
-		printLines(text, indent+"  ", lines, colorDim, whole)
+		p.lines(text, indent+2, limit, func(s string) string { return apply(paint, s) }, whole)
 	}
 }
 
-// printLines prints the first lines of a text, each cut to a width, and
-// says how many it left out; whole prints all of it.
-func printLines(text, indent string, limit int, color string, whole bool) {
-	reset := ""
-	if color != "" {
-		reset = colorReset
-	}
+// lines prints the first lines of a text, each cut to a width, and says
+// how many it left out; whole prints all of it. A nil paint is input: a
+// long command is read to its end, so it is broken and not cut.
+func (p *printer) lines(text string, indent, limit int, paint func(string) string, whole bool) {
 	lines := strings.Split(sanitizeContent(text), "\n")
-	if color == "" {
-		lines = breakLines(lines, callLineWidth) // input: a long command is read to its end
+	if paint == nil {
+		lines, paint = breakLines(lines, callLineWidth), func(s string) string { return s }
 	}
 	left := len(lines) - limit
 	if left > 0 && !whole {
 		lines = lines[:limit]
-		callsCut = true
+		p.cut = true
 	}
 	for _, line := range lines {
 		if r := []rune(line); len(r) > callLineWidth && !whole {
 			line = string(r[:callLineWidth-3]) + "..."
-			callsCut = true
+			p.cut = true
 		}
-		fmt.Printf("%s%s%s%s\n", indent, color, line, reset)
+		p.line(indent, paint(line))
 	}
 	if left > 0 && !whole {
-		fmt.Printf("%s%s... (%d more lines)%s\n", indent, colorDim, left, colorReset)
+		more := "lines"
+		if left == 1 {
+			more = "line"
+		}
+		p.line(indent, p.quiet(fmt.Sprintf("... %d more %s", left, more)))
 	}
 }
 
@@ -308,10 +364,6 @@ func hasText(msg *parser.Message) bool {
 		}
 	}
 	return false
-}
-
-func printSeparator() {
-	fmt.Println(strings.Repeat("─", 60))
 }
 
 func wrapText(text string, width int) string {

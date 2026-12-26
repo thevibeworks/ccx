@@ -52,6 +52,7 @@ func (s screen) paint(code, text string) string {
 }
 
 func (s screen) strong(text string) string { return s.paint("1", text) }
+func (s screen) bad(text string) string    { return s.paint("31", text) }
 func (s screen) quiet(text string) string  { return s.paint("2", text) }
 
 // you is the one color of the house, for what the human did.

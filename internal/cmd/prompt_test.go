@@ -66,7 +66,7 @@ func TestPromptReadsTheSameEverywhere(t *testing.T) {
 func TestViewAtOpensTheTarget(t *testing.T) {
 	promptStore(t)
 	out := ccx(t, "view", promptSession, "--all", "--at", "c0000003")
-	if !strings.Contains(out, "weigh the first thing") || strings.Contains(out, "weigh the second thing") || !strings.Contains(out, "[thinking collapsed...]") {
+	if !strings.Contains(out, "weigh the first thing") || strings.Contains(out, "weigh the second thing") || !strings.Contains(out, "--show-thinking") {
 		t.Errorf("want the first thinking open and the second collapsed:\n%s", out)
 	}
 	if out := ccx(t, "view", promptSession, "--all", "--at", "c0000003", "--brief"); !strings.Contains(out, "weigh the first thing") {

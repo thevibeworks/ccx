@@ -9,7 +9,7 @@ ccx web                   # Start web UI at localhost:8080
 ccx projects              # List all projects
 ccx sessions              # List sessions for this workspace
 ccx sessions --all        # List sessions across all projects
-ccx view                  # View workspace session (interactive picker)
+ccx view                  # The conversation of the latest session here
 ccx export --format=html  # Export to HTML
 ```
 

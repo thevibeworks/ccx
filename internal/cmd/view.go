@@ -3,15 +3,16 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/thevibeworks/ccx/internal/catalog"
-	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
 	"github.com/thevibeworks/ccx/internal/render"
+	"github.com/thevibeworks/ccx/internal/trace"
 )
 
 var viewCmd = &cobra.Command{
@@ -26,7 +27,9 @@ SESSION can be:
   - Index: @1 (most recent), @2 (second most recent)
   - With project: myproject:e38536
 
-If SESSION is omitted, shows an interactive picker.
+Without SESSION it is the latest one of this folder, else of the nearest
+folder above that has any. The numbers in the margin are those of ccx
+trace: 3 is an ask, 3.4 a step of its work.
 
 --at MESSAGE_ID walks from a citation to its context: the message
 with that id (a search --hits message_id, a trace step message_id;
@@ -96,6 +99,7 @@ func runView(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to parse session: %w", err)
 	}
 
+	addresses := messageAddresses(trace.Analyze(fullSession))
 	target := ""
 	if viewAt != "" {
 		window, index, total, err := render.WindowSession(fullSession, viewAt, viewContext, viewContext)
@@ -116,17 +120,37 @@ func runView(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	scr := stdoutScreen()
+	scr.color = color
 
 	opts := render.TerminalOptions{
 		ShowThinking: viewShowThinking,
 		ShowAgents:   viewShowAgents,
 		FlatMode:     viewFlat,
 		Target:       target,
-		Color:        color,
-		Theme:        config.Theme(),
+		Address:      addresses,
+	}
+	if color {
+		opts.Paint = trace.Paint{You: scr.you, Strong: scr.strong, Quiet: scr.quiet}
+		opts.Failed = scr.bad
 	}
 
 	return render.Terminal(fullSession, opts)
+}
+
+// messageAddresses says for the message that opens a turn or a step which
+// one it is, in the numbers of `ccx trace`.
+func messageAddresses(result *trace.TraceResult) map[string]string {
+	at := map[string]string{}
+	for _, turn := range result.Turns {
+		for _, step := range turn.Steps {
+			if step.MessageID != "" {
+				at[step.MessageID] = trace.Address{Turn: turn.Index, Step: step.Index}.String()
+			}
+		}
+		at[turn.AnchorID] = strconv.Itoa(turn.Index)
+	}
+	return at
 }
 
 // briefKeeping applies the brief filter to a window but never drops
