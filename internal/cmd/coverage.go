@@ -3,7 +3,6 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/thevibeworks/ccx/internal/me"
+	"github.com/thevibeworks/ccx/internal/provider/codex"
 )
 
 // Transcript coverage: does the session store still hold what the
@@ -107,17 +107,10 @@ func transcriptIDs(claudeHome, codexHome string) map[string]bool {
 		}
 	}
 	if codexHome != "" {
-		for _, dir := range []string{"sessions", "archived_sessions"} {
-			_ = filepath.WalkDir(filepath.Join(codexHome, dir), func(path string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
-					return nil // a missing or unreadable dir holds no transcripts
-				}
-				name := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
-				if len(name) >= 36 {
-					ids[strings.ToLower(name[len(name)-36:])] = true
-				}
-				return nil
-			})
+		// What cannot be listed holds no transcripts.
+		files, _ := codex.RolloutFiles(codex.RolloutDirs(codexHome)...)
+		for _, file := range files {
+			ids[strings.ToLower(codex.RolloutID(file))] = true
 		}
 	}
 	return ids

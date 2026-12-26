@@ -383,7 +383,7 @@ func handleWatch(w http.ResponseWriter, r *http.Request) {
 
 			// Check if file has grown
 			stat, err := os.Stat(filePath)
-			if err != nil {
+			if err != nil || parser.IsPacked(filePath) { // a packed one does not grow
 				continue
 			}
 			newSize := stat.Size()

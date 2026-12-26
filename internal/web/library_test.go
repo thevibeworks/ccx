@@ -14,6 +14,7 @@ import (
 
 	"github.com/thevibeworks/ccx/internal/catalog"
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/testpack"
 )
 
 // slowBackend stands in for a first run: discovery that takes as long as
@@ -152,6 +153,11 @@ func TestFileMentions_AcrossChunksAndCase(t *testing.T) {
 		if !fileMentions(context.Background(), path, needles("needle")) {
 			t.Errorf("missed a match at %d", pos)
 		}
+	}
+	packed := filepath.Join(t.TempDir(), "rollout.jsonl.zst")
+	testpack.Write(t, packed, strings.Repeat("x", 1<<20-3)+"NeeDle"+strings.Repeat("y", 1<<20))
+	if !fileMentions(context.Background(), packed, needles("needle")) || fileMentions(context.Background(), packed, needles("nowhere")) {
+		t.Error("a packed transcript is searched like a plain one")
 	}
 	if fileMentions(context.Background(), path, needles("nowhere")) || fileMentions(context.Background(), path+"-gone", needles("x")) {
 		t.Error("found what is not there")

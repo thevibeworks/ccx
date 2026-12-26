@@ -38,6 +38,12 @@ they do not know.
   `turns[].tool_counts` / `steps[].tool_counts` (`{}`), `cost_usd` on
   turns and steps, and every `sessions[]` field of `ccx.insight.v1`
   except the `omitempty`-marked optionals.
+- `file_path`, `source_file` and `path` name the transcript as it is on
+  disk. For an older Codex session that is a packed file,
+  `rollout-....jsonl.zst`: read it with `zstd -dc`, or ask ccx.
+- A transcript that cannot be read (a packed file cut off or damaged) is
+  left out and named: in `warnings` of `ccx.log.v1` and
+  `ccx.insight.v1`, and on stderr by the lists.
 - A cost of 0 is never "free" on its own: check `cost_status`
   (`priced` / `partial` / `unpriced`) or `unpriced_tokens` wherever a
   cost is emitted. `unpriced` means ccx has no price for the

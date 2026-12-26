@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thevibeworks/ccx/internal/testpack"
 )
 
 func TestCollectSlicesRecordsInsideScopeAcrossLongRunningClaudeSession(t *testing.T) {
@@ -635,5 +637,31 @@ func TestCollectSkipsFilesLastWrittenBeforeTheWindow(t *testing.T) {
 	}
 	if len(got) != 21 || got[0] != "s00" || got[19] != "s19" || got[20] != "slack" {
 		t.Errorf("records of %v", got)
+	}
+}
+
+func TestCollectReadsPackedRolloutsOnceAndNamesDamagedOnes(t *testing.T) {
+	home := t.TempDir()
+	path := func(dir, name string) string { return filepath.Join(home, dir, "2026", "05", name+".jsonl") }
+	text := func(id string) string {
+		return `{"timestamp":"2026-05-21T10:00:00Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"/w"}}
+{"timestamp":"2026-05-21T10:01:00Z","type":"event_msg","payload":{"type":"user_message","message":"ask ` + id + `"}}
+`
+	}
+	testpack.Write(t, path("sessions", "packed")+".zst", text("packed"))
+	testpack.Write(t, path("sessions", "both")+".zst", text("both"))
+	testpack.WriteBytes(t, path("archived_sessions", "both"), []byte(text("both")))
+	cut := testpack.Pack(t, text("cut"))
+	testpack.WriteBytes(t, path("sessions", "cut")+".zst", cut[:len(cut)-9])
+
+	bundle, err := Collect([]Source{{Provider: "codex", Home: home}}, Options{Start: mustParseTime(t, "2026-05-21T00:00:00Z"), End: mustParseTime(t, "2026-05-22T00:00:00Z")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.Metrics.Sessions != 2 || bundle.Metrics.UserPrompts != 2 {
+		t.Errorf("metrics = %+v, want 2 sessions with a prompt each", bundle.Metrics)
+	}
+	if len(bundle.Warnings) != 1 || !strings.Contains(bundle.Warnings[0], "cut.jsonl.zst") {
+		t.Errorf("warnings = %v, want the damaged file by name", bundle.Warnings)
 	}
 }

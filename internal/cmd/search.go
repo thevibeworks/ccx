@@ -1016,7 +1016,7 @@ type rawHit struct {
 // "0 hits". The earliest top-level "timestamp" among matching lines
 // is returned when counting (every provider stamps its lines).
 func scanRawLines(path string, m textMatcher, stopAtFirst, wantHits bool) (int, time.Time, []rawHit) {
-	file, err := os.Open(path)
+	file, err := parser.OpenTranscript(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: skipping unreadable %s: %v\n", filepath.Base(path), err)
 		return 0, time.Time{}, nil

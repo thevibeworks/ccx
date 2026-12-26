@@ -4,10 +4,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -25,7 +23,7 @@ const (
 	imageOnlyMessagePlaceholder = "[Image]"
 	unknownProjectName          = "(unknown cwd)"
 	unknownProjectEncodedName   = "unknown"
-	maxScannerBufferBytes       = 10 * 1024 * 1024
+	maxScannerBufferBytes       = 64 * 1024 * 1024 // a rollout with a longer line cannot be read; 11.6 MB has been seen
 )
 
 type Backend struct {
@@ -404,34 +402,14 @@ func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, e
 	return nil, nil
 }
 
-// rolloutName is rollout-<local time>-<session id>.jsonl, with .zst
-// added when Codex has packed it.
-var rolloutName = regexp.MustCompile(`^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([0-9a-f-]{36})\.jsonl(\.zst)?$`)
-
-// FindSessionFiles finds rollouts by the id in their name, one per id: a
-// rollout in sessions/ before its archived copy, a readable one before a
-// packed one.
+// FindSessionFiles finds rollouts by the id in their name.
 func (b *Backend) FindSessionFiles(prefix string) []parser.SessionFile {
+	files, _ := b.rolloutFiles() // what cannot be listed is not found here
 	var found []parser.SessionFile
-	at := map[string]int{}
-	for _, root := range []string{b.sessionsDir, b.archivedDir} {
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil // what cannot be listed is not found here
-			}
-			m := rolloutName.FindStringSubmatch(d.Name())
-			if d.IsDir() || m == nil || !strings.HasPrefix(m[1], prefix) {
-				return nil
-			}
-			file := parser.SessionFile{ID: m[1], Path: path, Compressed: m[2] != ""}
-			if i, seen := at[file.ID]; !seen {
-				at[file.ID] = len(found)
-				found = append(found, file)
-			} else if found[i].Compressed && !file.Compressed {
-				found[i] = file
-			}
-			return nil
-		})
+	for _, path := range files {
+		if m := rolloutName.FindStringSubmatch(filepath.Base(path)); m != nil && strings.HasPrefix(m[1], prefix) {
+			found = append(found, parser.SessionFile{ID: m[1], Path: path})
+		}
 	}
 	return found
 }
@@ -456,8 +434,8 @@ func (b *Backend) discoverSessions(threadNames map[string]string) ([]*parser.Ses
 	}
 
 	parser.WarmMeta(files, func(file string) (*parser.Session, bool) {
-		session, err := b.quickParseSession(file)
-		return session, err == nil && session != nil
+		session := b.quickParseOrSkip(file)
+		return session, session != nil
 	})
 
 	sessionsByID := make(map[string]*parser.Session)
@@ -496,39 +474,7 @@ func (b *Backend) discoverSessions(threadNames map[string]string) ([]*parser.Ses
 }
 
 func (b *Backend) rolloutFiles() ([]string, error) {
-	var files []string
-	for _, root := range []string{b.sessionsDir, b.archivedDir} {
-		rootFiles, err := collectRolloutFiles(root)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, rootFiles...)
-	}
-	sort.Strings(files)
-	return files, nil
-}
-
-func collectRolloutFiles(root string) ([]string, error) {
-	var files []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if strings.HasSuffix(d.Name(), ".jsonl") {
-			files = append(files, path)
-		}
-		return nil
-	})
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	return files, err
+	return RolloutFiles(b.sessionsDir, b.archivedDir)
 }
 
 func (b *Backend) readThreadNames() (map[string]string, error) {
@@ -591,22 +537,37 @@ func (b *Backend) cachedQuickParse(filePath string) *parser.Session {
 	if cached, hit := parser.MetaLookup(filePath, info.ModTime(), info.Size()); hit {
 		return cached
 	}
-	session, err := b.quickParseSession(filePath)
-	if err != nil || session == nil {
+	session := b.quickParseOrSkip(filePath)
+	if session == nil {
 		return nil
 	}
 	parser.MetaStore(filePath, info.ModTime(), info.Size(), session)
 	return session
 }
 
+// quickParseOrSkip is quickParseSession for a list: a rollout that cannot
+// be read is named on stderr and left out.
+func (b *Backend) quickParseOrSkip(filePath string) *parser.Session {
+	info, err := os.Stat(filePath)
+	if err != nil || knownUnreadable(filePath, info) {
+		return nil
+	}
+	session, err := b.quickParseSession(filePath)
+	if err != nil {
+		skipUnreadable(filePath, info, err)
+		return nil
+	}
+	return session
+}
+
 func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
-	file, err := os.Open(filePath)
+	file, err := parser.OpenTranscript(filePath)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 
-	sessionID := strings.TrimSuffix(filepath.Base(filePath), ".jsonl")
+	sessionID := strings.TrimSuffix(parser.PlainName(filepath.Base(filePath)), ".jsonl")
 	identified := false // by the first session_meta; a fork's file has its parent's behind it
 	var own ownUsage
 	reviewOf := ""
@@ -911,13 +872,13 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.Open(filePath)
+	file, err := parser.OpenTranscript(filePath)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 
-	sessionID := strings.TrimSuffix(filepath.Base(filePath), ".jsonl")
+	sessionID := strings.TrimSuffix(parser.PlainName(filepath.Base(filePath)), ".jsonl")
 	identified := false // by the first session_meta; a fork's file has its parent's behind it
 	var own ownUsage
 	reviewOf := ""
@@ -1777,6 +1738,10 @@ func matchSession(session *parser.Session, query string) bool {
 func shouldReplaceSession(existing, candidate *parser.Session) bool {
 	if existing == nil {
 		return true
+	}
+
+	if was, is := parser.IsPacked(existing.FilePath), parser.IsPacked(candidate.FilePath); was != is {
+		return was
 	}
 
 	existingArchived := isArchivedSession(existing.FilePath)

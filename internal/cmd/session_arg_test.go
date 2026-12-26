@@ -14,6 +14,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/provider/claude"
 	"github.com/thevibeworks/ccx/internal/provider/codex"
 	"github.com/thevibeworks/ccx/internal/provider/grok"
+	"github.com/thevibeworks/ccx/internal/testpack"
 )
 
 const aUUID = "01900000-0000-7000-8000-00000000000a"
@@ -76,12 +77,13 @@ func TestIDIsFoundByFileName(t *testing.T) {
 	}
 	rollout("sessions", id("b"), "", meta(id("b")))
 	rollout("archived_sessions", id("b"), "", meta(id("b")))
-	rollout("sessions", id("c"), ".zst", "packed")
+	rollout("sessions", id("c"), ".zst", string(testpack.Pack(t, meta(id("c")))))
+	rollout("sessions", id("e"), ".zst", "damaged")
 	write(t, filepath.Join(gx, "sessions", "%2Fw", id("d"), "chat_history.jsonl"), `{"type":"user","content":"hi"}`+"\n")
 	write(t, filepath.Join(gx, "sessions", "%2Fw", id("d"), "summary.json"), `{"info":{"id":"`+id("d")+`","cwd":"/w"},"chat_format_version":1}`)
 
 	b := noScan{provider.NewMultiWithDiskCache("", claude.New(cl), codex.New(cx), grok.New(gx)), t}
-	for _, last := range []string{"a", "b", "d"} {
+	for _, last := range []string{"a", "b", "c", "d"} {
 		s, err := resolveSessionInQuery(b, allSessionsQuery(), id(last))
 		if err != nil || s == nil || s.ID != id(last) {
 			t.Errorf("%s: %v, %v", id(last), s, err)
@@ -89,8 +91,15 @@ func TestIDIsFoundByFileName(t *testing.T) {
 			t.Errorf("the archived copy was taken: %s", s.FilePath)
 		}
 	}
-	if _, err := resolveSessionInQuery(b, allSessionsQuery(), id("c")); err == nil || !strings.Contains(err.Error(), "compressed") {
-		t.Errorf("a packed rollout is there and cannot be read; got %v", err)
+	if _, err := resolveSessionInQuery(b, allSessionsQuery(), id("e")); err == nil || strings.Contains(err.Error(), "not found") {
+		t.Errorf("a damaged rollout is there and cannot be read; got %v", err)
+	}
+	// A path given as Codex wrote it finds the session after it was packed.
+	for _, ext := range []string{"", ".zst"} {
+		_, arg := parseSessionArg(filepath.Join(cx, "sessions", "2026", "12", "01", "rollout-2026-12-01T10-00-00-"+id("c")+".jsonl"+ext))
+		if s, err := resolveSessionInQuery(b, allSessionsQuery(), arg); err != nil || s == nil || s.ID != id("c") {
+			t.Errorf("by path%s: %v, %v", ext, s, err)
+		}
 	}
 }
 

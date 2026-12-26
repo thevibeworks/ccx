@@ -297,7 +297,7 @@ Gotchas, key insights, open questions.
 - Go 1.24+ (pure Go, no CGO needed)
 - `make build` or `go build -o bin/ccx ./cmd/ccx`
 - `make test` or `go test ./...`
-- Deps: cobra, viper, modernc.org/sqlite (pure Go)
+- Deps: cobra, viper, modernc.org/sqlite, klauspost/compress/zstd (pure Go)
 
 ## References
 

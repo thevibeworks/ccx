@@ -88,7 +88,7 @@ func escapeRune(r rune) string {
 // fileMentions reports whether the file holds any of the needles,
 // ignoring ASCII case.
 func fileMentions(ctx context.Context, path string, want [][]byte) bool {
-	f, err := os.Open(path)
+	f, err := parser.OpenTranscript(path)
 	if err != nil {
 		return false
 	}

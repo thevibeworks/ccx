@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/testpack"
 )
 
 // sub is the default substring matcher; word is -w.
@@ -565,5 +566,14 @@ func TestCitationIDStaysPasteable(t *testing.T) {
 		if got := citationID(c.id); got != c.want {
 			t.Errorf("citationID(%q) = %q, want %q", c.id, got, c.want)
 		}
+	}
+}
+
+func TestRawSearchReadsPackedTranscripts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl.zst")
+	testpack.Write(t, path, `{"timestamp":"2026-12-01T10:00:00Z","type":"x","text":"needle"}`+"\n{}\n"+`{"timestamp":"2026-12-02T10:00:00Z","text":"needle"}`+"\n")
+	n, first := countMatchingLines(path, textMatcher{query: "needle"})
+	if n != 2 || first.Format("2006-01-02") != "2026-12-01" {
+		t.Errorf("%d lines, first %v; want 2 from 2026-12-01", n, first)
 	}
 }
