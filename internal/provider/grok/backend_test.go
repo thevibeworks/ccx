@@ -3,7 +3,9 @@ package grok
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/thevibeworks/ccx/internal/parser"
 )
@@ -242,5 +244,34 @@ func TestChatFormatVersionGate(t *testing.T) {
 	}
 	if _, err := quickSession(dir); err == nil {
 		t.Fatal("a future chat_format_version must fail loud, not parse garbage")
+	}
+}
+
+// Grok writes its environment, rules and skills as user lines. They are not
+// what the human asked, and must not take the time of the first prompt.
+func TestParseChatHistory_EnvelopeLinesAreNotPrompts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chat_history.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"user","content":"<user_info>\nOS: linux\n</user_info>\n<rules>\nBe brief.\n</rules>"}
+{"type":"user","content":"<system-reminder>\nSkills: none\n</system-reminder>"}
+{"type":"user","content":"<user_info>\nOS: linux\n</user_info>\n<user_query>\nFix the login\n</user_query>"}
+{"type":"assistant","content":"On it."}
+{"type":"user","content":"<system-reminder>\nA task ended\n</system-reminder>"}
+{"type":"user","content":"and the tests"}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first, second := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC), time.Date(2026, 7, 1, 11, 0, 0, 0, time.UTC)
+	messages, stats, err := parseChatHistory(path, &parser.Session{}, []time.Time{first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asks []string
+	for _, m := range messages {
+		if m.Kind == parser.KindUserPrompt {
+			asks = append(asks, m.Said()+" @"+m.Timestamp.Format("15:04"))
+		}
+	}
+	if got := strings.Join(asks, "; "); got != "Fix the login @10:00; and the tests @11:00" || stats.UserPrompts != 2 {
+		t.Errorf("prompts = %q (%d), want the two that were typed, at their own times", got, stats.UserPrompts)
 	}
 }

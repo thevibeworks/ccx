@@ -34,8 +34,8 @@ var promptTag = regexp.MustCompile(`(?m)^<(pasted_content|system-reminder)((?:\s
 func SplitPrompt(text string) []PromptPart {
 	var parts []PromptPart
 	add := func(kind PromptPartKind, s string) {
-		if strings.TrimSpace(s) != "" {
-			parts = append(parts, PromptPart{kind, strings.Trim(s, "\n")})
+		if s = trimBlank(s); s != "" {
+			parts = append(parts, PromptPart{kind, s})
 		}
 	}
 	for strings.Contains(text, "<pasted_content") || strings.Contains(text, "<system-reminder") {
@@ -45,7 +45,7 @@ func SplitPrompt(text string) []PromptPart {
 		}
 		add(PromptTyped, text[:g[0]])
 		name, attrs := text[g[2]:g[3]], text[g[4]:g[5]]
-		text = text[g[1]:]
+		text = strings.TrimLeft(text[g[1]:], " ")
 		kind := PromptPasted
 		if name == "system-reminder" {
 			kind = PromptReminder
@@ -86,7 +86,7 @@ func cutClosingTag(text, name, attrs string) (body, rest string, closed bool) {
 // and pasted, without the tags and without the harness's lines.
 func HumanText(text string) string {
 	if !strings.Contains(text, "<pasted_content") && !strings.Contains(text, "<system-reminder") {
-		return strings.TrimSpace(text)
+		return trimBlank(text)
 	}
 	var said []string
 	for _, p := range SplitPrompt(text) {
@@ -94,7 +94,15 @@ func HumanText(text string) string {
 			said = append(said, p.Text)
 		}
 	}
-	return strings.TrimSpace(strings.Join(said, "\n"))
+	return strings.Join(said, "\n")
+}
+
+// trimBlank drops blank lines at both ends. It keeps the indentation of the
+// first line: a pasted table or a piece of code needs it.
+func trimBlank(s string) string {
+	s = strings.TrimRight(s, " \t\r\n")
+	body := strings.TrimLeft(s, " \t\r\n")
+	return s[strings.LastIndexByte(s[:len(s)-len(body)], '\n')+1:]
 }
 
 // Said is what the human said in this message, or "" when they said
