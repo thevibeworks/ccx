@@ -15,6 +15,7 @@ import (
 
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/i18n"
+	"github.com/thevibeworks/ccx/internal/insight"
 )
 
 // Pages are html/template files under templates/, with one shell around
@@ -76,6 +77,13 @@ func (p page) CSS() []string {
 	return []string{assetURLs["fonts.css"], assetURLs["house.css"], assetURLs["app.css"]}
 }
 func (p page) JS() string { return assetURLs["app.js"] }
+
+// Reports says whether there is anything under Insights. A tab that opens
+// an empty page is a promise not kept.
+func (p page) Reports() bool {
+	reports, err := insight.ListReports()
+	return p.Active == "insights" || err == nil && len(reports) > 0
+}
 
 func (p page) InlineCSS() template.CSS { return template.CSS(inlineCSS()) }    //nolint:gosec // our own files
 func (p page) InlineJS() template.JS   { return template.JS(asset("app.js")) } //nolint:gosec // our own file

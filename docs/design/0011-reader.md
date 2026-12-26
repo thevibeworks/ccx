@@ -85,6 +85,8 @@ by the quick parse, on the scale that gives the tape its height
 - Unknown is shown as unknown. A model without a price costs "unknown", not
   $0.
 - Nothing is loaded from another host. A test holds this for every page.
+- A small key is a small step: `j` and `k` steps, `J` and `K` asks, `Enter`
+  opens the work. cctrace has the same keys.
 - Old URLs keep working: every route, `?turn=N` and `#msg-...`.
 
 ## What was removed, and why
@@ -97,6 +99,8 @@ by the quick parse, on the scale that gives the tape its height
 | Per-block fold, raw and copy buttons | One line per step opens it; raw is a link on each call |
 | Filter chips inside a session | Find covers every kind and labels each match with it |
 | Rotating status words in the live bar | A dot and the word "live" |
+| Settings as a tab | It is read, rarely, and changes nothing. It is in the menu. Insights is a tab once there is a report |
+| Opening at the last ask | It was the middle of a page without a title. A session opens at its beginning, a running one at its end, and where one stopped it goes on |
 | Per-session theme and layout toggles | The page has one layout; `d` switches the theme everywhere |
 
 ## Where it lives

@@ -287,7 +287,7 @@ func handleSettings(w http.ResponseWriter, r *http.Request) {
 		v.Sources = append(v.Sources, row)
 	}
 	v.CCX = []kv{
-		{"theme", cfg.Theme}, {"locale", cfg.Locale}, {"port", itoa(cfg.Port)}, {"host", cfg.Host},
+		{"theme", cfg.Theme}, {"locale", cfg.Locale}, {"address", r.Host},
 		{"default_format", cfg.DefaultFormat}, {"show_thinking", cfg.ShowThinking},
 		{"syntax_highlight", fmt.Sprint(cfg.SyntaxHighlight)}, {"code_theme", cfg.CodeTheme},
 	}

@@ -14,14 +14,14 @@
 
 {{define "tabs"}}<nav class="tabs" aria-label="{{.T "nav.destinations"}}">
 <a href="/"{{if eq .Active "sessions"}} aria-current="page"{{end}}>{{.T "nav.sessions"}}</a>
-<a href="/insights"{{if eq .Active "insights"}} aria-current="page"{{end}}>{{.T "nav.insights"}}</a>
+{{if .Reports}}<a href="/insights"{{if eq .Active "insights"}} aria-current="page"{{end}}>{{.T "nav.insights"}}</a>{{end}}
 <a href="/memory"{{if eq .Active "memory"}} aria-current="page"{{end}}>{{.T "nav.memory"}}</a>
-<a href="/settings"{{if eq .Active "settings"}} aria-current="page"{{end}}>{{.T "nav.settings"}}</a>
 </nav>{{end}}
 
 {{define "menu-common"}}<div class="menu-row"><span>{{.T "nav.theme"}}</span><span class="seg" id="theme-seg">
 <button type="button" data-theme-set="system">{{.T "theme.system"}}</button><button type="button" data-theme-set="light">{{.T "theme.light"}}</button><button type="button" data-theme-set="dark">{{.T "theme.dark"}}</button></span></div>
 {{if not .Export}}<label class="menu-row"><span>{{.T "nav.language"}}</span><select id="lang-switch">{{$code := .Code}}{{range .Languages}}<option value="{{.Code}}"{{if eq .Code $code}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>{{end}}
+{{if not .Export}}<a class="menu-item" href="/settings">{{.T "nav.settings"}}</a>{{end}}
 <button type="button" class="menu-item" data-act="keys">{{.T "nav.keys"}} <kbd>?</kbd></button>
 <a class="menu-item" href="https://github.com/thevibeworks/ccx" target="_blank" rel="noopener noreferrer">GitHub</a>{{end}}
 
