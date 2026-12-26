@@ -104,7 +104,7 @@ func runTrace(cmd *cobra.Command, args []string) error {
 
 	// Before the analysis, which shortens what it keeps: half a key would
 	// match no rule.
-	fullSession = redactor().Session(fullSession, redact.Parts{})
+	fullSession = redactor().Session(fullSession, redact.Parts{Results: traceTools})
 	result := trace.Analyze(fullSession)
 
 	repoDir, resolvedFrom, gitRootWarnings := findGitRootForSession(fullSession)

@@ -112,14 +112,58 @@ func secretStore(t *testing.T) (id string) {
 	return id
 }
 
+// secretScript is a Codex session in the same store: one script with the key
+// in its source, in what it printed and in the record of what it ran.
+func secretScript(t *testing.T) (id string) {
+	t.Helper()
+	id = "feedc0de-0000-7000-8000-000000000009"
+	at := time.Now().Add(-time.Hour).UTC()
+	dir := filepath.Join(os.Getenv("CODEX_HOME"), "sessions", at.Format("2006/01/02"))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	add := func(kind string, payload map[string]any) {
+		at = at.Add(time.Second)
+		line, err := json.Marshal(map[string]any{"timestamp": at.Format(time.RFC3339Nano), "type": kind, "payload": payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(line))
+	}
+	script := func(call, source string) {
+		add("response_item", map[string]any{"type": "custom_tool_call", "call_id": call, "name": "exec", "input": source})
+		add("response_item", map[string]any{"type": "custom_tool_call_output", "call_id": call,
+			"output": "Script completed\nWall time 0.1 seconds\nOutput:\n" + fakeKey + "\n"})
+	}
+	add("session_meta", map[string]any{"id": id, "timestamp": at.Format(time.RFC3339Nano), "cwd": "/work/app", "cli_version": "0.147.0"})
+	add("event_msg", map[string]any{"type": "user_message", "message": "use " + fakeKey})
+	script("c1", `text(await tools.exec_command({cmd: "curl -H '`+fakeKey+`' x"}))`)
+	script("c2", "const k = `"+fakeKey+"`; text(await tools.exec_command({cmd: k}))")
+	add("event_msg", map[string]any{"type": "agent_message", "message": "done with " + fakeKey})
+	if err := os.WriteFile(filepath.Join(dir, "rollout-"+at.Format("2006-01-02T15-04-05")+"-"+id+".jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func TestDerivedOutputCarriesNoCredentials(t *testing.T) {
 	id := secretStore(t)
+	codex := secretScript(t)
 	outputs := [][]string{
 		{"trace", id, "--all"},
 		{"trace", id, "--all", "--json"},
 		{"trace", id, "--all", "--json", "--width", "0"},
 		{"trace", id, "--all", "--turn", "11"},
 		{"trace", id, "--all", "--full"},
+		{"trace", id, "--all", "--turn", "11", "--tools"},
+		{"trace", id, "--all", "--turn", "11", "--tools", "--json"},
+		{"trace", codex, "--all"},
+		{"trace", codex, "--all", "--full"},
+		{"trace", codex, "--all", "--turn", "1", "--tools"},
+		{"trace", codex, "--all", "--turn", "1", "--tools", "--json"},
+		{"export", codex, "--all", "-f", "md", "-o", "-"},
+		{"export", codex, "--all", "-f", "html", "-o", "-"},
 		{"log", "--all", "--scope", "week", "--json"},
 		{"log", "--all", "--scope", "week", "--json", "--raw"},
 		{"log", "--all", "--scope", "week"},

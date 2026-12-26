@@ -738,19 +738,25 @@ func SubagentFiles(mainSessionPath string) []string {
 	if sessionID == "" {
 		return nil
 	}
-	subagentsDir := filepath.Join(filepath.Dir(mainSessionPath), sessionID, "subagents")
-	entries, err := os.ReadDir(subagentsDir)
-	if err != nil {
-		return nil // directory doesn't exist — no sidechains
+	dir := filepath.Join(filepath.Dir(mainSessionPath), sessionID, "subagents")
+	files := agentFiles(dir)
+	// A workflow keeps the agents it started in a directory of its own.
+	runs, _ := os.ReadDir(filepath.Join(dir, "workflows"))
+	for _, run := range runs {
+		if run.IsDir() {
+			files = append(files, agentFiles(filepath.Join(dir, "workflows", run.Name()))...)
+		}
 	}
+	return files
+}
 
-	var files []string
+func agentFiles(dir string) (files []string) {
+	entries, _ := os.ReadDir(dir) // most sessions have none
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".jsonl") || !strings.HasPrefix(name, "agent-") {
-			continue
+		if !entry.IsDir() && strings.HasSuffix(name, ".jsonl") && strings.HasPrefix(name, "agent-") {
+			files = append(files, filepath.Join(dir, name))
 		}
-		files = append(files, filepath.Join(subagentsDir, name))
 	}
 	return files
 }

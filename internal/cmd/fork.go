@@ -75,7 +75,7 @@ func runFork(cmd *cobra.Command, args []string) error {
 	settings := config.Load()
 	encodedTarget := claudeSanitizePath(targetDir)
 	targetProjectDir := filepath.Join(settings.ClaudeHome, "projects", encodedTarget)
-	if err := os.MkdirAll(targetProjectDir, 0755); err != nil {
+	if err := os.MkdirAll(targetProjectDir, 0700); err != nil {
 		return fmt.Errorf("failed to create target project directory: %w", err)
 	}
 
@@ -115,7 +115,7 @@ func forkSession(srcPath, dstPath, newSessionID, targetDir string) (*forkResult,
 	}
 	defer srcFile.Close()
 
-	dstFile, err := os.Create(dstPath)
+	dstFile, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600) // as private as the original
 	if err != nil {
 		return nil, fmt.Errorf("failed to create target session: %w", err)
 	}

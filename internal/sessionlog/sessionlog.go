@@ -614,7 +614,7 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 	}
 	unwrapped := false
 	if source.Provider == "codex" {
-		scan.Records, unwrapped = unwrapScripts(scan.Records, scripts.Calls())
+		scan.Records, unwrapped = unwrapScripts(scan.Records, scripts.Calls(), opts.Redact)
 	}
 	if source.Provider == "codex" && (demoteLegacyCodexMessages(scan.Records) || unwrapped) {
 		// Kinds and preview were tallied while streaming; redo them
@@ -645,7 +645,7 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 
 // unwrapScripts puts the calls a code-mode script made in the place of
 // the one exec call that carried it, each a tool_call record of its own.
-func unwrapScripts(records []Record, calls map[int][]codex.ScriptCall) ([]Record, bool) {
+func unwrapScripts(records []Record, calls map[int][]codex.ScriptCall, red redact.Redactor) ([]Record, bool) {
 	if len(calls) == 0 {
 		return records, false
 	}
@@ -671,7 +671,7 @@ func unwrapScripts(records []Record, calls map[int][]codex.ScriptCall) ([]Record
 			}
 			one.Text = call.Tool
 			if call.Text != "" {
-				one.Text = truncateText(cleanText(call.Tool+": "+call.Text), 1000)
+				one.Text = excerpt(call.Tool+": "+call.Text, 1000, red)
 			}
 			out = append(out, one)
 		}

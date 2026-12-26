@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -126,8 +125,7 @@ func fileMentions(ctx context.Context, path string, want [][]byte) bool {
 // sessionFiles is the transcript plus the subagent transcripts that
 // belong to it.
 func sessionFiles(path string) []string {
-	agents, _ := filepath.Glob(filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents", "agent-*.jsonl"))
-	return append([]string{path}, agents...)
+	return append([]string{path}, parser.SubagentFiles(path)...)
 }
 
 // searchRun finds the query in everything a reader can open in the

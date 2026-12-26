@@ -44,6 +44,14 @@ func (r Redactor) messages(list []*parser.Message, with Parts) []*parser.Message
 			}
 			c.Content[j] = b
 		}
+		if m.Script != nil { // the calls it made, once more, as it wrote them
+			script := *m.Script
+			script.Source = r.Text(script.Source)
+			if with.Results {
+				script.Output = r.Text(script.Output)
+			}
+			c.Script = &script
+		}
 		if with.Raw {
 			c.RawJSON = r.Text(m.RawJSON)
 		}
