@@ -44,7 +44,7 @@ ccx has a look of its own, and shares it with cctrace. One rule carries it: oran
 - **A session is named after the conversation as it stands** (#46): the user's title, then the last generated one, then the first prompt that was not edited or taken back. A session that begins with `/clear` is named after what came next. Titles in the older `summary` form are used only when they are about this conversation; files that hold nothing but titles of other conversations are no longer listed.
 - **`ccx view --at` shows the message it lands on in full** (#39): its thinking, its call and its result. It printed `[thinking collapsed...]` for the very text a search had cited. The messages around it stay short.
 - The arguments of a tool call come in the same order in every export and in `ccx view`. They changed places from run to run.
-- **The agents a workflow started were missing from their session**: from its cost, its calls and the search. Of twelve sessions on one machine, one cost 20 times what ccx said.
+- **The agents a workflow started were missing from their session**: from its cost, its calls and the search. On one machine this touched twelve sessions; the worst showed a cost 13 times too low.
 - `ccx log` and `ccx insight` read every transcript ever written to answer for one hour. They read the files that can hold the window, several at once: 92 s to 2.8 s for six hours on one machine, with the same output.
 - `ccx fork` wrote a copy that every user of the machine could read.
 - A picture was in an exported page twice, the second time behind a link browsers refuse to open. One session went from 8.3 MB to 4.7 MB.
