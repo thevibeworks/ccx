@@ -26,6 +26,23 @@ func Minute(t time.Time) string {
 	return t.Local().Format("2006-01-02 15:04")
 }
 
+// Second is Minute with the seconds.
+func Second(t time.Time) string {
+	if t.IsZero() {
+		return "?"
+	}
+	return t.Local().Format("2006-01-02 15:04:05")
+}
+
+// Org is an inactive Org timestamp. Org has no zones; the header of the
+// document says it.
+func Org(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Local().Format("[2006-01-02 Mon 15:04]")
+}
+
 // Clock is the time of day of one record, to the second.
 func Clock(t time.Time) string {
 	if t.IsZero() {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -162,7 +163,7 @@ func runSessions(cmd *cobra.Command, args []string) error {
 		return printSessionsJSON(sessions, receipts)
 	}
 
-	return printSessionsTable(sessions, projectName == "" && sessionsAll)
+	return printSessionsTable(sessions, projectName == "" && sessionsAll, query.Sort)
 }
 
 // walkStartPath decides where a parent-directory walk starts after a
@@ -281,14 +282,56 @@ func providerTag(p string) string {
 	}
 }
 
-func printSessionsTable(sessions []*parser.Session, showProject bool) error {
+// sortedBy names the figure a list is sorted by and reads it from a
+// session, so the order can be seen. ACTIVE, the time of the last
+// record, is what the default order goes by and is always a column.
+func sortedBy(sort catalog.SessionSort) (header string, value func(*parser.Session) string) {
+	count := func(n int, s *parser.Session) string {
+		if n == 0 && s.Stats.Uncounted {
+			return "-"
+		}
+		return strconv.Itoa(n)
+	}
+	switch sort {
+	case catalog.SortMessages:
+		return "MESSAGES", func(s *parser.Session) string { return strconv.Itoa(s.Stats.MessageCount) }
+	case catalog.SortPrompts:
+		return "PROMPTS", func(s *parser.Session) string { return count(s.Stats.UserPrompts, s) }
+	case catalog.SortTokens:
+		return "TOKENS", func(s *parser.Session) string { return count(s.Stats.InputTokens+s.Stats.OutputTokens, s) }
+	case catalog.SortCost:
+		return "COST", func(s *parser.Session) string {
+			used := s.Stats.AllIn()
+			switch used.CostStatus() {
+			case "":
+				return "-"
+			case "unpriced":
+				return "n/a"
+			case "partial":
+				return fmt.Sprintf("$%.2f+", used.CostUSD)
+			}
+			return fmt.Sprintf("$%.2f", used.CostUSD)
+		}
+	}
+	return "", nil
+}
+
+func printSessionsTable(sessions []*parser.Session, showProject bool, sort catalog.SessionSort) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 
-	if showProject {
-		fmt.Fprintln(w, "SRC\tPROJECT\tSESSION\tSTARTED\tSUMMARY")
-	} else {
-		fmt.Fprintln(w, "SRC\tSESSION\tSTARTED\tSUMMARY")
+	header, value := sortedBy(sort)
+	row := func(tag, project, id, active, figure, summary string) {
+		cells := []string{tag}
+		if showProject {
+			cells = append(cells, project)
+		}
+		cells = append(cells, id, active)
+		if value != nil {
+			cells = append(cells, figure)
+		}
+		fmt.Fprintln(w, strings.Join(append(cells, summary), "\t"))
 	}
+	row("SRC", "PROJECT", "SESSION", "ACTIVE", header, "SUMMARY")
 
 	for _, s := range sessions {
 		id := s.ID
@@ -296,17 +339,12 @@ func printSessionsTable(sessions []*parser.Session, showProject bool) error {
 			id = id[:8]
 		}
 
-		summary := sessionSummaryPreview(s.Label(), 64)
-
-		age := formatAge(s.StartTime)
-		tag := providerTag(s.Provider)
-
-		if showProject {
-			proj := truncateDisplay(cleanDisplayText(s.ProjectName), 24)
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", tag, proj, id, age, summary)
-		} else {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", tag, id, age, summary)
+		figure := ""
+		if value != nil {
+			figure = value(s)
 		}
+		row(providerTag(s.Provider), truncateDisplay(cleanDisplayText(s.ProjectName), 24), id,
+			formatAge(s.EndTime), figure, sessionSummaryPreview(s.Label(), 64))
 	}
 
 	return w.Flush()

@@ -11,6 +11,7 @@ import (
 
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 var projectsCmd = &cobra.Command{
@@ -133,6 +134,6 @@ func formatAge(t time.Time) string {
 		}
 		return fmt.Sprintf("%dd ago", days)
 	default:
-		return t.Format("2006-01-02")
+		return when.Day(t)
 	}
 }

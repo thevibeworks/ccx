@@ -46,7 +46,7 @@ func ResultText(result any) string {
 		}
 		return indentedJSON(v)
 	}
-	return indentedJSON(result)
+	return compactJSON(result)
 }
 
 func indentedJSON(v any) string {

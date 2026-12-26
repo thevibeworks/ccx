@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 // Session content is untrusted terminal input: tool results can embed
@@ -74,17 +75,30 @@ func Terminal(session *parser.Session, opts TerminalOptions) error {
 
 	fmt.Printf("%s%sSession: %s%s\n", colorBold, colorUser, session.ID, colorReset)
 	fmt.Printf("%sStarted: %s | Messages: %d | Tools: %d%s\n\n",
-		colorDim, session.StartTime.Format("2006-01-02 15:04"),
+		colorDim, when.Stamp(session.StartTime),
 		session.Stats.MessageCount, session.Stats.ToolCalls, colorReset)
 
 	printSeparator()
 
+	resultTools = map[string]string{}
+	callsCut = false
 	for _, msg := range session.RootMessages {
 		printMessage(msg, 0, opts)
+	}
+	if callsCut {
+		fmt.Printf("\n%sCalls are cut to a few lines. Whole: ccx trace %s --turn N.M --tools%s\n", colorDim, session.ID, colorReset)
 	}
 
 	return nil
 }
+
+// resultTools names the tool of each call id, for its result: Claude
+// Code's results carry the id alone. callsCut is set when a call was
+// shortened. Like the colors: one session per process.
+var (
+	resultTools = map[string]string{}
+	callsCut    bool
+)
 
 func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 	indent := strings.Repeat("  ", depth)
@@ -98,16 +112,23 @@ func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 		return
 	}
 
-	ts := msg.Timestamp.Format("15:04:05")
+	ts := when.Clock(msg.Timestamp)
 
-	switch msg.Type {
-	case "user":
+	switch {
+	case msg.Kind == parser.KindToolResult && !hasText(msg):
+		// The user's role, not the user's words: each result is headed by
+		// its tool.
+	case msg.Type == "user":
 		fmt.Printf("\n%s%s%s[USER] %s%s\n", indent, colorBold, colorUser, ts, colorReset)
-	case "assistant":
+	case msg.Type == "assistant":
 		fmt.Printf("\n%s%s%s[ASSISTANT] %s%s\n", indent, colorBold, colorAssist, ts, colorReset)
 	}
 
 	for _, block := range msg.Content {
+		if block.Type == "tool_result" {
+			printToolResult(block, indent, ts)
+			continue
+		}
 		printContentBlock(block, indent, opts)
 	}
 
@@ -147,21 +168,10 @@ func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOp
 		}
 
 	case "tool_use":
+		resultTools[block.ToolID] = block.ToolName
 		fmt.Printf("\n%s%s[TOOL: %s]%s\n", indent, colorTool, block.ToolName, colorReset)
 		if block.ToolInput != nil {
 			printToolInput(block.ToolInput, indent+"  ")
-		}
-
-	case "tool_result":
-		label := "[RESULT]"
-		color := colorDim
-		if block.IsError {
-			label = "[ERROR]"
-			color = colorError
-		}
-		fmt.Printf("%s%s%s%s\n", indent, color, label, colorReset)
-		if block.ToolResult != nil {
-			printToolResult(block.ToolResult, indent+"  ")
 		}
 
 	case "image":
@@ -183,52 +193,105 @@ func printCompacted(msg *parser.Message, indent string) {
 	fmt.Printf("%s%s═══════════════════%s\n", indent, colorCompact, colorReset)
 }
 
+// A call is worth more lines than its output: the command is short and
+// says what was done. A failure is worth reading further than a success.
+const (
+	callLineWidth    = 160
+	inputLines       = 12
+	outputLines      = 4
+	errorOutputLines = 10
+)
+
 func printToolInput(input any, indent string) {
-	switch v := input.(type) {
-	case map[string]any:
-		for key, val := range v {
-			if key == "content" || key == "input" {
-				continue
-			}
-			valStr := sanitizeContent(fmt.Sprintf("%v", val))
-			if len(valStr) > 60 {
-				valStr = valStr[:57] + "..."
-			}
-			fmt.Printf("%s%s: %s\n", indent, key, valStr)
+	fields, ok := input.(map[string]any)
+	if !ok {
+		if text, isText := input.(string); isText {
+			printLines(text, indent, inputLines, "")
+		} else {
+			printLines(compactJSON(input), indent, inputLines, "")
 		}
-	case string:
-		v = sanitizeContent(v)
-		if len(v) > 100 {
-			v = v[:97] + "..."
+		return
+	}
+	for _, key := range inputKeys(fields) {
+		text, isText := fields[key].(string)
+		if !isText {
+			text = compactJSON(fields[key])
 		}
-		fmt.Printf("%s%s\n", indent, v)
+		if text = strings.TrimRight(text, "\n"); strings.Contains(text, "\n") {
+			fmt.Printf("%s%s:\n", indent, key)
+			printLines(text, indent+"  ", inputLines, "")
+		} else {
+			printLines(key+": "+text, indent, inputLines, "")
+		}
 	}
 }
 
-func printToolResult(result any, indent string) {
-	switch v := result.(type) {
-	case string:
-		lines := strings.Split(sanitizeContent(v), "\n")
-		maxLines := 10
-		if len(lines) > maxLines {
-			for _, line := range lines[:maxLines] {
-				if len(line) > 80 {
-					line = line[:77] + "..."
-				}
-				fmt.Printf("%s%s%s%s\n", indent, colorDim, line, colorReset)
-			}
-			fmt.Printf("%s%s... (%d more lines)%s\n", indent, colorDim, len(lines)-maxLines, colorReset)
-		} else {
-			for _, line := range lines {
-				if len(line) > 80 {
-					line = line[:77] + "..."
-				}
-				fmt.Printf("%s%s%s%s\n", indent, colorDim, line, colorReset)
-			}
-		}
-	default:
-		fmt.Printf("%s%s%s%s\n", indent, colorDim, sanitizeContent(fmt.Sprintf("%v", v)), colorReset)
+func printToolResult(block parser.ContentBlock, indent, ts string) {
+	tool := block.ToolName
+	if tool == "" {
+		tool = resultTools[block.ToolID]
 	}
+	label, color, lines := "RESULT", colorDim, outputLines
+	if block.IsError {
+		label, color, lines = "ERROR", colorError, errorOutputLines
+	}
+	if tool != "" {
+		label += ": " + tool
+	}
+	fmt.Printf("\n%s%s[%s] %s%s\n", indent, color, label, ts, colorReset)
+	if text := strings.Trim(ResultText(block.ToolResult), "\n"); text != "" {
+		printLines(text, indent+"  ", lines, colorDim)
+	}
+}
+
+// printLines prints the first lines of a text, each cut to a width, and
+// says how many it left out.
+func printLines(text, indent string, limit int, color string) {
+	reset := ""
+	if color != "" {
+		reset = colorReset
+	}
+	lines := strings.Split(sanitizeContent(text), "\n")
+	if color == "" {
+		lines = breakLines(lines, callLineWidth) // input: a long command is read to its end
+	}
+	left := len(lines) - limit
+	if left > 0 {
+		lines = lines[:limit]
+		callsCut = true
+	}
+	for _, line := range lines {
+		if r := []rune(line); len(r) > callLineWidth {
+			line = string(r[:callLineWidth-3]) + "..."
+			callsCut = true
+		}
+		fmt.Printf("%s%s%s%s\n", indent, color, line, reset)
+	}
+	if left > 0 {
+		fmt.Printf("%s%s... (%d more lines)%s\n", indent, colorDim, left, colorReset)
+	}
+}
+
+func breakLines(lines []string, width int) []string {
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		r := []rune(line)
+		for len(r) > width {
+			out = append(out, string(r[:width]))
+			r = r[width:]
+		}
+		out = append(out, string(r))
+	}
+	return out
+}
+
+func hasText(msg *parser.Message) bool {
+	for _, block := range msg.Content {
+		if block.Type != "tool_result" {
+			return true
+		}
+	}
+	return false
 }
 
 func printSeparator() {
