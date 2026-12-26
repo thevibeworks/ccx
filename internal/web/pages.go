@@ -195,6 +195,10 @@ func handleInsightView(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The report is a page of its own: an agent may have written it from
+	// transcripts nobody vetted. Its scripts run, but in an origin that
+	// can ask this server for nothing.
+	w.Header().Add("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(data)
 }

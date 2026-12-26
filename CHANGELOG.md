@@ -10,6 +10,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Security
 - **`ccx web` answers only to names it knows.** It accepted any `Host`, so a web site that pointed its own name at your machine could read your sessions through your browser. It now answers to `localhost`, IP addresses, names without a dot, names under `.localhost`, `.local` and `.internal`, and the `--host` name; anything else gets a 403. **If you reach ccx through a tunnel or a reverse proxy, add its name**: `ccx web --allow-host ccx.example.com` (repeatable), or `CCX_ALLOW_HOSTS=ccx.example.com` in the environment (`.env` for the bundled `docker-compose.yml`), or `allow_hosts: [ccx.example.com]` in `config.yaml`. The 403 page prints these lines with your name filled in.
 - Requests that change something are refused when they come from another site, and no page of ccx can be framed.
+- A crafted transcript could run script in the session page and in an HTML export. If you open transcripts other people gave you, upgrade first, and export again what you exported from them.
+- Reports under `/insights` run in a sandbox: their scripts work, and cannot reach the sessions. A report that keeps state in the browser's storage loses it there; opened as a file it does not.
 
 ## [0.19.0] - 2026-12-22
 

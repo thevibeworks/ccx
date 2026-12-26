@@ -3,8 +3,13 @@ package web
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/thevibeworks/ccx/internal/insight"
 )
 
 func guarded(t *testing.T, allow ...string) http.Handler {
@@ -148,6 +153,68 @@ func TestNewHostNames_RejectsPatterns(t *testing.T) {
 	for _, bad := range []string{"*.example.com", "*", "ccx example", "a..b"} {
 		if _, err := newHostNames("localhost", []string{bad}); err == nil {
 			t.Errorf("--allow-host %q was accepted", bad)
+		}
+	}
+}
+
+// An agent wrote the report from transcripts nobody vetted, so it runs
+// in an origin of its own.
+func TestInsightReportIsSandboxed(t *testing.T) {
+	setupReader(t)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	if _, err := insight.SaveReport("2026-03-01-week.html", []byte("<script>fetch('/api/sessions')</script>")); err != nil {
+		t.Fatal(err)
+	}
+	csp := strings.Join(ask(guarded(t), "GET", "/insights/2026-03-01-week.html", "localhost").Header().Values("Content-Security-Policy"), "; ")
+	if !strings.Contains(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Errorf("report served with policy %q", csp)
+	}
+}
+
+// A transcript names its agents, so the name is text like any other.
+func TestAgentIDIsNotMarkup(t *testing.T) {
+	dir := setupReader(t)
+	project := filepath.Join(dir, "projects", "-work-app")
+	id := `a\"><img src=x onerror=alert(1)>`
+	lines := `{"type":"user","uuid":"q1","timestamp":"2026-03-01T10:00:00Z","message":{"content":"go"}}
+{"type":"assistant","uuid":"q2","timestamp":"2026-03-01T10:00:01Z","message":{"id":"x1","content":[{"type":"text","text":"Asking."},{"type":"tool_use","id":"t1","name":"Task","input":{"prompt":"look","description":"look"}}]}}
+{"type":"user","uuid":"q3","timestamp":"2026-03-01T10:00:09Z","toolUseResult":{"agentId":"` + id + `"},"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}
+{"type":"user","uuid":"s1","isSidechain":true,"agentId":"` + id + `","timestamp":"2026-03-01T10:00:02Z","message":{"content":"look"}}
+{"type":"assistant","uuid":"s2","isSidechain":true,"agentId":"` + id + `","timestamp":"2026-03-01T10:00:03Z","message":{"id":"x2","content":[{"type":"text","text":"Found it."}]}}
+`
+	if err := os.WriteFile(filepath.Join(project, "sess-agentid.jsonl"), []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := must(t, "/api/export/-work-app/sess-agentid?format=html")
+	if !strings.Contains(body, "Found it.") {
+		t.Fatal("the export lost the agent's words")
+	}
+	if strings.Contains(body, "<img src=x") {
+		t.Error("the agent id became markup")
+	}
+}
+
+// "Not found" about a path ccx may not read would say what is on disk.
+func TestHandleAPIFile_SaysNothingAboutOtherPaths(t *testing.T) {
+	dir := setupTestDir(t)
+	setTestBackend(dir)
+	there := filepath.Join(t.TempDir(), "there.txt")
+	if err := os.WriteFile(there, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{
+		there:                                 403,
+		filepath.Dir(there):                   403,
+		there + ".gone":                       403,
+		dir + "/projects/../../../etc/passwd": 403,
+		filepath.Join(dir, "auth.json"):       403,
+		filepath.Join(dir, "projects", "no"):  404,
+		filepath.Join(dir, "projects"):        400,
+	} {
+		w := httptest.NewRecorder()
+		handleAPIFile(w, httptest.NewRequest("GET", "/api/file?path="+url.QueryEscape(path), nil))
+		if w.Code != want {
+			t.Errorf("GET /api/file?path=%s = %d, want %d", path, w.Code, want)
 		}
 	}
 }
