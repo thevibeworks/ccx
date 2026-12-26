@@ -52,7 +52,7 @@ ccx reads session files from `~/.claude/`, `~/.codex/`, and `~/.grok/` and gives
 - **The human's profile** — `ccx me` reads only what you typed (prompt history, which outlives session cleanup): working hours, streaks and breaks, rewinds and resends, workspaces held per day, any phrase trended by month with `--term`
 - **Provider filter** — `--provider cc`, `cx`, or `gx` on any command
 - **Date filter** — `--after 2026-03-01 --before 2026-04-01`
-- **Keyboard** — `/` find, `j/k` next and previous, `Enter` open, `Esc` close, `d` theme, `?` for the rest
+- **Keyboard** — `/` find, `j/k` next and previous step, `J/K` ask, `Enter` open, `Esc` close, `d` theme, `?` for the rest
 
 Codex packs rollouts it has not touched for a while (`.jsonl.zst`); ccx reads those as well, in memory.
 
@@ -79,7 +79,9 @@ cd ccx && make build
 ## Usage
 
 ```bash
-ccx web                          # Start web UI (recommended)
+ccx                              # Your latest sessions here, numbered
+ccx trace 2                      # What the agent did in the second one
+ccx web                          # The same in the browser, with everything else
 ccx projects                     # List all projects
 ccx sessions                     # List recent sessions for this workspace
 ccx sessions --all               # List recent sessions across all projects
@@ -87,7 +89,7 @@ ccx sessions --provider=cx       # Codex sessions in this workspace
 ccx sessions --after=2026-03-01  # Date filtered
 ccx sessions --reviews           # Also list Codex's own review runs
 ccx sessions --scope yesterday --tz +8 --all --json # Session containers by end time
-ccx view [session]               # View in terminal
+ccx view [session]               # The conversation, in the terminal
 ccx view [session] --at MSG_ID   # Around one cited message (search --hits / trace message_id)
 ccx export --shape brief         # Export conversation-only HTML
 ccx export --shape human         # Only the human's turns, citable

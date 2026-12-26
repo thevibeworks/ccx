@@ -18,7 +18,7 @@ ccx
 │   └── --sort time|messages|prompts|cost  # Sort order (prompts = human-turn count)
 │   └── --goal SLUG               # Filter by launch-receipt goal (deva --goal)
 │   └── --reviews                 # Also list Codex's own review runs (--json always does, with review_of)
-├── view [session]                # View session in terminal
+├── view [session]                # The conversation in the terminal; the margin has the addresses of trace (3.4)
 │   └── --brief                   # Conversation only
 │   └── --at MSG_ID [--context N] # Walk from a citation (search --hits / trace message_id) to its context
 ├── export [session]              # Export session
@@ -68,6 +68,11 @@ ccx
 └── doctor                        # Check setup, transcript retention, months where history has prompts but no transcript, and models without a price
 ```
 
+A command without a session takes the latest of this folder, else of the
+nearest folder above that has sessions, else of all, and says on stderr
+which. A row number is the place in the list as it is now: give the id when
+you write a command down for later.
+
 `trace`, `export`, `log`, `insight`, `search`, `sessions` and `related`
 replace credentials with `[redacted:<kind>]` and say so on stderr. The
 value is still in the transcript: tell the user where, and do not reach
@@ -76,6 +81,8 @@ for `--no-redact` to repeat it.
 ## Quick Start
 
 ```bash
+ccx                       # The latest sessions of this folder, numbered
+ccx trace 2               # The second of them; view, export and related take a number too
 ccx projects              # List all projects
 ccx sessions              # List recent sessions
 ccx sessions -p cx        # Codex sessions only
