@@ -47,6 +47,7 @@ var (
 	sessionsModel    string
 	sessionsAll      bool
 	sessionsGoal     string
+	sessionsReviews  bool
 )
 
 func init() {
@@ -61,6 +62,7 @@ func init() {
 	sessionsCmd.Flags().StringVar(&sessionsTZ, "tz", "local", "timezone for --scope/--after/--before: IANA name, UTC, local, or offset like +8")
 	sessionsCmd.Flags().StringVar(&sessionsModel, "model", "", "filter by model name substring")
 	sessionsCmd.Flags().BoolVar(&sessionsAll, "all", false, "list sessions across all projects")
+	sessionsCmd.Flags().BoolVar(&sessionsReviews, "reviews", false, "list Codex's own review runs too, instead of counting them on the session they reviewed (--json always lists them)")
 	sessionsCmd.Flags().StringVar(&sessionsGoal, "goal", "", "filter by launch-receipt goal slug (deva --goal)")
 }
 
@@ -98,9 +100,10 @@ func runSessions(cmd *cobra.Command, args []string) error {
 	}
 
 	query := catalog.SessionQuery{
-		Filter: filter,
-		Sort:   catalog.SessionSort(sessionsSort),
-		Limit:  sessionsLimit,
+		Filter:      filter,
+		Sort:        catalog.SessionSort(sessionsSort),
+		Limit:       sessionsLimit,
+		FoldReviews: !sessionsReviews && !sessionsJSON,
 	}
 	if err := catalog.ValidateSessionSort(query.Sort); err != nil {
 		return err
@@ -316,6 +319,16 @@ func sortedBy(sort catalog.SessionSort) (header string, value func(*parser.Sessi
 	return "", nil
 }
 
+func reviewCount(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return " (+1 review)"
+	}
+	return fmt.Sprintf(" (+%d reviews)", n)
+}
+
 func printSessionsTable(sessions []*parser.Session, showProject bool, sort catalog.SessionSort) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 
@@ -344,7 +357,7 @@ func printSessionsTable(sessions []*parser.Session, showProject bool, sort catal
 			figure = value(s)
 		}
 		row(providerTag(s.Provider), truncateDisplay(cleanDisplayText(s.ProjectName), 24), id,
-			formatAge(s.EndTime), figure, sessionSummaryPreview(s.Label(), 64))
+			formatAge(s.EndTime), figure, sessionSummaryPreview(s.Label(), 64)+reviewCount(s.Stats.Reviews))
 	}
 
 	return w.Flush()
@@ -364,8 +377,9 @@ type sessionJSON struct {
 	Messages   int     `json:"messages"`
 	ToolCalls  *int    `json:"tool_calls"` // null: not counted in this provider's list
 	Sidechains int     `json:"sidechains"`
-	Tokens     *int    `json:"tokens"`             // null like tool_calls
-	CostUSD    float64 `json:"cost_usd,omitempty"` // subagents included
+	ReviewOf   string  `json:"review_of,omitempty"` // the session a Codex review run looked at
+	Tokens     *int    `json:"tokens"`              // null like tool_calls
+	CostUSD    float64 `json:"cost_usd,omitempty"`  // subagents included
 	// AgentsCostUSD is the subagents' part of cost_usd.
 	AgentsCostUSD float64 `json:"agents_cost_usd,omitempty"`
 	// CostStatus: priced | partial | unpriced (absent when no tokens).
@@ -393,6 +407,7 @@ func printSessionsJSON(sessions []*parser.Session, receipts *launches.Index) err
 			Model:          s.Model,
 			Messages:       s.Stats.MessageCount,
 			Sidechains:     s.Stats.AgentSidechains,
+			ReviewOf:       s.ReviewOf,
 			CostUSD:        used.CostUSD,
 			AgentsCostUSD:  s.Stats.Agents.CostUSD,
 			CostStatus:     used.CostStatus(),

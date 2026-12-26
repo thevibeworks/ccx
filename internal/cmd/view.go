@@ -194,8 +194,9 @@ func sessionLookupQuery(projectName string, all bool) (catalog.SessionQuery, err
 
 func selectSession(backend provider.Backend, all bool) (*parser.Session, error) {
 	query := catalog.SessionQuery{
-		Sort:  catalog.SortTime,
-		Limit: 10,
+		Sort:        catalog.SortTime,
+		Limit:       10,
+		FoldReviews: true,
 	}
 	if all {
 		query.Scope = catalog.ScopeAll

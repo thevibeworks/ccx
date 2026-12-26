@@ -39,7 +39,7 @@ type Project struct {
 // struct versions silently, so without this stamp an upgraded binary
 // keeps serving parses produced by the old code until the source
 // session file itself happens to change.
-const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ParentID/Kind
+const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ReviewOf
 
 type Session struct {
 	ID           string
@@ -52,6 +52,10 @@ type Session struct {
 	RootMessages []*Message
 	Stats        SessionStats
 	Branches     []Branch // For resume view tree structure
+
+	// ReviewOf is the session this one was started to review: Codex runs
+	// its own reviewer ("Guardian review") as a session, and records whose.
+	ReviewOf string
 
 	Slug      string
 	Title     string // What the session calls itself: the user's title, else the last generated one
@@ -105,6 +109,7 @@ type SessionStats struct {
 	ToolCalls       int
 	Continuations   int
 	AgentSidechains int
+	Reviews         int // review runs folded under this session (catalog.FoldReviews)
 
 	// Token usage (from API responses)
 	InputTokens       int

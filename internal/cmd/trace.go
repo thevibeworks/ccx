@@ -309,8 +309,9 @@ func findGitRootFrom(dir string) string {
 
 func latestTraceSession(backend provider.Backend, all bool) (*parser.Session, error) {
 	query := catalog.SessionQuery{
-		Sort:  catalog.SortTime,
-		Limit: 1,
+		Sort:        catalog.SortTime,
+		Limit:       1,
+		FoldReviews: true, // the latest work, not the reviewer's look at it
 	}
 	if all {
 		query.Scope = catalog.ScopeAll

@@ -341,3 +341,25 @@ func TestThinkingMessageOpensNoStep(t *testing.T) {
 		t.Errorf("a turn that starts without words: %+v", steps)
 	}
 }
+
+func TestReviewRunKnowsWhatItReviewed(t *testing.T) {
+	home := t.TempDir()
+	for name, tt := range map[string]struct{ meta, want string }{
+		"by thread source": {`"parent_thread_id":"p1","thread_source":"guardian_review"`, "p1"},
+		"by source":        {`"parent_thread_id":"p1","source":{"subagent":{"other":"guardian"}}`, "p1"},
+		"no link recorded": {`"source":{"subagent":{"other":"guardian"}}`, ""},
+		"a spawned agent":  {`"parent_thread_id":"p1","thread_source":"subagent","source":{"subagent":{"thread_spawn":{"parent_thread_id":"p1"}}}`, ""},
+		"a plain session":  {`"source":"cli"`, ""},
+	} {
+		path := filepath.Join(home, "sessions", "x.jsonl")
+		writeRollout(t, path, `{"timestamp":"2026-12-01T10:00:00Z","type":"session_meta","payload":{"id":"s","cwd":"/w",`+tt.meta+`}}`+"\n")
+		quick, err := New(home).quickParseSession(path)
+		if err != nil || quick.ReviewOf != tt.want {
+			t.Errorf("%s: quick parse says %q (%v), want %q", name, quick.ReviewOf, err, tt.want)
+		}
+		full, err := New(home).ParseSession(path)
+		if err != nil || full.ReviewOf != tt.want {
+			t.Errorf("%s: full parse says %q (%v), want %q", name, full.ReviewOf, err, tt.want)
+		}
+	}
+}

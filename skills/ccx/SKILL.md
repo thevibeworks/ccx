@@ -17,6 +17,7 @@ ccx
 │   └── --after DATE              # After date (YYYY-MM-DD)
 │   └── --sort time|messages|prompts|cost  # Sort order (prompts = human-turn count)
 │   └── --goal SLUG               # Filter by launch-receipt goal (deva --goal)
+│   └── --reviews                 # Also list Codex's own review runs (--json always does, with review_of)
 ├── view [session]                # View session in terminal
 │   └── --brief                   # Conversation only
 │   └── --at MSG_ID [--context N] # Walk from a citation (search --hits / trace message_id) to its context

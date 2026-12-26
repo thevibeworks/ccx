@@ -178,6 +178,9 @@ func (m *Multi) ListSessions(query catalog.SessionQuery) ([]*parser.Session, err
 		}
 		sessions = filtered
 	}
+	if query.FoldReviews {
+		sessions = catalog.FoldReviews(sessions)
+	}
 	catalog.SortSessions(sessions, query.Sort)
 	if query.Limit > 0 && len(sessions) > query.Limit {
 		sessions = sessions[:query.Limit]

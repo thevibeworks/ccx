@@ -87,7 +87,7 @@ func resolveSessionInQuery(backend provider.Backend, query catalog.SessionQuery,
 		return nil, err
 	}
 	if strings.HasPrefix(sessionID, "@") {
-		return resolveSessionIndex(sessions, sessionID)
+		return resolveSessionIndex(catalog.FoldReviews(sessions), sessionID) // @N counts the rows of the list
 	}
 	session, err := findSessionByIDDescribed(sessions, sessionID)
 	if err != nil {

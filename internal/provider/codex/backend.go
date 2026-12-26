@@ -58,6 +58,19 @@ type sessionMetaPayload struct {
 	AgentNickname *string       `json:"agent_nickname"`
 	AgentRole     *string       `json:"agent_role"`
 	Git           *gitInfoValue `json:"git"`
+
+	ParentThreadID string          `json:"parent_thread_id"`
+	ThreadSource   string          `json:"thread_source"`
+	Source         json.RawMessage `json:"source"` // "cli", or {"subagent":{"other":"guardian"}}
+}
+
+// reviewOf is the thread a Guardian run reviewed, "" for anything else.
+// The link is in the record; a run without it stays on its own.
+func (m sessionMetaPayload) reviewOf() string {
+	if m.ThreadSource == "guardian_review" || strings.Contains(string(m.Source), `"guardian"`) {
+		return m.ParentThreadID
+	}
+	return ""
 }
 
 type gitInfoValue struct {
@@ -564,6 +577,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	defer file.Close()
 
 	sessionID := strings.TrimSuffix(filepath.Base(filePath), ".jsonl")
+	reviewOf := ""
 	threadName := "" // from in-file thread_name_updated events only (cacheable)
 	summary := ""
 	meta := parser.SessionMeta{}
@@ -618,7 +632,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 				continue
 			}
 			if payload.ID != "" {
-				sessionID = payload.ID
+				sessionID, reviewOf = payload.ID, payload.reviewOf()
 			}
 			if meta.CWD == "" && payload.CWD != "" {
 				meta.CWD = payload.CWD
@@ -830,6 +844,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 		ID:          sessionID,
 		FilePath:    filePath,
 		ProjectName: projectName(meta.CWD),
+		ReviewOf:    reviewOf,
 		Summary:     chooseSummary(threadName, summary),
 		StartTime:   firstTime,
 		EndTime:     lastTime,
@@ -853,6 +868,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	defer file.Close()
 
 	sessionID := strings.TrimSuffix(filepath.Base(filePath), ".jsonl")
+	reviewOf := ""
 	threadName := strings.TrimSpace(threadNames[sessionID])
 	sessionVersion := ""
 	sessionBranch := ""
@@ -925,7 +941,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 				continue
 			}
 			if payload.ID != "" {
-				sessionID = payload.ID
+				sessionID, reviewOf = payload.ID, payload.reviewOf()
 				if threadName == "" {
 					threadName = strings.TrimSpace(threadNames[payload.ID])
 				}
@@ -1620,6 +1636,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 		ID:           sessionID,
 		FilePath:     filePath,
 		ProjectName:  projectName(sessionCWD),
+		ReviewOf:     reviewOf,
 		Summary:      chooseSummary(threadName, firstUserSummary),
 		StartTime:    firstTime,
 		EndTime:      lastTime,

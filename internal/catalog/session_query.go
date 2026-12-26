@@ -36,6 +36,29 @@ type SessionQuery struct {
 	Filter        config.SessionFilter
 	Sort          SessionSort
 	Limit         int
+	// FoldReviews takes review runs out of the list and counts them on
+	// the session they reviewed. For lists a person reads; looking up an
+	// id must see every session.
+	FoldReviews bool
+}
+
+// FoldReviews removes the sessions that reviewed another one in the list
+// and counts them there (Stats.Reviews). A review whose session is not
+// in the list keeps its row.
+func FoldReviews(sessions []*parser.Session) []*parser.Session {
+	byID := map[string]*parser.Session{}
+	for _, s := range sessions {
+		byID[s.ID] = s
+	}
+	kept := make([]*parser.Session, 0, len(sessions))
+	for _, s := range sessions {
+		if reviewed := byID[s.ReviewOf]; s.ReviewOf != "" && reviewed != nil && reviewed != s {
+			reviewed.Stats.Reviews++
+			continue
+		}
+		kept = append(kept, s)
+	}
+	return kept
 }
 
 func (q SessionQuery) WithoutLimit() SessionQuery {
@@ -69,6 +92,9 @@ func ApplySessionQuery(projects []*parser.Project, q SessionQuery) []*parser.Ses
 			}
 			sessions = append(sessions, session)
 		}
+	}
+	if q.FoldReviews {
+		sessions = FoldReviews(sessions)
 	}
 	SortSessions(sessions, q.Sort)
 	if q.Limit > 0 && len(sessions) > q.Limit {
