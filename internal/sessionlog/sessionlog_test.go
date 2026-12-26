@@ -600,3 +600,40 @@ func TestCollectCodexScriptsListTheCallsTheyMade(t *testing.T) {
 		t.Errorf("a script nobody can read must say so: %+v", c)
 	}
 }
+
+// A file last written long before the window is not read; one written since
+// is, whatever its records say, and the order of files is kept.
+func TestCollectSkipsFilesLastWrittenBeforeTheWindow(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "projects", "-work-app")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 5, 2, 0, 0, 0, 0, time.UTC)
+	write := func(name string, written time.Time) {
+		path := filepath.Join(dir, name+".jsonl")
+		line := `{"type":"user","uuid":"` + name + `","sessionId":"` + name + `","timestamp":"2026-05-02T09:00:00Z","message":{"content":"said in ` + name + `"}}` + "\n"
+		if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, written, written); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 20 {
+		write(fmt.Sprintf("s%02d", i), start.Add(time.Duration(i)*time.Hour))
+	}
+	write("slack", start.Add(-23*time.Hour))
+	write("old", start.Add(-25*time.Hour))
+	bundle, err := Collect([]Source{{Provider: "claude-code", Home: home}}, Options{Start: start, End: start.Add(24 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range bundle.Records {
+		got = append(got, r.SessionID)
+	}
+	if len(got) != 21 || got[0] != "s00" || got[19] != "s19" || got[20] != "slack" {
+		t.Errorf("records of %v", got)
+	}
+}

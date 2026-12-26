@@ -7,8 +7,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -233,11 +236,11 @@ func Collect(sources []Source, opts Options) (*Bundle, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, file := range files {
-			scan, err := scanFile(source, file, opts)
-			if err != nil {
-				return nil, err
-			}
+		found, err := scanFiles(source, files, opts)
+		if err != nil {
+			return nil, err
+		}
+		for _, scan := range found {
 			if scan == nil || len(scan.Records) == 0 {
 				continue
 			}
@@ -493,6 +496,43 @@ func discoverFiles(source Source) ([]string, error) {
 	}
 	sort.Strings(files)
 	return files, nil
+}
+
+// clockSlack is how much later than a file's last write a record in it may
+// claim to be from: clocks of containers and copies disagree.
+const clockSlack = 24 * time.Hour
+
+// scanFiles reads the files that can hold a record of the window, several
+// at once, and returns what they hold in the order of files. Transcripts
+// are only added to, so one last written before the window has nothing in it.
+func scanFiles(source Source, files []string, opts Options) ([]*fileScan, error) {
+	scans := make([]*fileScan, len(files))
+	errs := make([]error, len(files))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), 8, len(files)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(files) {
+					return
+				}
+				if info, err := os.Stat(files[i]); err == nil && info.ModTime().Add(clockSlack).Before(opts.Start) {
+					continue
+				}
+				scans[i], errs[i] = scanFile(source, files[i], opts)
+			}
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return scans, nil
 }
 
 func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
