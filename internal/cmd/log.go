@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -12,12 +13,13 @@ import (
 
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/insight"
+	"github.com/thevibeworks/ccx/internal/redact"
 	"github.com/thevibeworks/ccx/internal/sessionlog"
 )
 
 var logCmd = &cobra.Command{
 	Use:   "log [project]",
-	Short: "Slice session logs by time scope",
+	Short: "Every record of a time window, in order",
 	Long: `Slice raw coding-agent session logs by timestamp.
 
 Sessions can run for days or months, so time-scoped review must use log
@@ -140,6 +142,7 @@ func runLog(cmd *cobra.Command, args []string) error {
 		Kinds:         kinds,
 		Match:         match,
 		Context:       logContext,
+		Redact:        redactor(),
 	})
 	if err != nil {
 		return err
@@ -147,12 +150,14 @@ func runLog(cmd *cobra.Command, args []string) error {
 	if projectName != "" && len(bundle.Sessions) == 0 {
 		warnUnknownLogProject(projectName)
 	}
+	out := redact.NewMeter(os.Stdout)
+	defer func() { noteRedacted(out.Counts) }()
 	if logJSON {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(bundle)
 	}
-	return printLogTable(bundle)
+	return printLogTable(out, bundle)
 }
 
 // matchValueError names the `--match -w X` trap: cobra hands "-w" to
@@ -255,11 +260,11 @@ func parseLogTime(raw string, loc *time.Location) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("expected RFC3339 timestamp or YYYY-MM-DD date")
 }
 
-func printLogTable(bundle *sessionlog.Bundle) error {
+func printLogTable(out io.Writer, bundle *sessionlog.Bundle) error {
 	if bundle == nil {
 		return nil
 	}
-	fmt.Printf("ccx log · %s · %s\n", bundle.Scope.Label, bundle.Scope.TimeZone)
+	fmt.Fprintf(out, "ccx log · %s · %s\n", bundle.Scope.Label, bundle.Scope.TimeZone)
 	recordsLabel := fmt.Sprintf("records %d", bundle.Metrics.Records)
 	if bundle.Metrics.RecordsMatched > 0 || len(bundle.Records) == 0 && bundle.Metrics.Records > 0 && bundle.Metrics.RecordsReturned == 0 {
 		recordsLabel = fmt.Sprintf("records %d · matched %d", bundle.Metrics.Records, bundle.Metrics.RecordsMatched)
@@ -267,20 +272,23 @@ func printLogTable(bundle *sessionlog.Bundle) error {
 	if bundle.Metrics.RecordsReturned != bundle.Metrics.Records && bundle.Metrics.RecordsReturned != bundle.Metrics.RecordsMatched {
 		recordsLabel += fmt.Sprintf(" · showing %d", bundle.Metrics.RecordsReturned)
 	}
-	fmt.Printf("%s to %s · source log files %d · %s\n\n",
+	fmt.Fprintf(out, "%s to %s · source log files %d · %s\n\n",
 		bundle.Scope.Start.Format("2006-01-02 15:04"),
 		bundle.Scope.End.Format("2006-01-02 15:04"),
 		bundle.Metrics.Sessions,
 		recordsLabel)
+	for _, w := range bundle.Warnings {
+		fmt.Fprintln(os.Stderr, "warning: "+w)
+	}
 	if len(bundle.Records) == 0 {
-		fmt.Println("No log records in this scope.")
+		fmt.Fprintln(out, "No log records in this scope.")
 		return nil
 	}
 	loc := logLocation
 	if loc == nil {
 		loc = time.Local
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "WHEN\tSRC\tKIND\tSESSION\tPROJECT\tTEXT")
 	for _, record := range bundle.Records {
 		kind := record.Kind

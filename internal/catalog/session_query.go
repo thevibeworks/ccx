@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -35,6 +36,29 @@ type SessionQuery struct {
 	Filter        config.SessionFilter
 	Sort          SessionSort
 	Limit         int
+	// FoldReviews takes review runs out of the list and counts them on
+	// the session they reviewed. For lists a person reads; looking up an
+	// id must see every session.
+	FoldReviews bool
+}
+
+// FoldReviews removes the sessions that reviewed another one in the list
+// and counts them there (Stats.Reviews). A review whose session is not
+// in the list keeps its row.
+func FoldReviews(sessions []*parser.Session) []*parser.Session {
+	byID := map[string]*parser.Session{}
+	for _, s := range sessions {
+		byID[s.ID] = s
+	}
+	kept := make([]*parser.Session, 0, len(sessions))
+	for _, s := range sessions {
+		if reviewed := byID[s.ReviewOf]; s.ReviewOf != "" && reviewed != nil && reviewed != s {
+			reviewed.Stats.Reviews++
+			continue
+		}
+		kept = append(kept, s)
+	}
+	return kept
 }
 
 func (q SessionQuery) WithoutLimit() SessionQuery {
@@ -68,6 +92,9 @@ func ApplySessionQuery(projects []*parser.Project, q SessionQuery) []*parser.Ses
 			}
 			sessions = append(sessions, session)
 		}
+	}
+	if q.FoldReviews {
+		sessions = FoldReviews(sessions)
 	}
 	SortSessions(sessions, q.Sort)
 	if q.Limit > 0 && len(sessions) > q.Limit {
@@ -176,6 +203,53 @@ func ProjectMatchesName(project *parser.Project, name string) bool {
 	}
 	return strings.Contains(SlugifyProjectQuery(project.Name), slugQuery) ||
 		strings.Contains(SlugifyProjectQuery(project.Path), slugQuery)
+}
+
+// FindProjects returns the projects a name means: those that are called
+// that, else the first that contains it.
+func FindProjects(projects []*parser.Project, name string) []*parser.Project {
+	if found := ProjectsNamed(projects, name); len(found) > 0 {
+		return found
+	}
+	return ProjectsContaining(projects, name)
+}
+
+// ProjectsNamed returns the projects called name: the one whose encoded
+// path it is, else every one with that display name or directory name,
+// which several can share.
+func ProjectsNamed(projects []*parser.Project, name string) []*parser.Project {
+	query := strings.ToLower(strings.TrimSpace(name))
+	if query == "" {
+		return nil
+	}
+	var byName, byDir []*parser.Project
+	for _, p := range projects {
+		switch {
+		case p == nil:
+		case strings.ToLower(p.EncodedName) == query:
+			return []*parser.Project{p}
+		case strings.ToLower(p.Name) == query:
+			byName = append(byName, p)
+		case p.Path != "" && strings.ToLower(filepath.Base(p.Path)) == query:
+			byDir = append(byDir, p)
+		}
+	}
+	return append(byName, byDir...)
+}
+
+// ProjectsContaining returns the first project with name somewhere in its
+// name or path: what a person types when they do not know the whole.
+func ProjectsContaining(projects []*parser.Project, name string) []*parser.Project {
+	query := strings.ToLower(strings.TrimSpace(name))
+	if query == "" {
+		return nil
+	}
+	for _, p := range projects {
+		if p != nil && (strings.Contains(strings.ToLower(p.Name), query) || strings.Contains(strings.ToLower(p.Path), query)) {
+			return []*parser.Project{p}
+		}
+	}
+	return nil
 }
 
 // SlugifyProjectQuery folds a name or path onto claude-code's project

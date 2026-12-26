@@ -118,6 +118,8 @@ type Prompt struct {
 	Time time.Time `json:"time"`
 	Line int       `json:"line"`
 	Text string    `json:"text"`
+	// MidTurn: typed while the agent worked, so it started no turn.
+	MidTurn bool `json:"mid_turn,omitempty"`
 }
 
 // SessionDigest is one logical session's evidence for the window.
@@ -158,6 +160,9 @@ type SessionDigest struct {
 	// count honest.
 	EditedPaths          []string `json:"edited_paths,omitempty"`
 	EditedPathsTruncated bool     `json:"edited_paths_truncated,omitempty"`
+	// UnreadCalls may have written files the transcript does not name:
+	// with any, edits is a floor, and 0 edits is "unknown".
+	UnreadCalls int `json:"unread_calls,omitempty"`
 	// Whole-session usage from the provider's own accounting (not
 	// sliced to the window: token counts are per message and cost is
 	// per session; Relation says whether the session spills over).
@@ -256,7 +261,7 @@ func BuildReport(bundle *sessionlog.Bundle, lookup SessionLookup, includeRecords
 		case "user_prompt":
 			if mainThread {
 				d.UserPrompts++
-				prompts[r.SessionID] = append(prompts[r.SessionID], Prompt{Time: r.Timestamp, Line: r.Line, Text: truncate(r.Text, promptTextMax)})
+				prompts[r.SessionID] = append(prompts[r.SessionID], Prompt{Time: r.Timestamp, Line: r.Line, Text: truncate(r.Text, promptTextMax), MidTurn: r.MidTurn})
 			}
 		case "assistant_message":
 			if mainThread {
@@ -269,14 +274,21 @@ func BuildReport(bundle *sessionlog.Bundle, lookup SessionLookup, includeRecords
 			d.ToolCalls++
 			if isEditTool(r.Tool) {
 				d.Edits++
-				if r.Path != "" {
-					set := editedPaths[r.SessionID]
-					if set == nil {
-						set = map[string]struct{}{}
-						editedPaths[r.SessionID] = set
-					}
-					set[r.Path] = struct{}{}
+				paths := r.Paths
+				if len(paths) == 0 && r.Path != "" {
+					paths = []string{r.Path}
 				}
+				set := editedPaths[r.SessionID]
+				if set == nil && len(paths) > 0 {
+					set = map[string]struct{}{}
+					editedPaths[r.SessionID] = set
+				}
+				for _, p := range paths {
+					set[p] = struct{}{}
+				}
+			}
+			if r.Unread {
+				d.UnreadCalls++
 			}
 			if isCommit(r) {
 				d.Commits++
@@ -322,7 +334,7 @@ func BuildReport(bundle *sessionlog.Bundle, lookup SessionLookup, includeRecords
 			continue
 		}
 		d.Model = s.Model
-		d.Summary = s.Summary
+		d.Summary = s.Label()
 		used := s.Stats.AllIn() // a session and its subagents are one session here
 		d.Tokens = used.TotalTokens()
 		d.CostUSD = used.CostUSD
@@ -381,6 +393,7 @@ func BuildReport(bundle *sessionlog.Bundle, lookup SessionLookup, includeRecords
 		report.Metrics.RecordsReturned = len(report.Records)
 		report.Metrics.Truncated = bundle.Metrics.Truncated || len(report.Records) < len(bundle.Records)
 	}
+	report.Warnings = append(report.Warnings, bundle.Warnings...)
 	if lookup == nil {
 		report.Warnings = append(report.Warnings, "no provider accounting joined: model, summary, and cost are empty")
 	}

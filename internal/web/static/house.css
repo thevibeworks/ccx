@@ -1,0 +1,127 @@
+/* The house material of thevibeworks. ccx and cctrace carry this same file;
+   change both or neither. The rules it serves are in docs/design/house.md:
+
+     Orange is you. Ink is the machine. Hollow is not measured.
+
+   Steel frame, paper, one printed ink. The two signal colors are the ones
+   ctxboard took from JIS Z 9103: yellow-red marks the human, blue marks
+   where the reader is and what the reader does. Red is a failure. Nothing
+   else has a color, except data that needs categories (the --d inks). */
+:root {
+  color-scheme: light dark;
+  --rack:     light-dark(oklch(0.945 0.005 245), oklch(0.185 0.008 250));  /* the frame */
+  --sheet:    light-dark(oklch(0.993 0.002 95),  oklch(0.225 0.008 250));  /* what is read */
+  --inset:    light-dark(oklch(0.963 0.004 245), oklch(0.265 0.008 250));  /* what a machine wrote */
+  --raised:   light-dark(oklch(1 0 0),           oklch(0.275 0.009 250));  /* menus, only while asked for */
+  --ink:      light-dark(oklch(0.235 0.014 260), oklch(0.935 0.006 95));
+  --ink-2:    light-dark(oklch(0.42 0.012 260),  oklch(0.79 0.008 250));
+  --ink-3:    light-dark(oklch(0.51 0.010 260),  oklch(0.68 0.008 250));
+  --line:     light-dark(oklch(0.885 0.006 245), oklch(0.315 0.008 250));
+  --line-2:   light-dark(oklch(0.78 0.008 245),  oklch(0.43 0.010 250));
+
+  --you:      light-dark(oklch(0.72 0.16 55),    oklch(0.76 0.15 58));     /* the human */
+  --you-ink:  oklch(0.21 0.02 60);                                         /* text on it */
+  --you-text: light-dark(oklch(0.50 0.125 50),   oklch(0.80 0.13 62));     /* it, as text */
+  --you-soft: light-dark(oklch(0.945 0.035 62),  oklch(0.31 0.045 55));
+  --here:     light-dark(oklch(0.47 0.135 258),  oklch(0.74 0.12 255));    /* the reader */
+  --here-soft:light-dark(oklch(0.925 0.030 258), oklch(0.32 0.055 258));
+  --bad:      light-dark(oklch(0.52 0.18 27),    oklch(0.71 0.15 25));
+  --bad-soft: light-dark(oklch(0.935 0.035 27),  oklch(0.31 0.065 27));
+  --good:     light-dark(oklch(0.47 0.10 150),   oklch(0.74 0.12 150));
+  --good-soft:light-dark(oklch(0.935 0.045 150), oklch(0.31 0.05 150));
+
+  /* The tape: height says how much the work touched the world, and the ink
+     deepens with it. Said, looked, ran, changed. */
+  --w1: light-dark(oklch(0.66 0.008 250), oklch(0.50 0.010 250));
+  --w2: light-dark(oklch(0.56 0.010 255), oklch(0.60 0.010 250));
+  --w3: light-dark(oklch(0.42 0.012 258), oklch(0.75 0.008 250));
+  --w4: var(--ink);
+  --h1: 12%; --h2: 28%; --h3: 48%; --h4: 100%;
+
+  /* Categories, for data that has them: three inks for what a tool sets up,
+     two greens for the work. None shouts, and none is orange, red or the
+     reader's blue. */
+  --d-slate:  light-dark(oklch(0.40 0.020 258), oklch(0.80 0.015 250));
+  --d-steel:  light-dark(oklch(0.62 0.022 248), oklch(0.60 0.022 250));
+  --d-mist:   light-dark(oklch(0.80 0.016 245), oklch(0.43 0.018 250));
+  --d-pine:   light-dark(oklch(0.46 0.060 180), oklch(0.56 0.065 180));
+  --d-teal:   light-dark(oklch(0.66 0.075 180), oklch(0.74 0.075 180));
+
+  /* Atkinson Hyperlegible, drawn by the Braille Institute so that no two
+     characters are mistaken for each other. The mono is for addresses,
+     figures and what a machine wrote. */
+  --sans: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+  --mono: "Atkinson Hyperlegible Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "PingFang SC", "Noto Sans CJK SC", monospace;
+
+  --r: 4px;        /* controls */
+  --r-s: 2px;      /* cells, keys, code */
+  --bar: 46px;
+  --shadow: 0 1px 2px light-dark(oklch(0.235 0.014 260 / .08), oklch(0 0 0 / .4)), 0 10px 28px -10px light-dark(oklch(0.235 0.014 260 / .28), oklch(0 0 0 / .7));
+}
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"] { color-scheme: dark; }
+
+:focus-visible { outline: 2px solid var(--here); outline-offset: 1px; border-radius: var(--r-s); }
+::selection { background: color-mix(in oklab, var(--here) 26%, transparent); }
+
+/* The mark: the name, and the cell where you are. */
+.mark { display: inline-flex; align-items: center; gap: 3px; flex: none; font: 700 17px/1 var(--mono); letter-spacing: -.02em; color: var(--ink); text-decoration: none; }
+.mark i { width: 8px; height: 17px; background: var(--you); }
+
+/* A turn's number is the human's: filled where you are, outlined elsewhere. */
+.key {
+  display: inline-grid; place-items: center; flex: none; min-width: 20px; height: 18px; padding: 0 4px;
+  border-radius: var(--r-s); font: 700 11px/1 var(--mono); font-variant-numeric: tabular-nums;
+  color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--you);
+}
+.key.on, .on > .key, .now > a > .key { background: var(--you); color: var(--you-ink); }
+
+/* A run in progress is a cursor, waiting. */
+.cursor-cell { display: inline-block; flex: none; width: 6px; height: 12px; background: var(--ink); vertical-align: -1px; }
+@media (prefers-reduced-motion: no-preference) {
+  .cursor-cell { animation: cursor 1.1s steps(1) infinite; }
+  @keyframes cursor { 55% { opacity: .12; } }
+}
+
+/* The tape: the run, from left to right. Orange is a prompt; a cell is a
+   step, as wide as it took and as tall as it touched the world. Below the
+   line: red for what failed, orange for where the human stepped in. */
+.tape { flex: none; position: relative; height: 52px; padding: 2px 16px 0; border-bottom: 1px solid var(--line-2); overflow: hidden; }
+.tape-track { display: flex; gap: 4px; height: 100%; }
+.tape-turn { flex: 1 1 0; min-width: 3px; display: flex; flex-direction: column; overflow: hidden; container-type: inline-size; cursor: pointer; }
+@container (max-width: 7px) { .tape-n { visibility: hidden; } }
+@container (max-width: 14px) { .tape-n:not(.d1) { visibility: hidden; } }
+@container (max-width: 21px) { .tape-n.d3, .tape-n.d4 { visibility: hidden; } }
+.tape-n { height: 16px; font: 11px/16px var(--mono); color: var(--ink-2); overflow: hidden; white-space: nowrap; }
+.tape-turn:hover .tape-n { color: var(--ink); }
+.tape-turn.now .tape-n { color: var(--ink); font-weight: 700; }
+.tape-cells { display: flex; align-items: flex-end; gap: 1px; height: 23px; border-bottom: 1px solid var(--line-2); }
+.tape-cells i { flex: 1 1 0; min-width: 1px; height: var(--h1); background: var(--w1); position: relative; }
+.tape-cells i::before { content: ""; position: absolute; inset: auto 0 0; height: 23px; }
+.tape-cells i:hover { outline: 1.5px solid var(--here); outline-offset: 0; z-index: 1; }
+.tape-cells .u { flex: 0 0 4px; height: 100%; background: var(--you); }
+.tape-cells .look { height: var(--h2); background: var(--w2); }
+.tape-cells .ran { height: var(--h3); background: var(--w3); }
+.tape-cells .edit { height: var(--h4); background: var(--w4); }
+.tape-cells .agents { height: var(--h3); background: none; box-shadow: inset 0 0 0 1.5px var(--w3); }
+.tape-cells .x::after, .tape-cells .s::after { content: ""; position: absolute; left: 0; bottom: -6px; width: max(100%, 2px); max-width: 8px; height: 3px; background: var(--bad); }
+.tape-cells .s::after { background: var(--you); }
+.tape-now { position: absolute; top: 18px; bottom: 3px; left: 0; width: 2px; background: var(--here); pointer-events: none; transform: translateX(-10px); }
+.tape-now::before { content: ""; position: absolute; top: -3px; left: -3px; width: 8px; height: 4px; background: var(--here); clip-path: polygon(0 0, 100% 0, 50% 100%); }
+
+/* The shape of a run, in a list: the same scale as the tape. */
+.shape { display: block; flex: none; width: 120px; height: 18px; overflow: visible; }
+.shape .w { fill: var(--w3); }
+.shape .u { fill: var(--you); }
+.shape .none { fill: none; stroke: var(--line-2); }
+
+/* One choice of several is printed in reverse. */
+.seg { display: inline-flex; flex: none; border: 1px solid var(--line-2); border-radius: var(--r); overflow: hidden; background: var(--sheet); }
+.seg > * {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 0; border-radius: 0; background: none;
+  color: var(--ink-2); font: 12px/1 var(--sans); white-space: nowrap; text-decoration: none; cursor: pointer;
+}
+.seg > * + * { border-left: 1px solid var(--line); }
+.seg > *:hover { color: var(--ink); background: var(--inset); text-decoration: none; }
+.seg > :is([aria-current="true"], [aria-pressed="true"], .active) { background: var(--ink); color: var(--sheet); border-left-color: var(--ink); }
+.seg > :focus-visible { outline-offset: -3px; }

@@ -150,59 +150,6 @@ func TestComputeStats(t *testing.T) {
 	}
 }
 
-func TestExtractSummary(t *testing.T) {
-	tests := []struct {
-		name     string
-		messages []*Message
-		expected string
-	}{
-		{
-			name:     "empty messages",
-			messages: []*Message{},
-			expected: "(no summary)",
-		},
-		{
-			name: "first user prompt",
-			messages: []*Message{
-				{Kind: KindUserPrompt, Content: []ContentBlock{{Type: "text", Text: "Hello world"}}},
-			},
-			expected: "Hello world",
-		},
-		{
-			name: "multiline - returns first line",
-			messages: []*Message{
-				{Kind: KindUserPrompt, Content: []ContentBlock{{Type: "text", Text: "First line\nSecond line"}}},
-			},
-			expected: "First line",
-		},
-		{
-			name: "skips non-user messages",
-			messages: []*Message{
-				{Kind: KindAssistant, Content: []ContentBlock{{Type: "text", Text: "Response"}}},
-				{Kind: KindUserPrompt, Content: []ContentBlock{{Type: "text", Text: "Actual prompt"}}},
-			},
-			expected: "Actual prompt",
-		},
-		{
-			name: "skips tool results",
-			messages: []*Message{
-				{Kind: KindToolResult, Content: []ContentBlock{{Type: "text", Text: "Tool output"}}},
-				{Kind: KindUserPrompt, Content: []ContentBlock{{Type: "text", Text: "User question"}}},
-			},
-			expected: "User question",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := extractSummary(tt.messages)
-			if result != tt.expected {
-				t.Errorf("extractSummary() = %q, want %q", result, tt.expected)
-			}
-		})
-	}
-}
-
 func TestBuildMessageTree(t *testing.T) {
 	messages := []*Message{
 		{UUID: "1", ParentUUID: ""},
@@ -408,7 +355,7 @@ func TestParseSession_TimestampRFC3339Nano_AndSummaryLine(t *testing.T) {
 	dir := t.TempDir()
 	sessionPath := filepath.Join(dir, "test.jsonl")
 
-	content := `{"type":"summary","summary":"Test session for JSONL parsing","leafUuid":"test-leaf-uuid"}
+	content := `{"type":"summary","summary":"Test session for JSONL parsing","leafUuid":"a1"}
 {"type":"user","timestamp":"2025-12-24T10:00:00.000Z","uuid":"u1","message":{"role":"user","content":"Create a hello world function"}}
 {"type":"assistant","timestamp":"2025-12-24T10:00:05.000Z","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}
 `
@@ -421,8 +368,8 @@ func TestParseSession_TimestampRFC3339Nano_AndSummaryLine(t *testing.T) {
 		t.Fatalf("ParseSession() error: %v", err)
 	}
 
-	if session.Summary != "Test session for JSONL parsing" {
-		t.Fatalf("Summary = %q, want %q", session.Summary, "Test session for JSONL parsing")
+	if session.Label() != "Test session for JSONL parsing" || session.Summary != "Create a hello world function" {
+		t.Fatalf("Label = %q, Summary = %q, want the summary line and the prompt", session.Label(), session.Summary)
 	}
 
 	wantStart, err := time.Parse(time.RFC3339Nano, "2025-12-24T10:00:00.000Z")
@@ -440,9 +387,9 @@ func TestParseSession_TimestampRFC3339Nano_AndSummaryLine(t *testing.T) {
 		t.Fatalf("EndTime = %s, want %s", session.EndTime.Format(time.RFC3339Nano), wantEnd.Format(time.RFC3339Nano))
 	}
 
-	qSummary, qStart, qEnd, _, _ := quickParseSession(sessionPath)
-	if qSummary != "Test session for JSONL parsing" {
-		t.Fatalf("quickParseSession summary = %q, want %q", qSummary, "Test session for JSONL parsing")
+	qSummary, qStart, qEnd, _, qMeta := quickParseSession(sessionPath)
+	if qSummary != session.Summary || qMeta.Title != session.Title {
+		t.Fatalf("quickParseSession = %q, %q, want %q, %q", qSummary, qMeta.Title, session.Summary, session.Title)
 	}
 	if qStart.IsZero() || qEnd.IsZero() {
 		t.Fatalf("quickParseSession returned zero timestamps: start=%s end=%s", qStart, qEnd)

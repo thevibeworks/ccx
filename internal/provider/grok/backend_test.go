@@ -3,7 +3,9 @@ package grok
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/thevibeworks/ccx/internal/parser"
 )
@@ -66,6 +68,57 @@ func TestFindSessionByPrefix(t *testing.T) {
 	}
 	if s.Summary != "Fix greeting bug with tool calls" {
 		t.Errorf("summary: %q", s.Summary)
+	}
+}
+
+// Grok flags no error and names its tools its own way; unread, both came
+// out as "0 files edited, 0 tool errors".
+func TestToolNamesInputsAndFailures(t *testing.T) {
+	if got := normalizeToolName("search_replace") + normalizeToolName("write") + normalizeToolName("grep"); got != "EditWriteGrep" {
+		t.Errorf("tool names = %s", got)
+	}
+	if m := normalizeInput(map[string]any{"target_file": "/w/a"}).(map[string]any); m["file_path"] != "/w/a" {
+		t.Errorf("a read's path = %v", m)
+	}
+	for _, tt := range []struct {
+		tool, output string
+		failed       bool
+	}{
+		{"Bash", "exit: 0\nok", false},
+		{"Bash", "exit: 127\nnot found", true},
+		{"Bash", "<task-id>x</task-id>", false},
+		{"Read", "Error: /w/a does not exist.", true},
+		{"Read", "1→Error: this is the file", false},
+		{"WebFetch", "Error: a page about errors", false},
+	} {
+		if got := callFailed(tt.tool, tt.output); got != tt.failed {
+			t.Errorf("%s %q: failed = %v", tt.tool, tt.output, got)
+		}
+	}
+}
+
+func TestResultsReachTheReader(t *testing.T) {
+	b := New(fixtureHome(t))
+	s, err := b.FindSession("", "01900000-0000-7000-8000-000000000002")
+	if err != nil || s == nil {
+		t.Fatal(err)
+	}
+	if !s.Stats.Uncounted {
+		t.Error("the list has no calls or tokens to count, and must say so")
+	}
+	full, err := b.ParseSession(s.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Stats.Uncounted {
+		t.Error("the full parse counts")
+	}
+	for _, m := range parser.FlattenSessionMessages(full) {
+		for _, c := range m.Content {
+			if c.Type == "tool_result" && (c.ToolResult == nil || c.ToolResult == "" || c.ToolName == "") {
+				t.Errorf("result %s has no text or no tool: %+v", c.ToolID, c)
+			}
+		}
 	}
 }
 
@@ -191,5 +244,34 @@ func TestChatFormatVersionGate(t *testing.T) {
 	}
 	if _, err := quickSession(dir); err == nil {
 		t.Fatal("a future chat_format_version must fail loud, not parse garbage")
+	}
+}
+
+// Grok writes its environment, rules and skills as user lines. They are not
+// what the human asked, and must not take the time of the first prompt.
+func TestParseChatHistory_EnvelopeLinesAreNotPrompts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chat_history.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"user","content":"<user_info>\nOS: linux\n</user_info>\n<rules>\nBe brief.\n</rules>"}
+{"type":"user","content":"<system-reminder>\nSkills: none\n</system-reminder>"}
+{"type":"user","content":"<user_info>\nOS: linux\n</user_info>\n<user_query>\nFix the login\n</user_query>"}
+{"type":"assistant","content":"On it."}
+{"type":"user","content":"<system-reminder>\nA task ended\n</system-reminder>"}
+{"type":"user","content":"and the tests"}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first, second := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC), time.Date(2026, 7, 1, 11, 0, 0, 0, time.UTC)
+	messages, stats, err := parseChatHistory(path, &parser.Session{}, []time.Time{first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asks []string
+	for _, m := range messages {
+		if m.Kind == parser.KindUserPrompt {
+			asks = append(asks, m.Said()+" @"+m.Timestamp.Format("15:04"))
+		}
+	}
+	if got := strings.Join(asks, "; "); got != "Fix the login @10:00; and the tests @11:00" || stats.UserPrompts != 2 {
+		t.Errorf("prompts = %q (%d), want the two that were typed, at their own times", got, stats.UserPrompts)
 	}
 }

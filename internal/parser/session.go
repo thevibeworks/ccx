@@ -2,15 +2,19 @@ package parser
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
 
-func ParseSession(filePath string) (*Session, error) {
+func ParseSession(filePath string) (*Session, error) { return ParseSessionFor(nil, filePath) }
+
+// ParseSessionFor parses what a search needs (see Search), or everything
+// when find is nil. A search gets no RawJSON.
+func ParseSessionFor(find *Search, filePath string) (*Session, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -18,8 +22,8 @@ func ParseSession(filePath string) (*Session, error) {
 	defer file.Close()
 
 	var messages []*Message
-	var summaryFromFile string
 	var titles sessionTitles
+	var line lineage
 	var sessionSlug, sessionVersion, sessionBranch, sessionCWD string
 	logicalParents := make(map[string]string) // compact_boundary UUID -> logical parent UUID
 	scanner := bufio.NewScanner(file)
@@ -30,16 +34,24 @@ func ParseSession(filePath string) (*Session, error) {
 	parseErrors := 0
 	for scanner.Scan() {
 		lineNum++
-		line := scanner.Text()
-		if strings.TrimSpace(line) == "" {
+		record := scanner.Bytes()
+		if find != nil {
+			if err := find.Err(); err != nil {
+				return nil, err
+			}
+			record = find.claudeLine(record)
+		}
+		if len(bytes.TrimSpace(record)) == 0 {
 			continue
 		}
 
 		var raw rawMessage
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		if err := json.Unmarshal(record, &raw); err != nil {
 			parseErrors++
 			continue
 		}
+		_, again := line.links[raw.UUID] // a resumed session can repeat its records
+		line.see(&raw)
 
 		// Extract session metadata from first message that has it
 		if sessionSlug == "" && raw.Slug != "" {
@@ -63,22 +75,27 @@ func ParseSession(filePath string) (*Session, error) {
 			continue
 		}
 
-		if raw.Type == "summary" && summaryFromFile == "" {
-			if s := strings.TrimSpace(raw.Summary); s != "" {
-				summaryFromFile = s
+		if msg := parseInterjection(raw); msg != nil && !again {
+			if find == nil {
+				msg.RawJSON = string(record)
 			}
+			messages = append(messages, msg)
 			continue
 		}
-
 		if raw.Type != "user" && raw.Type != "assistant" {
 			continue
 		}
 
 		msg := parseMessage(raw)
 		if msg != nil {
-			msg.RawJSON = line
+			if find == nil {
+				msg.RawJSON = string(record)
+			}
 			msg.SubAgentResult = parseToolUseResult(raw.ToolUseResult)
 			messages = append(messages, msg)
+			if raw.Type == "user" && !raw.IsMeta && !raw.IsCompactSummary && !raw.IsSidechain {
+				line.ask(raw.UUID, extractTextFromContent(raw.Message.Content))
+			}
 		}
 	}
 
@@ -91,6 +108,7 @@ func ParseSession(filePath string) (*Session, error) {
 	}
 	collapseResponseUsage(messages)
 
+	hangInterjections(messages, &line)
 	rootMessages := buildMessageTree(messages)
 	stats := computeStats(messages)
 
@@ -98,8 +116,10 @@ func ParseSession(filePath string) (*Session, error) {
 	// collapse is one figure per API response. Computed here so the
 	// session total is guaranteed equal to the sum of per-turn costs
 	// every surface renders (single source of truth).
+	var models ModelUses
 	for _, msg := range messages {
 		if msg.Usage != nil {
+			models.Add(msg.Model, msg.Usage.Total())
 			stats.InputTokens += msg.Usage.InputTokens
 			stats.OutputTokens += msg.Usage.OutputTokens
 			stats.CacheReadTokens += msg.Usage.CacheReadTokens
@@ -114,13 +134,17 @@ func ParseSession(filePath string) (*Session, error) {
 	var startTime, endTime time.Time
 	if len(messages) > 0 {
 		startTime = messages[0].Timestamp
-		endTime = messages[len(messages)-1].Timestamp
+		last := len(messages) - 1
+		for last > 0 && messages[last].Kind == KindInterjection {
+			last-- // it has the time it was typed, before the record above it
+		}
+		endTime = messages[last].Timestamp
 		stats.DurationSeconds = endTime.Sub(startTime).Seconds()
 	}
 
-	summary := summaryFromFile
+	summary := line.first()
 	if summary == "" {
-		summary = extractSummary(messages)
+		summary = "(no summary)"
 	}
 
 	// Load sub-agent sidechain files. Claude Code stores sub-agent
@@ -134,11 +158,15 @@ func ParseSession(filePath string) (*Session, error) {
 	// the main view by the IsSidechain flag but count in Stats and
 	// are available for sidechain-specific views (outline, timeline
 	// sub-agent satellites, export --shape=trace).
-	sidechainMsgs := loadSidechainFiles(filePath)
+	sidechainMsgs := loadSidechainFiles(find, filePath)
+	if err := find.Err(); err != nil {
+		return nil, err
+	}
 	if len(sidechainMsgs) > 0 {
 		stats.AgentSidechains += len(sidechainMsgs)
 		for _, msg := range sidechainMsgs {
 			stats.Agents.add(msg.Usage)
+			models.Add(msg.Model, msg.Usage.Total())
 		}
 		rootMessages = append(rootMessages, buildMessageTree(sidechainMsgs)...)
 	}
@@ -152,11 +180,12 @@ func ParseSession(filePath string) (*Session, error) {
 		RootMessages: rootMessages,
 		Stats:        stats,
 		Slug:         sessionSlug,
-		Title:        titles.best(),
+		Title:        titles.best(line.title()),
 		Version:      sessionVersion,
 		GitBranch:    sessionBranch,
 		CWD:          sessionCWD,
 		Model:        extractModel(messages),
+		Models:       models,
 	}
 
 	return session, nil
@@ -190,7 +219,6 @@ func parseMessage(raw rawMessage) *Message {
 		AgentID:     raw.AgentID,
 		Model:       raw.Message.Model,
 		Subtype:     raw.Subtype,
-		raw:         raw,
 	}
 
 	// Populate per-message usage. Prefer message.usage (API response shape),
@@ -207,6 +235,26 @@ func parseMessage(raw rawMessage) *Message {
 	msg.Content = parseContent(raw.Message.Content)
 	msg.Kind = classifyMessage(msg, raw)
 
+	return msg
+}
+
+// parseInterjection returns the message of a transcript line that holds what
+// the human typed while the agent worked, and nil for every other line. In a
+// subagent's transcript nobody types: what is queued there comes from agents.
+func parseInterjection(raw rawMessage) *Message {
+	if raw.Type != "attachment" || raw.IsSidechain {
+		return nil
+	}
+	content, ok := MidTurnPrompt(raw.Attachment)
+	if !ok {
+		return nil
+	}
+	raw.Type, raw.Message.Content = "user", content
+	msg := parseMessage(raw)
+	msg.Kind = KindInterjection
+	if len(msg.Shown()) == 0 {
+		return nil // nothing in it but blanks
+	}
 	return msg
 }
 
@@ -274,6 +322,12 @@ func classifyMessage(msg *Message, raw rawMessage) MessageKind {
 // user-role line exactly as the full parser does.
 func ClassifyUserText(text string) (MessageKind, bool) {
 	t := strings.TrimSpace(text)
+	if strings.HasPrefix(t, "<system-reminder>") {
+		// The harness's lines can come first. What follows them decides.
+		if t = HumanText(t); t == "" {
+			return KindMeta, true
+		}
+	}
 	switch {
 	case strings.HasPrefix(t, "<command-"):
 		return KindCommand, true
@@ -394,10 +448,32 @@ func parseContent(content any) []ContentBlock {
 	return blocks
 }
 
+// hangInterjections names the message each interjection follows. The record
+// can hang on another attachment, and those are in no tree.
+func hangInterjections(messages []*Message, line *lineage) {
+	known := make(map[string]bool, len(messages))
+	for _, msg := range messages {
+		known[msg.UUID] = msg.Kind != KindInterjection
+	}
+	for _, msg := range messages {
+		if msg.Kind == KindInterjection {
+			msg.ParentUUID = line.above(msg.UUID, func(uuid string) bool { return known[uuid] })
+		}
+	}
+}
+
+// buildMessageTree hangs every message under its parent. A message whose
+// parent is no message (an attachment, a system line) is a root, and roots
+// stand in the order of the file.
+//
+// An interjection is a leaf. The records that name it as their parent stay
+// roots, as they were when ccx did not know it: linked in, they would leave
+// the results of parallel calls, which hang beside the chain, behind
+// everything that came after, and turns and steps would change.
 func buildMessageTree(messages []*Message) []*Message {
 	byUUID := make(map[string]*Message)
 	for _, msg := range messages {
-		if msg.UUID != "" {
+		if msg.UUID != "" && msg.Kind != KindInterjection {
 			byUUID[msg.UUID] = msg
 		}
 	}
@@ -446,63 +522,18 @@ func computeStats(messages []*Message) SessionStats {
 	return stats
 }
 
-func extractSummary(messages []*Message) string {
-	// Look for actual user prompts only. Skip XML-wrapped harness
-	// content (<command-name>, <local-command-stdout>, ...) — the same
-	// rule quickParseSession applies, so list and full-parse summaries
-	// agree.
-	for _, msg := range messages {
-		if msg.Kind != KindUserPrompt {
-			continue
-		}
-		for _, block := range msg.Content {
-			if block.Type != "text" || block.Text == "" {
-				continue
-			}
-			if line := promptHeadline(block.Text); line != "" {
-				return line
-			}
-		}
-	}
-	command, worked := "", false
-	for _, msg := range messages {
-		worked = worked || msg.Kind == KindAssistant
-		if command == "" && msg.Kind == KindCommand {
-			command = strings.TrimSpace(msg.CommandName + " " + msg.CommandArgs)
-		}
-	}
-	if worked && command != "" {
-		return firstLine(command)
-	}
-	return "(no summary)"
-}
-
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
 	return strings.TrimSpace(line)
 }
 
-// commandHeadline reads "/name args" out of a slash command record.
-func commandHeadline(text string) string {
+// CommandLine reads "/name args" out of a slash command record.
+func CommandLine(text string) string {
 	name := extractCommandName(text)
 	if name == "" {
 		return ""
 	}
-	return firstLine(name + " " + extractCommandArgs(text))
-}
-
-// pastedTag is the wrapper Claude Code puts around pasted text. The tag
-// is markup; what it wraps is what the human sent.
-var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>`)
-
-// promptHeadline returns the first line a human wrote, or "" when the
-// text is a harness wrapper and nobody wrote it.
-func promptHeadline(text string) string {
-	text = strings.TrimSpace(pastedTag.ReplaceAllString(text, ""))
-	if text == "" || strings.HasPrefix(text, "<") {
-		return ""
-	}
-	return firstLine(text)
+	return strings.TrimSpace(name + " " + extractCommandArgs(text))
 }
 
 func parseToolUseResult(raw json.RawMessage) *SubAgentResultData {
@@ -550,12 +581,14 @@ type SessionMeta struct {
 	GitBranch string
 	CWD       string
 	Model     string
+	Models    ModelUses
 	Title     string
+	Shape     string
 }
 
 // sessionTitles collects the titles a session records about itself.
 // Claude Code rewrites the generated title as the work moves on, so the
-// last one describes the session; a title the user set beats both.
+// last one describes the session; a title the user set beats it.
 type sessionTitles struct{ custom, generated string }
 
 func (t *sessionTitles) see(custom, generated string) {
@@ -567,11 +600,15 @@ func (t *sessionTitles) see(custom, generated string) {
 	}
 }
 
-func (t *sessionTitles) best() string {
+// best falls back on older, the title in the form Claude Code used before.
+func (t *sessionTitles) best(older string) string {
 	if t.custom != "" {
 		return t.custom
 	}
-	return t.generated
+	if t.generated != "" {
+		return t.generated
+	}
+	return older
 }
 
 func quickParseSession(filePath string) (summary string, startTime, endTime time.Time, stats SessionStats, meta SessionMeta) {
@@ -586,10 +623,10 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 	scanner.Buffer(buf, 10*1024*1024)
 
 	var firstTime, lastTime time.Time
-	foundSummary := false
 	var usageByResponse responseUsage
 	var titles sessionTitles
-	command, worked := "", false // a session opened by /command is named after it
+	var branch lineage
+	var shape ShapeBuilder
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -598,19 +635,24 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 		}
 
 		var raw struct {
-			Type             string     `json:"type"`
-			Timestamp        string     `json:"timestamp"`
-			IsCompactSummary bool       `json:"isCompactSummary"`
-			IsSidechain      bool       `json:"isSidechain"`
-			IsMeta           bool       `json:"isMeta"`
-			Summary          string     `json:"summary"`
-			Slug             string     `json:"slug"`
-			Version          string     `json:"version"`
-			GitBranch        string     `json:"gitBranch"`
-			CWD              string     `json:"cwd"`
-			AITitle          string     `json:"aiTitle"`
-			CustomTitle      string     `json:"customTitle"`
-			Usage            *usageData `json:"usage"`
+			Type             string          `json:"type"`
+			UUID             string          `json:"uuid"`
+			Parent           string          `json:"parentUuid"`
+			LogicalParent    string          `json:"logicalParentUuid"`
+			Leaf             string          `json:"leafUuid"`
+			Timestamp        string          `json:"timestamp"`
+			IsCompactSummary bool            `json:"isCompactSummary"`
+			IsSidechain      bool            `json:"isSidechain"`
+			IsMeta           bool            `json:"isMeta"`
+			Summary          string          `json:"summary"`
+			Slug             string          `json:"slug"`
+			Version          string          `json:"version"`
+			GitBranch        string          `json:"gitBranch"`
+			CWD              string          `json:"cwd"`
+			AITitle          string          `json:"aiTitle"`
+			CustomTitle      string          `json:"customTitle"`
+			Usage            *usageData      `json:"usage"`
+			Attachment       json.RawMessage `json:"attachment"`
 			Message          struct {
 				ID      string     `json:"id"`
 				Content any        `json:"content"`
@@ -623,6 +665,9 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			continue
 		}
 		titles.see(raw.CustomTitle, raw.AITitle)
+		_, again := branch.links[raw.UUID]
+		branch.see(&rawMessage{Type: raw.Type, UUID: raw.UUID, ParentUUID: raw.Parent, LogicalParentUUID: raw.LogicalParent,
+			IsSidechain: raw.IsSidechain, Summary: raw.Summary, LeafUUID: raw.Leaf})
 
 		// Usage is one figure per API response, and the last record of
 		// a response carries the final one (see collapseResponseUsage).
@@ -675,14 +720,23 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 				if _, harness := ClassifyUserText(extractTextFromContent(raw.Message.Content)); !harness {
 					stats.MessageCount++
 					stats.UserPrompts++
+					if !raw.IsSidechain {
+						shape.Ask()
+					}
 				}
 			}
 		} else if raw.Type == "assistant" {
 			stats.MessageCount++
-			worked = true
+			if !raw.IsSidechain {
+				shape.did(raw.Message.Content)
+			}
 			if meta.Model == "" && isModel(raw.Message.Model) {
 				meta.Model = raw.Message.Model
 			}
+		} else if !again && parseInterjection(rawMessage{Type: raw.Type, IsSidechain: raw.IsSidechain, Attachment: raw.Attachment}) != nil {
+			// A cell in the shape, because it is the human; no ask in the
+			// counts, because those are the turns.
+			shape.Ask()
 		}
 		if raw.IsCompactSummary {
 			stats.Continuations++
@@ -694,31 +748,18 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			stats.ToolCalls += countToolCalls(raw.Message.Content)
 		}
 
-		if raw.Type == "summary" && raw.Summary != "" {
-			summary = raw.Summary
-			foundSummary = true
-			continue
-		}
-
-		if !foundSummary && raw.Type == "user" && !raw.IsCompactSummary && !raw.IsMeta {
-			text := extractTextFromContent(raw.Message.Content)
-			if line := promptHeadline(text); line != "" {
-				summary = line
-				foundSummary = true
-			} else if command == "" {
-				command = commandHeadline(text)
-			}
+		if raw.Type == "user" && !raw.IsCompactSummary && !raw.IsMeta && !raw.IsSidechain {
+			branch.ask(raw.UUID, extractTextFromContent(raw.Message.Content))
 		}
 	}
 
-	if summary == "" && worked {
-		summary = command
-	}
+	summary = branch.first()
 	if summary == "" {
 		summary = "(no summary)"
 	}
-	usageByResponse.addTo(&stats)
-	meta.Title = titles.best()
+	meta.Models = usageByResponse.addTo(&stats)
+	meta.Title = titles.best(branch.title())
+	meta.Shape = shape.Shape()
 
 	return summary, firstTime, lastTime, stats, meta
 }
@@ -755,10 +796,10 @@ func countToolCalls(content any) int {
 // Returns a flat slice of all sidechain messages across all sub-agent
 // files. Returns nil if the subagents directory doesn't exist or is
 // empty.
-func loadSidechainFiles(mainSessionPath string) []*Message {
+func loadSidechainFiles(find *Search, mainSessionPath string) []*Message {
 	var allMsgs []*Message
 	for _, filePath := range SubagentFiles(mainSessionPath) {
-		allMsgs = append(allMsgs, parseSidechainFile(filePath)...)
+		allMsgs = append(allMsgs, parseSidechainFile(find, filePath)...)
 	}
 	return allMsgs
 }
@@ -773,19 +814,25 @@ func SubagentFiles(mainSessionPath string) []string {
 	if sessionID == "" {
 		return nil
 	}
-	subagentsDir := filepath.Join(filepath.Dir(mainSessionPath), sessionID, "subagents")
-	entries, err := os.ReadDir(subagentsDir)
-	if err != nil {
-		return nil // directory doesn't exist — no sidechains
+	dir := filepath.Join(filepath.Dir(mainSessionPath), sessionID, "subagents")
+	files := agentFiles(dir)
+	// A workflow keeps the agents it started in a directory of its own.
+	runs, _ := os.ReadDir(filepath.Join(dir, "workflows"))
+	for _, run := range runs {
+		if run.IsDir() {
+			files = append(files, agentFiles(filepath.Join(dir, "workflows", run.Name()))...)
+		}
 	}
+	return files
+}
 
-	var files []string
+func agentFiles(dir string) (files []string) {
+	entries, _ := os.ReadDir(dir) // most sessions have none
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".jsonl") || !strings.HasPrefix(name, "agent-") {
-			continue
+		if !entry.IsDir() && strings.HasSuffix(name, ".jsonl") && strings.HasPrefix(name, "agent-") {
+			files = append(files, filepath.Join(dir, name))
 		}
-		files = append(files, filepath.Join(subagentsDir, name))
 	}
 	return files
 }
@@ -817,7 +864,7 @@ func SourceStamp(mainSessionPath string) (mtime time.Time, size int64, err error
 // JSONL, so we just parse normally. If parsing fails we silently
 // return nil — a corrupt sidechain file shouldn't break the main
 // session.
-func parseSidechainFile(filePath string) []*Message {
+func parseSidechainFile(find *Search, filePath string) []*Message {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil
@@ -830,12 +877,18 @@ func parseSidechainFile(filePath string) []*Message {
 	scanner.Buffer(buf, 10*1024*1024)
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.TrimSpace(line) == "" {
+		line := scanner.Bytes()
+		if find != nil {
+			if find.Err() != nil {
+				return nil
+			}
+			line = find.claudeLine(line)
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		var raw rawMessage
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		if err := json.Unmarshal(line, &raw); err != nil {
 			continue
 		}
 		if raw.Type != "user" && raw.Type != "assistant" {
@@ -843,7 +896,9 @@ func parseSidechainFile(filePath string) []*Message {
 		}
 		msg := parseMessage(raw)
 		if msg != nil {
-			msg.RawJSON = line
+			if find == nil {
+				msg.RawJSON = string(line)
+			}
 			messages = append(messages, msg)
 		}
 	}

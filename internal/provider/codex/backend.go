@@ -2,9 +2,9 @@ package codex
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,7 +24,7 @@ const (
 	imageOnlyMessagePlaceholder = "[Image]"
 	unknownProjectName          = "(unknown cwd)"
 	unknownProjectEncodedName   = "unknown"
-	maxScannerBufferBytes       = 10 * 1024 * 1024
+	maxScannerBufferBytes       = 64 * 1024 * 1024 // a rollout with a longer line cannot be read; 11.6 MB has been seen
 )
 
 type Backend struct {
@@ -57,6 +57,21 @@ type sessionMetaPayload struct {
 	AgentNickname *string       `json:"agent_nickname"`
 	AgentRole     *string       `json:"agent_role"`
 	Git           *gitInfoValue `json:"git"`
+
+	ParentThreadID string          `json:"parent_thread_id"`
+	ThreadSource   string          `json:"thread_source"`
+	Source         json.RawMessage `json:"source"` // "cli", or {"subagent":{"other":"guardian"}}
+}
+
+func (m sessionMetaPayload) child() bool { return m.ForkedFromID != nil || m.ParentThreadID != "" }
+
+// reviewOf is the thread a Guardian run reviewed, "" for anything else.
+// The link is in the record; a run without it stays on its own.
+func (m sessionMetaPayload) reviewOf() string {
+	if m.ThreadSource == "guardian_review" || strings.Contains(string(m.Source), `"guardian"`) {
+		return m.ParentThreadID
+	}
+	return ""
 }
 
 type gitInfoValue struct {
@@ -96,7 +111,35 @@ type tokenCountPayload struct {
 }
 
 type tokenUsageInfo struct {
-	TotalTokenUsage tokenUsageTotals `json:"total_token_usage"`
+	TotalTokenUsage tokenUsageTotals  `json:"total_token_usage"`
+	LastTokenUsage  *tokenUsageTotals `json:"last_token_usage"`
+}
+
+// ownUsage takes from the running totals what a thread started with. A
+// fork goes on counting from its parent's total, which its parent has
+// already reported; the first count less its last request is that part.
+type ownUsage struct {
+	child     bool // started from another thread
+	seen      bool
+	inherited tokenUsageTotals
+}
+
+func (u *ownUsage) of(info *tokenUsageInfo) tokenUsageTotals {
+	total := info.TotalTokenUsage
+	if last := info.LastTokenUsage; u.child && !u.seen && last != nil {
+		u.inherited = tokenUsageTotals{
+			InputTokens:           clampNonNegative(total.InputTokens - last.InputTokens),
+			CachedInputTokens:     clampNonNegative(total.CachedInputTokens - last.CachedInputTokens),
+			OutputTokens:          clampNonNegative(total.OutputTokens - last.OutputTokens),
+			ReasoningOutputTokens: clampNonNegative(total.ReasoningOutputTokens - last.ReasoningOutputTokens),
+		}
+	}
+	u.seen = true
+	total.InputTokens = clampNonNegative(total.InputTokens - u.inherited.InputTokens)
+	total.CachedInputTokens = clampNonNegative(total.CachedInputTokens - u.inherited.CachedInputTokens)
+	total.OutputTokens = clampNonNegative(total.OutputTokens - u.inherited.OutputTokens)
+	total.ReasoningOutputTokens = clampNonNegative(total.ReasoningOutputTokens - u.inherited.ReasoningOutputTokens)
+	return total
 }
 
 type tokenUsageTotals struct {
@@ -252,7 +295,7 @@ func (b *Backend) DiscoverProjects() ([]*parser.Project, error) {
 	projectsByKey := make(map[string]*parser.Project)
 	for _, session := range sessions {
 		encodedName, displayName, projectPath := projectInfoForCWD(session.CWD)
-		session.ProjectName = encodedName
+		session.ProjectName = projectName(session.CWD)
 
 		project := projectsByKey[encodedName]
 		if project == nil {
@@ -305,7 +348,7 @@ func (b *Backend) ListSessions(query catalog.SessionQuery) ([]*parser.Session, e
 	projectsByKey := make(map[string]*parser.Project)
 	for _, session := range sessions {
 		encodedName, displayName, projectPath := projectInfoForCWD(session.CWD)
-		session.ProjectName = encodedName
+		session.ProjectName = projectName(session.CWD)
 		session.Provider = ProviderID
 
 		project := projectsByKey[encodedName]
@@ -334,48 +377,62 @@ func (b *Backend) FindProject(name string) (*parser.Project, error) {
 		return nil, err
 	}
 
-	query := strings.ToLower(strings.TrimSpace(name))
+	if found := catalog.FindProjects(projects, name); len(found) > 0 {
+		return found[0], nil
+	}
+	return nil, nil
+}
+
+func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, error) {
+	projects, err := b.DiscoverProjects()
+	if err != nil {
+		return nil, err
+	}
+	if projectName != "" {
+		projects = catalog.FindProjects(projects, projectName)
+	}
 	for _, project := range projects {
-		if strings.ToLower(project.Name) == query || strings.ToLower(project.EncodedName) == query {
-			return project, nil
-		}
-		if strings.Contains(strings.ToLower(project.Name), query) || strings.Contains(strings.ToLower(project.Path), query) {
-			return project, nil
+		for _, session := range project.Sessions {
+			if matchSession(session, sessionID) {
+				session.Provider = ProviderID
+				return session, nil
+			}
 		}
 	}
 
 	return nil, nil
 }
 
-func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, error) {
-	if projectName != "" {
-		project, err := b.FindProject(projectName)
-		if err != nil || project == nil {
-			return nil, err
+// FindSessionFiles finds rollouts by the id in their name, one for each
+// id: of a thread in several files the one that the list shows.
+func (b *Backend) FindSessionFiles(prefix string) []parser.SessionFile {
+	files, _ := b.rolloutFiles() // what cannot be listed is not found here
+	var ids []string
+	byID := map[string][]string{}
+	for _, path := range files {
+		m := rolloutName.FindStringSubmatch(filepath.Base(path))
+		if m == nil || !strings.HasPrefix(m[1], prefix) {
+			continue
 		}
-		for _, session := range project.Sessions {
-			if matchSession(session, sessionID) {
-				session.Provider = ProviderID
-				return session, nil
+		if byID[m[1]] == nil {
+			ids = append(ids, m[1])
+		}
+		byID[m[1]] = append(byID[m[1]], path)
+	}
+	found := make([]parser.SessionFile, 0, len(ids))
+	for _, id := range ids {
+		file := parser.SessionFile{ID: id, Path: byID[id][0]}
+		if len(byID[id]) > 1 {
+			var shown *parser.Session
+			for _, path := range byID[id] {
+				if s := b.cachedQuickParse(path); s != nil && shouldReplaceSession(shown, s) {
+					shown, file.Path = s, path
+				}
 			}
 		}
-		return nil, nil
+		found = append(found, file)
 	}
-
-	projects, err := b.DiscoverProjects()
-	if err != nil {
-		return nil, err
-	}
-	for _, project := range projects {
-		for _, session := range project.Sessions {
-			if matchSession(session, sessionID) {
-				session.Provider = ProviderID
-				return session, nil
-			}
-		}
-	}
-
-	return nil, nil
+	return found
 }
 
 func (b *Backend) ParseSession(filePath string) (*parser.Session, error) {
@@ -383,7 +440,16 @@ func (b *Backend) ParseSession(filePath string) (*parser.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, err := b.parseSession(filePath, threadNames)
+	return b.parseThread(nil, filePath, threadNames)
+}
+
+// ParseForSearch reads a thread for a search (see parser.Search).
+func (b *Backend) ParseForSearch(find *parser.Search, filePath string) (*parser.Session, error) {
+	return b.parseThread(find, filePath, nil)
+}
+
+func (b *Backend) parseThread(find *parser.Search, filePath string, threadNames map[string]string) (*parser.Session, error) {
+	s, err := b.parseSession(find, filePath, threadNames)
 	if err != nil || s == nil {
 		return s, err
 	}
@@ -398,8 +464,8 @@ func (b *Backend) discoverSessions(threadNames map[string]string) ([]*parser.Ses
 	}
 
 	parser.WarmMeta(files, func(file string) (*parser.Session, bool) {
-		session, err := b.quickParseSession(file)
-		return session, err == nil && session != nil
+		session := b.quickParseOrSkip(file)
+		return session, session != nil
 	})
 
 	sessionsByID := make(map[string]*parser.Session)
@@ -438,39 +504,7 @@ func (b *Backend) discoverSessions(threadNames map[string]string) ([]*parser.Ses
 }
 
 func (b *Backend) rolloutFiles() ([]string, error) {
-	var files []string
-	for _, root := range []string{b.sessionsDir, b.archivedDir} {
-		rootFiles, err := collectRolloutFiles(root)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, rootFiles...)
-	}
-	sort.Strings(files)
-	return files, nil
-}
-
-func collectRolloutFiles(root string) ([]string, error) {
-	var files []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if strings.HasSuffix(d.Name(), ".jsonl") {
-			files = append(files, path)
-		}
-		return nil
-	})
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	return files, err
+	return RolloutFiles(b.sessionsDir, b.archivedDir)
 }
 
 func (b *Backend) readThreadNames() (map[string]string, error) {
@@ -533,22 +567,40 @@ func (b *Backend) cachedQuickParse(filePath string) *parser.Session {
 	if cached, hit := parser.MetaLookup(filePath, info.ModTime(), info.Size()); hit {
 		return cached
 	}
-	session, err := b.quickParseSession(filePath)
-	if err != nil || session == nil {
+	session := b.quickParseOrSkip(filePath)
+	if session == nil {
 		return nil
 	}
 	parser.MetaStore(filePath, info.ModTime(), info.Size(), session)
 	return session
 }
 
+// quickParseOrSkip is quickParseSession for a list: a rollout that cannot
+// be read is named on stderr and left out.
+func (b *Backend) quickParseOrSkip(filePath string) *parser.Session {
+	info, err := os.Stat(filePath)
+	if err != nil || knownUnreadable(filePath, info) {
+		return nil
+	}
+	session, err := b.quickParseSession(filePath)
+	if err != nil {
+		skipUnreadable(filePath, info, err)
+		return nil
+	}
+	return session
+}
+
 func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
-	file, err := os.Open(filePath)
+	file, err := openThread(filePath)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 
-	sessionID := strings.TrimSuffix(filepath.Base(filePath), ".jsonl")
+	sessionID := strings.TrimSuffix(parser.PlainName(filepath.Base(filePath)), ".jsonl")
+	identified := false // by the first session_meta; a fork's file has its parent's behind it
+	var own ownUsage
+	reviewOf := ""
 	threadName := "" // from in-file thread_name_updated events only (cacheable)
 	summary := ""
 	meta := parser.SessionMeta{}
@@ -562,24 +614,33 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	completedMessageCount := 0
 	completedUserPrompts := 0
 	completedSummary := ""
+	code := newCodeMode()
+	currentModel := ""
+	var meter usageMeter
 
-	countToolCall := func(callID string) {
+	// Messages come as events, as completed items, or as both; the figures
+	// below prefer the items, so the shape is kept for each and picked then.
+	var shape, itemShape parser.ShapeBuilder
+	countToolCall := func(callID, tool string, input any) {
 		callID = strings.TrimSpace(callID)
-		if callID == "" {
-			stats.ToolCalls++
-			return
+		if callID != "" {
+			if seenToolCallIDs[callID] {
+				return
+			}
+			seenToolCallIDs[callID] = true
 		}
-		if seenToolCallIDs[callID] {
-			return
-		}
-		seenToolCallIDs[callID] = true
 		stats.ToolCalls++
+		w := parser.ToolWeight(normalizeToolName(tool), input)
+		shape.Did(w)
+		itemShape.Did(w)
 	}
 
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBufferBytes)
 
+	lineNum := 0
 	for scanner.Scan() {
+		lineNum++
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
@@ -590,7 +651,8 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			continue
 		}
 
-		recordTimestampBounds(rollout.Timestamp, &firstTime, &lastTime)
+		ts := parseTimestamp(rollout.Timestamp)
+		recordTimestampValue(ts, &firstTime, &lastTime)
 
 		switch rollout.Type {
 		case "session_meta":
@@ -598,8 +660,9 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 				continue
 			}
-			if payload.ID != "" {
-				sessionID = payload.ID
+			if payload.ID != "" && !identified {
+				identified = true
+				sessionID, reviewOf, own.child = payload.ID, payload.reviewOf(), payload.child()
 			}
 			if meta.CWD == "" && payload.CWD != "" {
 				meta.CWD = payload.CWD
@@ -612,9 +675,10 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			}
 
 		case "turn_context":
-			if meta.Model == "" {
-				var payload turnContextPayload
-				if err := json.Unmarshal(rollout.Payload, &payload); err == nil && payload.Model != "" {
+			var payload turnContextPayload
+			if err := json.Unmarshal(rollout.Payload, &payload); err == nil && payload.Model != "" {
+				currentModel = payload.Model
+				if meta.Model == "" {
 					meta.Model = payload.Model
 				}
 			}
@@ -629,6 +693,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "user_message":
 				legacyMessageCount++
 				legacyUserPrompts++
+				shape.Ask()
 
 				var payload userMessagePayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil && summary == "" {
@@ -637,8 +702,13 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 
 			case "agent_message":
 				legacyMessageCount++
+				shape.Did(parser.Said)
 
 			case "item_completed":
+				if rec := decodeRecord(rollout.Payload, ts); rec != nil {
+					code.record(rec, lineNum, nil)
+					continue
+				}
 				message, ok := DecodeCompletedTurnMessage(rollout.Payload)
 				if !ok || (message.ID != "" && seenCompletedMessageIDs[message.ID]) {
 					continue
@@ -649,6 +719,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 				completedMessageCount++
 				if message.Role == "user" {
 					completedUserPrompts++
+					itemShape.Ask()
 					if completedSummary == "" {
 						completedSummary = stripUserMessagePrefix(message.Text)
 					}
@@ -657,7 +728,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "exec_command_end":
 				var payload execCommandEndPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "exec_command", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -665,7 +736,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "patch_apply_end":
 				var payload patchApplyEndPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "apply_patch", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -673,7 +744,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "web_search_end":
 				var payload webSearchEndPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "WebSearch", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -681,7 +752,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "mcp_tool_call_end":
 				var payload mcpToolCallEndPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "mcp", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -689,7 +760,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "dynamic_tool_call_response":
 				var payload dynamicToolCallResponsePayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "tool", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -697,7 +768,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "view_image_tool_call":
 				var payload viewImageToolCallPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "view_image", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -709,10 +780,11 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 					// (upstream: non_cached_input = input - cached); ccx
 					// carries input exclusive of cache reads, matching
 					// Anthropic semantics.
-					total := payload.Info.TotalTokenUsage
+					total := own.of(payload.Info)
 					stats.InputTokens = clampNonNegative(total.InputTokens - total.CachedInputTokens)
 					stats.CacheReadTokens = total.CachedInputTokens
 					stats.OutputTokens = total.OutputTokens
+					meter.read(total, payload.Info.LastTokenUsage, currentModel)
 				}
 
 			case "thread_name_updated":
@@ -731,23 +803,42 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "function_call":
 				var payload functionCallPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, payload.Name, parseJSONString(payload.Arguments))
+					code.direct(payload)
 				} else {
 					stats.ToolCalls++
 				}
 
+			case "function_call_output":
+				var payload functionCallOutputPayload
+				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
+					code.directReturned(payload.CallID, payload.Output, ts)
+				}
+
 			case "custom_tool_call":
 				var payload customToolCallPayload
-				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
-				} else {
+				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 					stats.ToolCalls++
+				} else if !code.call(payload, ts, nil) {
+					countToolCall(payload.CallID, payload.Name, payload.Input)
+				} else {
+					// Its calls are counted when they are known; in the shape a
+					// script is one act, as heavy as the heaviest of them.
+					w := parser.ToolWeight(payload.Name, payload.Input)
+					shape.Did(w)
+					itemShape.Did(w)
+				}
+
+			case "custom_tool_call_output":
+				var payload customToolCallOutputPayload
+				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
+					code.returned(payload.CallID, payload.Output, ts, lineNum, nil)
 				}
 
 			case "web_search_call":
 				var payload webSearchCallPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "WebSearch", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -760,10 +851,13 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
+	code.link(func(id string) bool { return seenToolCallIDs[id] })
+	stats.ToolCalls += code.place()
 	if completedMessageCount > 0 {
 		stats.MessageCount = completedMessageCount
 		stats.UserPrompts = completedUserPrompts
 		summary = completedSummary
+		shape = itemShape
 	} else {
 		stats.MessageCount = legacyMessageCount
 		stats.UserPrompts = legacyUserPrompts
@@ -781,25 +875,15 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	}
 	stats.DurationSeconds = durationSeconds(firstTime, lastTime)
 
-	// Price the token_count totals the way the full parse prices
-	// per-message usage (the math is linear, so the totals give the
-	// same figure). Without this every Codex session listed at $0 and,
-	// with no unpriced tokens either, read as "priced" — while its
-	// transcript view showed the real number.
-	usage := parser.MessageUsage{InputTokens: stats.InputTokens, OutputTokens: stats.OutputTokens, CacheReadTokens: stats.CacheReadTokens}
-	if usage.Total() > 0 {
-		if pricing := parser.LookupPricing(meta.Model); pricing != nil {
-			stats.CostUSD = parser.ComputeCost(&usage, pricing)
-		} else {
-			stats.UnpricedTokens = usage.Total()
-		}
-	}
+	// Priced request by request, as in the full parse: what a request costs
+	// can depend on its length, so the totals alone do not say.
+	stats.CostUSD, stats.UnpricedTokens = meter.cost, meter.unpriced
 
-	projectName, _, _ := projectInfoForCWD(meta.CWD)
 	return &parser.Session{
 		ID:          sessionID,
 		FilePath:    filePath,
-		ProjectName: projectName,
+		ProjectName: projectName(meta.CWD),
+		ReviewOf:    reviewOf,
 		Summary:     chooseSummary(threadName, summary),
 		StartTime:   firstTime,
 		EndTime:     lastTime,
@@ -808,21 +892,26 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 		GitBranch:   meta.GitBranch,
 		CWD:         meta.CWD,
 		Model:       meta.Model,
+		Shape:       shape.Shape(),
+		Models:      meter.models,
 	}, nil
 }
 
-func (b *Backend) parseSession(filePath string, threadNames map[string]string) (*parser.Session, error) {
+func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames map[string]string) (*parser.Session, error) {
 	useCompletedTurnMessages, err := hasCompletedTurnMessages(filePath)
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.Open(filePath)
+	file, err := openThread(filePath)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 
-	sessionID := strings.TrimSuffix(filepath.Base(filePath), ".jsonl")
+	sessionID := strings.TrimSuffix(parser.PlainName(filepath.Base(filePath)), ".jsonl")
+	identified := false // by the first session_meta; a fork's file has its parent's behind it
+	var own ownUsage
+	reviewOf := ""
 	threadName := strings.TrimSpace(threadNames[sessionID])
 	sessionVersion := ""
 	sessionBranch := ""
@@ -837,6 +926,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	pendingTools := make(map[string]pendingToolCall)
 	handledCallIDs := make(map[string]bool)
 	completedCallIDs := make(map[string]bool)
+	code := newCodeMode()
 	// Tracks the running token totals seen in the most recent
 	// token_count event AND the index into messages beyond which we
 	// haven't yet attributed. On each token_count, we distribute the
@@ -845,7 +935,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	// handles multi-assistant turns (reasoning + agent_message) and
 	// turns that produce multiple agent_message events between
 	// token_count events.
-	var previousTotals tokenUsageTotals
+	var meter usageMeter
 	var pendingUsageDelta parser.MessageUsage
 	usageWatermark := 0
 
@@ -873,13 +963,19 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if find != nil {
+			if err := find.Err(); err != nil {
+				return nil, err
+			}
+			line = searchLine(find, line)
+		}
+		if len(line) == 0 {
 			continue
 		}
 
 		var rollout rolloutLine
-		if err := json.Unmarshal([]byte(line), &rollout); err != nil {
+		if err := json.Unmarshal(line, &rollout); err != nil {
 			continue
 		}
 
@@ -893,8 +989,9 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 			if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 				continue
 			}
-			if payload.ID != "" {
-				sessionID = payload.ID
+			if payload.ID != "" && !identified {
+				identified = true
+				sessionID, reviewOf, own.child = payload.ID, payload.reviewOf(), payload.child()
 				if threadName == "" {
 					threadName = strings.TrimSpace(threadNames[payload.ID])
 				}
@@ -981,10 +1078,18 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					parser.KindAssistant,
 					ts,
 					currentModel,
-					parser.ContentBlock{Type: "text", Text: payload.Message},
+					agentBlocks(SplitThinking(payload.Message))...,
 				))
 
 			case "item_completed":
+				if rec := decodeRecord(rollout.Payload, ts); rec != nil {
+					// Holds the call's result if it came after its script
+					// returned; dropped below if not.
+					late := newMessage(fmt.Sprintf("codex-tool-result-%d", lineNum), "user", parser.KindToolResult, ts, currentModel)
+					messages = append(messages, late)
+					code.record(rec, lineNum, late)
+					break
+				}
 				if !useCompletedTurnMessages {
 					continue
 				}
@@ -1025,11 +1130,15 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 						parser.KindAssistant,
 						ts,
 						currentModel,
-						parser.ContentBlock{Type: "text", Text: message.Text},
+						agentBlocks(message.Thinking, message.Text)...,
 					))
 				}
 
+			case "task_complete":
+				code.turnOver(rollout.Payload)
+
 			case "turn_aborted":
+				code.turnOver(rollout.Payload)
 				// The human stopped the turn (Esc / Ctrl-C). Codex's
 				// counterpart of Claude Code's "[Request interrupted
 				// by user]": a harness marker, never an exchange
@@ -1302,7 +1411,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 			case "token_count":
 				var payload tokenCountPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil && payload.Info != nil {
-					total := payload.Info.TotalTokenUsage
+					total := own.of(payload.Info)
 					if pendingUsageDelta.Total() > 0 && usageWatermark <= len(messages) {
 						if hasUntaggedAssistant(messages[usageWatermark:]) {
 							distributeCodexDelta(messages[usageWatermark:], pendingUsageDelta)
@@ -1321,10 +1430,9 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					stats.CacheReadTokens = total.CachedInputTokens
 					stats.OutputTokens = total.OutputTokens
 
-					// Per-message attribution: diff this total against the
-					// running previousTotals and distribute the delta
-					// evenly across every untagged assistant message since
-					// the last token_count event.
+					// Per-message attribution: distribute what was used
+					// since the last token_count event evenly across every
+					// untagged assistant message since then.
 					//
 					// Even-split isn't perfectly accurate per-message for
 					// multi-assistant turns (reasoning + agent_message +
@@ -1333,14 +1441,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					// turn sums all its messages. Without this fix, only
 					// the latest assistant got tokens and all earlier
 					// ones in the burst showed $0.00.
-					inputDelta := clampNonNegative(total.InputTokens - previousTotals.InputTokens)
-					cachedDelta := clampNonNegative(total.CachedInputTokens - previousTotals.CachedInputTokens)
-					delta := parser.MessageUsage{
-						InputTokens:     clampNonNegative(inputDelta - cachedDelta),
-						OutputTokens:    clampNonNegative(total.OutputTokens - previousTotals.OutputTokens),
-						CacheReadTokens: cachedDelta,
-						ReasoningTokens: clampNonNegative(total.ReasoningOutputTokens - previousTotals.ReasoningOutputTokens),
-					}
+					delta := meter.read(total, payload.Info.LastTokenUsage, currentModel)
 					if delta.Total() > 0 && usageWatermark <= len(messages) {
 						if hasUntaggedAssistant(messages[usageWatermark:]) {
 							distributeCodexDelta(messages[usageWatermark:], delta)
@@ -1349,15 +1450,6 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 							pendingUsageDelta = addUsage(pendingUsageDelta, delta)
 						}
 					}
-					// Use max() as the new floor so a running-total
-					// regression doesn't double-count on recovery:
-					// 100→200→150→250 should emit deltas 100, 0, 50 — not
-					// 100, 0, 100.
-					previousTotals.InputTokens = maxInt(previousTotals.InputTokens, total.InputTokens)
-					previousTotals.OutputTokens = maxInt(previousTotals.OutputTokens, total.OutputTokens)
-					previousTotals.CachedInputTokens = maxInt(previousTotals.CachedInputTokens, total.CachedInputTokens)
-					previousTotals.ReasoningOutputTokens = maxInt(previousTotals.ReasoningOutputTokens, total.ReasoningOutputTokens)
-					previousTotals.TotalTokens = maxInt(previousTotals.TotalTokens, total.TotalTokens)
 				}
 
 			case "thread_name_updated":
@@ -1380,8 +1472,9 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					continue
 				}
 				stats.ToolCalls++
+				code.direct(payload)
 				toolName := normalizeToolName(payload.Name)
-				toolInput := parseJSONString(payload.Arguments)
+				toolInput := normalizeToolInput(toolName, parseJSONString(payload.Arguments))
 				pendingTools[payload.CallID] = pendingToolCall{
 					Name:  toolName,
 					Input: toolInput,
@@ -1401,19 +1494,21 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 					continue
 				}
+				code.directReturned(payload.CallID, payload.Output, ts)
 				if completedCallIDs[payload.CallID] {
 					delete(pendingTools, payload.CallID)
 					continue
 				}
 				tool := pendingTools[payload.CallID]
+				output := toolOutput(payload.Output)
 				messages = append(messages, newToolResultMessage(
 					lineNum,
 					ts,
 					currentModel,
 					fallbackToolName(tool.Name),
 					payload.CallID,
-					parseEmbeddedJSON(payload.Output),
-					false,
+					output,
+					callFailed(tool.Name, parseEmbeddedJSON(payload.Output)),
 				))
 				delete(pendingTools, payload.CallID)
 				completedCallIDs[payload.CallID] = true
@@ -1423,41 +1518,44 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 					continue
 				}
-				stats.ToolCalls++
 				toolName := normalizeToolName(payload.Name)
 				toolInput := parseEmbeddedJSON(payload.Input)
+				use := newToolUseMessage(lineNum, ts, currentModel, toolName, payload.CallID, toolInput)
+				messages = append(messages, use)
+				if code.call(payload, ts, use) {
+					break
+				}
+				stats.ToolCalls++
 				handledCallIDs[payload.CallID] = true
 				pendingTools[payload.CallID] = pendingToolCall{
 					Name:  toolName,
 					Input: toolInput,
 				}
-				messages = append(messages, newToolUseMessage(
-					lineNum,
-					ts,
-					currentModel,
-					toolName,
-					payload.CallID,
-					toolInput,
-				))
 
 			case "custom_tool_call_output":
 				var payload customToolCallOutputPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 					continue
 				}
+				result := newMessage(fmt.Sprintf("codex-tool-result-%d", lineNum), "user", parser.KindToolResult, ts, currentModel)
+				if code.returned(payload.CallID, payload.Output, ts, lineNum, result) {
+					messages = append(messages, result)
+					break
+				}
 				if completedCallIDs[payload.CallID] {
 					delete(pendingTools, payload.CallID)
 					continue
 				}
 				tool := pendingTools[payload.CallID]
+				output := toolOutput(payload.Output)
 				messages = append(messages, newToolResultMessage(
 					lineNum,
 					ts,
 					currentModel,
 					fallbackToolName(tool.Name),
 					payload.CallID,
-					parseEmbeddedJSON(payload.Output),
-					false,
+					output,
+					callFailed(tool.Name, parseEmbeddedJSON(payload.Output)),
 				))
 				delete(pendingTools, payload.CallID)
 				completedCallIDs[payload.CallID] = true
@@ -1542,8 +1640,11 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 			))
 		}
 
-		for i := msgCountBefore; i < len(messages); i++ {
-			messages[i].RawJSON = line
+		if len(messages) > msgCountBefore && find == nil {
+			record := string(line)
+			for i := msgCountBefore; i < len(messages); i++ {
+				messages[i].RawJSON = record
+			}
 		}
 	}
 
@@ -1557,6 +1658,10 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	}
 	stats.CostUSD, stats.UnpricedTokens = sumMessageCosts(messages)
 
+	direct := code.link(func(id string) bool { return handledCallIDs[id] })
+	stats.ToolCalls += code.place()
+	messages = settleResults(messages, direct, code.alone)
+
 	if firstTime.IsZero() || lastTime.IsZero() {
 		if info, err := os.Stat(filePath); err == nil {
 			if firstTime.IsZero() {
@@ -1569,11 +1674,11 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	}
 	stats.DurationSeconds = durationSeconds(firstTime, lastTime)
 
-	projectName, _, _ := projectInfoForCWD(sessionCWD)
 	return &parser.Session{
 		ID:           sessionID,
 		FilePath:     filePath,
-		ProjectName:  projectName,
+		ProjectName:  projectName(sessionCWD),
+		ReviewOf:     reviewOf,
 		Summary:      chooseSummary(threadName, firstUserSummary),
 		StartTime:    firstTime,
 		EndTime:      lastTime,
@@ -1583,7 +1688,55 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 		GitBranch:    sessionBranch,
 		CWD:          sessionCWD,
 		Model:        currentModel,
+		Models:       meter.models,
 	}, nil
+}
+
+// agentBlocks is an agent message's content. Thinking alone leaves no
+// text block, so it opens no step: a step is what the agent said and
+// then did, for every provider.
+func agentBlocks(thinking, said string) []parser.ContentBlock {
+	if thinking == "" {
+		return []parser.ContentBlock{{Type: "text", Text: said}}
+	}
+	blocks := []parser.ContentBlock{{Type: "thinking", Text: thinking}}
+	if said != "" {
+		blocks = append(blocks, parser.ContentBlock{Type: "text", Text: said})
+	}
+	return blocks
+}
+
+// settleResults drops the result messages nothing was put in, marks the
+// calls whose record says they failed, and gives a record without a call
+// one of its own.
+func settleResults(messages []*parser.Message, records map[string]*record, alone []*record) []*parser.Message {
+	calls := make(map[*parser.Message]*record, len(alone))
+	for _, rec := range alone {
+		calls[rec.message] = rec
+	}
+	kept := make([]*parser.Message, 0, len(messages)+len(alone))
+	for _, m := range messages {
+		if rec := calls[m]; rec != nil {
+			call := rec.call()
+			use := newMessage(fmt.Sprintf("codex-tool-use-%d", rec.line), "assistant", parser.KindAssistant, rec.start, m.Model, call.use)
+			use.RawJSON = m.RawJSON
+			m.Content = []parser.ContentBlock{*call.result}
+			kept = append(kept, use, m)
+			continue
+		}
+		if m.Kind == parser.KindToolResult {
+			if len(m.Content) == 0 {
+				continue
+			}
+			for i := range m.Content {
+				if rec := records[m.Content[i].ToolID]; rec != nil && rec.failed {
+					m.Content[i].IsError = true
+				}
+			}
+		}
+		kept = append(kept, m)
+	}
+	return kept
 }
 
 func chooseSummary(threadName, firstUser string) string {
@@ -1594,6 +1747,17 @@ func chooseSummary(threadName, firstUser string) string {
 		return preview
 	}
 	return "(no summary)"
+}
+
+// projectName is what a person calls the place a session ran in: the
+// directory. The encoded path stays the project's EncodedName, the key
+// in links and one of the forms a project argument takes.
+func projectName(cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return unknownProjectEncodedName
+	}
+	return filepath.Base(filepath.Clean(cwd))
 }
 
 func projectInfoForCWD(cwd string) (encodedName, displayName, path string) {
@@ -1633,10 +1797,6 @@ func shouldReplaceSession(existing, candidate *parser.Session) bool {
 
 func isArchivedSession(path string) bool {
 	return strings.Contains(filepath.Clean(path), string(filepath.Separator)+archivedSessionsSubdir+string(filepath.Separator))
-}
-
-func recordTimestampBounds(value string, first, last *time.Time) {
-	recordTimestampValue(parseTimestamp(value), first, last)
 }
 
 func recordTimestampValue(ts time.Time, first, last *time.Time) {
@@ -1808,6 +1968,26 @@ func parseEmbeddedJSON(value any) any {
 	return value
 }
 
+// toolOutput is a tool's output as text where it is text: content blocks
+// joined, and {"output":...,"metadata":{"exit_code":N}} opened.
+func toolOutput(value any) any {
+	if blocks, ok := value.([]any); ok {
+		return outputText(blocks)
+	}
+	parsed := parseEmbeddedJSON(value)
+	if m, ok := parsed.(map[string]any); ok {
+		out, isText := m["output"].(string)
+		meta, isShell := m["metadata"].(map[string]any)
+		if isText && isShell {
+			if code, ok := meta["exit_code"].(float64); ok && code != 0 {
+				return fmt.Sprintf("Exit code %d\n%s", int(code), out)
+			}
+			return out
+		}
+	}
+	return parsed
+}
+
 func normalizeToolName(name string) string {
 	switch strings.TrimSpace(name) {
 	case "":
@@ -1820,6 +2000,8 @@ func normalizeToolName(name string) string {
 		return "WriteStdin"
 	case "update_plan":
 		return "UpdatePlan"
+	case "web__run":
+		return "WebSearch"
 	default:
 		return name
 	}
@@ -1901,6 +2083,8 @@ func addUsage(a, b parser.MessageUsage) parser.MessageUsage {
 		CacheReadTokens:   a.CacheReadTokens + b.CacheReadTokens,
 		CacheCreateTokens: a.CacheCreateTokens + b.CacheCreateTokens,
 		ReasoningTokens:   a.ReasoningTokens + b.ReasoningTokens,
+		CostUSD:           a.CostUSD + b.CostUSD,
+		Priced:            b.Priced && (a.Priced || a.Total() == 0),
 	}
 }
 
@@ -1924,7 +2108,7 @@ func sumMessageCosts(messages []*parser.Message) (float64, int) {
 
 // distributeCodexDelta evenly splits a token delta across every
 // assistant message in `recent` that doesn't already carry Usage.
-// Computes per-message cost via LookupPricing on the target's model.
+// The cost of the delta is split the same way.
 //
 // The distribution is even by count, not proportional to individual
 // message output size, because Codex's wire format doesn't expose
@@ -1957,6 +2141,8 @@ func distributeCodexDelta(recent []*parser.Message, delta parser.MessageUsage) {
 		CacheReadTokens:   delta.CacheReadTokens / n,
 		CacheCreateTokens: delta.CacheCreateTokens / n,
 		ReasoningTokens:   delta.ReasoningTokens / n,
+		CostUSD:           delta.CostUSD / float64(n),
+		Priced:            delta.Priced,
 	}
 	// First message absorbs any integer-division remainder so the sum
 	// of per-message usage equals the delta exactly.
@@ -1976,9 +2162,6 @@ func distributeCodexDelta(recent []*parser.Message, delta parser.MessageUsage) {
 			per.CacheCreateTokens += remainder.CacheCreateTokens
 			per.ReasoningTokens += remainder.ReasoningTokens
 		}
-		pricing := parser.LookupPricing(m.Model)
-		per.CostUSD = parser.ComputeCost(&per, pricing)
-		per.Priced = pricing != nil
 		m.Usage = &per
 	}
 }

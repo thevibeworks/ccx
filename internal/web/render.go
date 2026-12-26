@@ -3,8 +3,11 @@ package web
 import (
 	"fmt"
 	"html"
+	"html/template"
+	"math/bits"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +23,7 @@ type renderer struct {
 	run      *run
 	inline   bool
 	thinking bool // thinking blocks start open
+	answers  bool // draw only the asks and the last words of each answer
 }
 
 const (
@@ -49,11 +53,13 @@ type workCount struct {
 	failed int
 	denied int
 	stops  int
+	joined int // times the human typed something meanwhile
 	think  int
 	notes  int
 	agents []*agentRun
 	single *item
 	wrote  int // files changed by commands, as trace reads them
+	weight parser.Weight
 }
 
 // count adds what only the trace evidence knows: an agent that writes
@@ -63,6 +69,29 @@ func (st *step) count() workCount {
 	if st.T != nil {
 		c.wrote = max(0, len(st.T.FilesEdited)-len(c.files[toolEdit]))
 	}
+	return c
+}
+
+// countPart is count for one of several parts of the step: a file counts
+// where the call that changed it is.
+func (st *step) countPart(part []item) workCount {
+	c := countWork(part)
+	if st.T == nil {
+		return c
+	}
+	made := map[string]bool{}
+	for _, it := range part {
+		made[it.Block.ToolID] = it.Kind == itemCall && it.Block.ToolID != ""
+	}
+	files := map[string]bool{}
+	for _, m := range st.T.Mutations {
+		if m.MutatesWorkspace && made[m.ToolID] {
+			for _, path := range m.Paths {
+				files[path] = true
+			}
+		}
+	}
+	c.wrote = max(0, len(files)-len(c.files[toolEdit]))
 	return c
 }
 
@@ -77,9 +106,12 @@ func countWork(items []item) workCount {
 			c.notes++
 		case itemInterrupt:
 			c.stops++
+		case itemInterjection:
+			c.joined++
 		case itemCall:
 			c.calls++
 			c.single = it
+			c.weight = max(c.weight, parser.ToolWeight(it.Block.ToolName, it.Block.ToolInput))
 			k := kindOfTool(it.Block.ToolName)
 			c.kinds[k]++
 			if k == toolRead || k == toolEdit {
@@ -205,14 +237,19 @@ func (r *renderer) workText(c workCount) string {
 	return `<span class="verb">` + esc(upperFirst(s)) + `</span>`
 }
 
-// facts prints only the numbers that are not zero.
+// facts prints only the numbers that are not zero. Of several calls it says
+// how many failed: a step with a failed call in it did not itself fail.
 func (r *renderer) facts(c workCount, took time.Duration) string {
 	var b strings.Builder
+	failed, denied := r.n("fact.failed", c.failed), r.n("fact.denied", c.denied)
+	if c.calls == 1 {
+		failed, denied = r.T("call.failed"), r.T("call.denied")
+	}
 	if c.failed > 0 {
-		b.WriteString(`<span class="bad">` + esc(r.n("fact.failed", c.failed)) + `</span>`)
+		b.WriteString(`<span class="bad">` + esc(failed) + `</span>`)
 	}
 	if c.denied > 0 {
-		b.WriteString(`<span class="warn">` + esc(r.n("fact.denied", c.denied)) + `</span>`)
+		b.WriteString(`<span class="warn">` + esc(denied) + `</span>`)
 	}
 	if took >= time.Second {
 		b.WriteString(`<span class="num">` + formatDuration(took.Seconds()) + `</span>`)
@@ -236,7 +273,11 @@ func (r *renderer) addr(key string) string {
 			href = "#turn-" + key
 		}
 	}
-	return `<a class="addr" href="` + href + `" title="` + esc(r.T("turn.copy_link")) + `">` + key + `</a>`
+	class := "addr"
+	if !strings.Contains(key, ".") {
+		class += " key on"
+	}
+	return `<a class="` + class + `" href="` + href + `" title="` + esc(r.T("turn.copy_link")) + `">` + key + `</a>`
 }
 
 func (r *renderer) turn(t *turn) {
@@ -252,13 +293,23 @@ func (r *renderer) turn(t *turn) {
 		r.ask(t)
 	}
 	for _, m := range t.Preamble {
-		if m.Kind == parser.KindInterrupt {
+		switch {
+		case m.Kind == parser.KindInterjection:
+			r.steppedIn(m)
+		case r.answers:
+		case m.Kind == parser.KindInterrupt:
 			r.stopped(m)
-			continue
+		default:
+			r.note(m, false)
 		}
-		r.note(m, false)
 	}
-	for _, st := range t.Steps {
+	shown := r.shown(t.Steps)
+	for _, st := range t.Steps[:len(t.Steps)-len(shown)] {
+		for _, m := range st.said() {
+			r.steppedIn(m) // the step is left out, the human's words are not
+		}
+	}
+	for _, st := range shown {
 		r.step(st, t.Ask != nil)
 	}
 	if t.Tail != nil {
@@ -267,9 +318,22 @@ func (r *renderer) turn(t *turn) {
 	r.w(`</section>`)
 }
 
+// shown is the steps that are drawn: all of them, or for a digest the one
+// the page keeps under "Answers".
+func (r *renderer) shown(steps []*step) []*step {
+	if r.answers && len(steps) > 1 {
+		return steps[len(steps)-1:]
+	}
+	return steps
+}
+
 func (r *renderer) ask(t *turn) {
 	m := t.Ask
-	r.w(`<header class="ask" id="msg-`, sanitizeID(m.UUID), `"><div class="ask-head">`, r.addr(t.Key))
+	class := "ask"
+	if text := parser.HumanText(firstText(m)); len(text) > 220 || strings.Count(text, "\n") > 2 {
+		class += " long" // a sentence is a heading; a page of instructions is text
+	}
+	r.w(`<header class="`, class, `" id="msg-`, sanitizeID(m.UUID), `"><div class="ask-head">`, r.addr(t.Key))
 	r.w(`<time datetime="`, m.Timestamp.Format(time.RFC3339), `" title="`, m.Timestamp.Local().Format("2006-01-02 15:04:05"), `">`, clock(m.Timestamp), `</time>`)
 	r.w(`<span class="facts">`, r.turnFacts(t), `</span></div>`)
 	if m.Kind == parser.KindCommand {
@@ -283,14 +347,7 @@ func (r *renderer) ask(t *turn) {
 		}
 		r.w(`</p>`)
 	} else {
-		for i, b := range m.Content {
-			switch b.Type {
-			case "text":
-				r.askText(b.Text)
-			case "image":
-				r.image(m, b, i)
-			}
-		}
+		r.said(m)
 	}
 	r.w(`</header>`)
 }
@@ -312,10 +369,10 @@ func (r *renderer) turnFacts(t *turn) string {
 	if n := len(t.Steps); n > 0 {
 		add("num", r.n("fact.step", n))
 	}
-	failed, denied, stops := 0, 0, 0
+	failed, denied, stops, joined := 0, 0, 0, len(t.saidFirst())
 	for _, st := range t.Steps {
 		c := st.count()
-		failed, denied, stops = failed+c.failed, denied+c.denied, stops+c.stops
+		failed, denied, stops, joined = failed+c.failed, denied+c.denied, stops+c.stops, joined+c.joined
 	}
 	if failed > 0 {
 		add("bad", r.n("fact.failed", failed))
@@ -325,6 +382,9 @@ func (r *renderer) turnFacts(t *turn) string {
 	}
 	if stops > 0 {
 		add("warn", r.T("fact.stopped"))
+	}
+	if joined > 0 {
+		add("warn", r.n("fact.stepped_in", joined))
 	}
 	if t.Active >= time.Second {
 		add("num", formatDuration(t.Active.Seconds()))
@@ -337,32 +397,25 @@ func (r *renderer) turnFacts(t *turn) string {
 	return strings.Join(parts, "")
 }
 
-var askWrapper = regexp.MustCompile(`(?s)<(pasted_content|system-reminder)(?:\s[^>]*)?>(.*?)</(?:pasted_content|system-reminder)>`)
-
-// askText separates what the human typed from what they pasted and from
+// askText sets what the human typed apart from what they pasted and from
 // what the harness added to the same message.
 func (r *renderer) askText(text string) {
-	text = stripANSI(text)
-	at := 0
-	plain := func(s string) {
-		if strings.TrimSpace(s) != "" {
-			r.clamped("md", renderMarkdown(strings.Trim(s, "\n")), strings.Count(s, "\n"), len(s))
+	for _, part := range parser.SplitPrompt(stripANSI(text)) {
+		lines := strings.Count(part.Text, "\n") + 1
+		switch part.Kind {
+		case parser.PromptReminder:
+			if r.inline {
+				continue // a file for others: see harnessNote
+			}
+			r.fold("note", r.T("note.reminder"), oneLine(clip(part.Text, 120)), len(part.Text), `<pre>`+esc(part.Text)+`</pre>`, false)
+		case parser.PromptPasted:
+			r.w(`<div class="pasted"><span class="pasted-label">`, esc(r.n("ask.pasted", lines)), `</span>`)
+			r.clamped("md", renderMarkdown(part.Text), lines, len(part.Text))
+			r.w(`</div>`)
+		default:
+			r.clamped("md", renderMarkdown(part.Text), lines-1, len(part.Text))
 		}
 	}
-	for _, g := range askWrapper.FindAllStringSubmatchIndex(text, -1) {
-		plain(text[at:g[0]])
-		at = g[1]
-		body := strings.Trim(text[g[4]:g[5]], "\n")
-		if text[g[2]:g[3]] == "system-reminder" {
-			r.fold("note", r.T("note.reminder"), oneLine(clip(body, 120)), len(body), `<pre>`+esc(body)+`</pre>`, false)
-			continue
-		}
-		lines := strings.Count(body, "\n") + 1
-		r.w(`<div class="pasted"><span class="pasted-label">`, esc(r.n("ask.pasted", lines)), `</span>`)
-		r.clamped("md", renderMarkdown(body), lines, len(body))
-		r.w(`</div>`)
-	}
-	plain(text[at:])
 }
 
 // clamped folds long blocks behind "Show all" without removing a byte.
@@ -427,32 +480,92 @@ func (r *renderer) step(st *step, addressed bool) {
 }
 
 func (r *renderer) work(st *step) {
-	c := st.count()
+	parts := st.parts()
+	for i, part := range parts {
+		if i > 0 {
+			r.steppedIn(part[0].Msg)
+		}
+		if r.answers {
+			continue
+		}
+		c, body, took := st.count(), r.api("step", st.Key), st.End.Sub(st.Start)
+		if len(parts) > 1 {
+			c, body, took = st.countPart(part), body+"?part="+itoa(i), partTook(part)
+		}
+		r.workLine(part, c, body, took)
+	}
+}
+
+// partTook is the time from the first call of a part to its last result.
+func partTook(part []item) time.Duration {
+	var start, end time.Time
+	for _, it := range part {
+		if it.Kind != itemCall {
+			continue
+		}
+		if start.IsZero() {
+			start = it.At
+		}
+		if at := it.At.Add(it.Took); at.After(end) {
+			end = at
+		}
+	}
+	return end.Sub(start)
+}
+
+func (r *renderer) workLine(items []item, c workCount, body string, took time.Duration) {
+	agents := c.agents
+	if own := slices.DeleteFunc(slices.Clone(items), item.isAgentLine); len(own) < len(items) {
+		wrote := c.wrote
+		c, took = countWork(own), partTook(own)
+		c.wrote = wrote
+	}
 	if text := r.workText(c); text != "" {
 		r.w(`<details class="work"`)
 		if r.inline {
 			r.w(`>`)
 		} else {
-			r.w(` data-body="`, esc(r.api("step", st.Key)), `">`)
+			r.w(` data-body="`, esc(body), `">`)
 		}
-		var took time.Duration
-		if c.calls > 0 {
-			took = st.End.Sub(st.Start)
+		if c.calls == 0 {
+			took = 0
 		}
 		r.w(`<summary>`, text, `<span class="facts">`, r.facts(c, took), `</span></summary>`)
 		if r.inline {
 			r.w(`<div class="body">`)
-			r.items(st.Items)
+			r.items(items)
 			r.w(`</div>`)
 		}
 		r.w(`</details>`)
 	}
-	for _, a := range c.agents {
+	for _, a := range agents {
 		r.agentLine(a)
 	}
-	for _, it := range st.Items {
+	for _, it := range items {
 		if it.Kind == itemInterrupt {
 			r.stopped(it.Msg)
+		}
+	}
+}
+
+// steppedIn is what the human typed while the agent worked. It is their
+// words, so it is orange and nothing folds it away, and it has no number,
+// because it did not start a turn.
+func (r *renderer) steppedIn(m *parser.Message) {
+	r.w(`<div class="stepped" id="msg-`, sanitizeID(m.UUID), `"><p class="stepped-head"><i class="key on"></i>`, esc(r.T("turn.you_stepped_in")),
+		` <time datetime="`, m.Timestamp.Format(time.RFC3339), `" title="`, m.Timestamp.Local().Format("2006-01-02 15:04:05"), `">`, clock(m.Timestamp), `</time></p>`)
+	r.said(m)
+	r.w(`</div>`)
+}
+
+// said is the human's words and pictures.
+func (r *renderer) said(m *parser.Message) {
+	for i, b := range m.Content {
+		switch b.Type {
+		case "text":
+			r.askText(b.Text)
+		case "image":
+			r.image(m, b, i)
 		}
 	}
 }
@@ -466,19 +579,18 @@ func (r *renderer) agentLine(a *agentRun) {
 	if name == "" {
 		name = r.T("agent.name")
 	}
-	calls := a.Tools
-	took := a.End.Sub(a.Start)
-	if res := a.Result; res != nil {
-		calls = max(calls, res.TotalToolUseCount)
-		if d := time.Duration(res.TotalDurationMs) * time.Millisecond; d > 0 {
-			took = d
-		}
+	calls, took := a.Tools, a.took()
+	if a.Result != nil {
+		calls = max(calls, a.Result.TotalToolUseCount)
 	}
 	r.w(`<details class="agent" id="agent-`, sanitizeID(a.ID), `"`)
-	if !r.inline && len(a.Steps) > 0 {
+	if !r.inline {
 		r.w(` data-body="`, esc(r.api("agent", a.ID)), `"`)
 	}
 	r.w(`><summary><span class="verb">`, esc(name), `</span> <span class="arg">`, esc(clip(oneLine(a.Task), 160)), `</span><span class="facts">`)
+	if a.Call != nil {
+		r.callState(*a.Call)
+	}
 	if calls > 0 {
 		r.w(`<span class="num">`, esc(r.n("fact.call", calls)), `</span>`)
 	}
@@ -492,9 +604,7 @@ func (r *renderer) agentLine(a *agentRun) {
 		r.w(`<span class="num">`, formatCost(a.Cost), `</span>`)
 	}
 	r.w(`</span></summary>`)
-	if len(a.Steps) == 0 {
-		r.w(`<div class="body"><p class="none">`, esc(r.T("agent.no_transcript")), `</p></div>`)
-	} else if r.inline {
+	if r.inline {
 		r.w(`<div class="body">`)
 		r.agentBody(a)
 		r.w(`</div>`)
@@ -503,6 +613,16 @@ func (r *renderer) agentLine(a *agentRun) {
 }
 
 func (r *renderer) agentBody(a *agentRun) {
+	if a.Call != nil {
+		r.callFold(*a.Call, r.T("agent.brief"), "", len(a.Steps) == 0)
+	}
+	if len(a.Steps) == 0 {
+		why := "agent.no_transcript"
+		if a.LeftOut {
+			why = "agent.left_out"
+		}
+		r.w(`<p class="none">`, esc(r.T(why)), `</p>`)
+	}
 	for _, st := range a.Steps {
 		r.step(st, false)
 	}
@@ -513,11 +633,14 @@ func (r *renderer) agentBody(a *agentRun) {
 func (r *renderer) items(items []item) {
 	calls := 0
 	for _, it := range items {
-		if it.Kind == itemCall {
+		if it.Kind == itemCall && !it.isAgentLine() {
 			calls++
 		}
 	}
 	for i, it := range items {
+		if it.isAgentLine() {
+			continue
+		}
 		switch it.Kind {
 		case itemCall:
 			r.call(it, calls == 1)
@@ -534,26 +657,38 @@ func (r *renderer) items(items []item) {
 
 func (r *renderer) call(it item, only bool) {
 	name := it.Block.ToolName
-	failed, denied := it.failed(), it.denied()
+	r.callFold(it, toolLabel(name), toolPreview(name, it.Block.ToolInput, r.run.Session.CWD), only || it.failed() || kindOfTool(name) == toolEdit || r.inline)
+}
+
+// callState says how a call ended when it did not end well.
+func (r *renderer) callState(it item) {
+	switch {
+	case it.denied():
+		r.w(`<span class="warn">`, esc(r.T("call.denied")), `</span>`)
+	case it.failed():
+		r.w(`<span class="bad">`, esc(r.T("call.failed")), `</span>`)
+	case it.Result == nil:
+		r.w(`<span class="faint">`, esc(r.T("call.no_result")), `</span>`)
+	}
+}
+
+// callFold is one call as a line that opens on its input and its result.
+func (r *renderer) callFold(it item, label, arg string, open bool) {
+	name, failed := it.Block.ToolName, it.failed()
 	class := "call"
 	if failed {
 		class += " bad-call"
 	}
 	r.w(`<details class="`, class, `" id="tool-`, sanitizeID(it.Block.ToolID), `" data-tool="`, esc(name), `"`)
-	if only || failed || kindOfTool(name) == toolEdit || r.inline {
+	if open {
 		r.w(` open`)
 	}
-	r.w(`><summary><span class="tool">`, esc(toolLabel(name)), `</span> <span class="arg">`, esc(toolPreview(name, it.Block.ToolInput, r.run.Session.CWD)), `</span><span class="facts">`)
-	switch {
-	case denied:
-		r.w(`<span class="warn">`, esc(r.T("fact.denied_one")), `</span>`)
-	case failed:
-		r.w(`<span class="bad">`, esc(r.T("fact.failed_one")), `</span>`)
-	case it.Result == nil:
-		r.w(`<span class="faint">`, esc(r.T("call.no_result")), `</span>`)
-	}
-	if it.Took >= time.Second {
-		r.w(`<span class="num">`, formatDuration(it.Took.Seconds()), `</span>`)
+	r.w(`><summary><span class="tool">`, esc(label), `</span> <span class="arg">`, esc(arg), `</span><span class="facts">`)
+	if !it.isAgentLine() { // the agent's line has them
+		r.callState(it)
+		if it.Took >= time.Second {
+			r.w(`<span class="num">`, formatDuration(it.Took.Seconds()), `</span>`)
+		}
 	}
 	r.w(`</span></summary><div class="io">`)
 	renderToolInput(r.b, name, it.Block.ToolInput)
@@ -645,6 +780,12 @@ func (r *renderer) image(m *parser.Message, b parser.ContentBlock, n int) {
 			src += "&in=result"
 		}
 	}
+	if r.inline {
+		// Once in the file, and it grows in place: browsers do not open a
+		// link to a data: address.
+		r.w(`<span class="shot" tabindex="0"><img loading="lazy" alt="`, esc(r.T("common.image")), `" src="`, esc(src), `"></span>`)
+		return
+	}
 	r.w(`<a class="shot" href="`, esc(src), `" target="_blank"><img loading="lazy" alt="`, esc(r.T("common.image")), `" src="`, esc(src), `"></a>`)
 }
 
@@ -663,15 +804,24 @@ func (r *renderer) outline() {
 		r.w(`><a class="toc-turn" href="#turn-`, t.Key, `">`)
 		switch {
 		case t.Ask != nil:
-			r.w(`<span class="n">`, t.Key, `</span><span class="t">`, esc(r.askTitle(t.Ask)), `</span>`)
+			r.w(`<span class="key">`, t.Key, `</span><span class="t">`, esc(r.askTitle(t.Ask)), `</span>`)
 		default:
 			r.w(`<span class="n"></span><span class="t faint">`, esc(r.T("turn.before_first")), `</span>`)
 		}
-		r.w(r.marks(t.Steps), `</a>`)
-		if len(t.Steps) > 0 {
+		first, joined := t.saidFirst(), 0
+		for _, st := range t.Steps {
+			joined += len(st.said())
+		}
+		r.w(r.marks(t.Steps, len(first)+joined), `</a>`)
+		if len(t.Steps)+len(first) > 0 {
 			r.w(`<ol>`)
-			for _, st := range t.Steps {
-				r.tocStep(st, t.Ask != nil)
+			r.tocSaid(first)
+			hidden := len(t.Steps) - len(r.shown(t.Steps))
+			for i, st := range t.Steps {
+				if i >= hidden {
+					r.tocStep(st, t.Ask != nil)
+				}
+				r.tocSaid(st.said())
 			}
 			r.w(`</ol>`)
 		}
@@ -681,17 +831,7 @@ func (r *renderer) outline() {
 }
 
 func (r *renderer) askTitle(m *parser.Message) string {
-	if m.Kind == parser.KindCommand {
-		return clip(oneLine(m.CommandName+" "+m.CommandArgs), 160)
-	}
-	text := askWrapper.ReplaceAllStringFunc(firstText(m), func(s string) string {
-		g := askWrapper.FindStringSubmatch(s)
-		if g[1] == "system-reminder" {
-			return " "
-		}
-		return " " + g[2] + " "
-	})
-	if text = clip(oneLine(stripANSI(text)), 160); text != "" {
+	if text := clip(oneLine(stripANSI(m.Said())), 160); text != "" {
 		return text
 	}
 	for _, b := range m.Content {
@@ -702,8 +842,10 @@ func (r *renderer) askTitle(m *parser.Message) string {
 	return clip(oneLine(stripTags(firstText(m))), 160)
 }
 
-func (r *renderer) marks(steps []*step) string {
-	failed, stops := 0, 0
+// marks flags what failed in the steps and how often the human stepped in:
+// stopped the agent, refused a call, or said something (joined).
+func (r *renderer) marks(steps []*step, joined int) string {
+	failed, stops := 0, joined
 	for _, st := range steps {
 		c := st.count()
 		failed += c.failed
@@ -711,10 +853,10 @@ func (r *renderer) marks(steps []*step) string {
 	}
 	out := ""
 	if stops > 0 {
-		out += `<span class="warn mark" title="` + esc(r.T("mark.stopped")) + `">` + itoa(stops) + `</span>`
+		out += `<span class="warn flag" title="` + esc(r.T("mark.stopped")) + `">` + itoa(stops) + `</span>`
 	}
 	if failed > 0 {
-		out += `<span class="bad mark" title="` + esc(r.n("fact.failed", failed)) + `">` + itoa(failed) + `</span>`
+		out += `<span class="bad flag" title="` + esc(r.n("fact.failed", failed)) + `">` + itoa(failed) + `</span>`
 	}
 	return out
 }
@@ -724,7 +866,14 @@ func (r *renderer) tocStep(st *step, addressed bool) {
 	if addressed {
 		r.w(st.Key)
 	}
-	r.w(`</span><span class="t">`, esc(r.stepTitle(st)), `</span>`, r.marks([]*step{st}), `</a></li>`)
+	r.w(`</span><span class="t">`, esc(r.stepTitle(st)), `</span>`, r.marks([]*step{st}, 0), `</a></li>`)
+}
+
+// tocSaid is a line for each message the human typed while the agent worked.
+func (r *renderer) tocSaid(said []*parser.Message) {
+	for _, m := range said {
+		r.w(`<li class="you"><a href="#msg-`, sanitizeID(m.UUID), `" title="`, esc(r.T("turn.you_stepped_in")), `"><span class="n"><i class="key on"></i></span><span class="t">`, esc(r.askTitle(m)), `</span></a></li>`)
+	}
 }
 
 var mdNoise = strings.NewReplacer("**", "", "`", "", "__", "")
@@ -764,6 +913,9 @@ func (r *renderer) tape() {
 		}
 		var cells strings.Builder
 		total := 0.0
+		if t.Ask != nil {
+			fmt.Fprintf(&cells, `<i class="u" data-go="turn-%s" title="%s"></i>`, t.Key, esc(t.Key+"  "+r.askTitle(t.Ask)))
+		}
 		for i, st := range t.Steps {
 			end := st.End
 			if i+1 < len(t.Steps) {
@@ -776,11 +928,11 @@ func (r *renderer) tape() {
 			if c.failed > 0 {
 				class += " x"
 			}
-			if c.stops+c.denied > 0 {
+			if c.stops+c.denied+c.joined > 0 {
 				class += " s"
 			}
-			fmt.Fprintf(&cells, `<i class="%s" style="flex-grow:%.0f" data-go="step-%s" title="%s"></i>`,
-				class, took, st.Key, esc(st.Key+"  "+r.stepTitle(st)))
+			fmt.Fprintf(&cells, `<i class="%s" style="flex-grow:%.0f;height:%d%%" data-go="step-%s" title="%s"></i>`,
+				class, took, cellHeight(c), st.Key, esc(st.Key+"  "+r.stepTitle(st)))
 		}
 		label := ""
 		if t.Ask != nil {
@@ -795,14 +947,50 @@ func (r *renderer) tape() {
 // cellClass colors a step by the most consequential thing it did.
 func cellClass(c workCount) string {
 	switch {
-	case c.kinds[toolEdit]+c.wrote > 0:
+	case c.weight == parser.Changed || c.wrote > 0:
 		return "edit"
 	case c.kinds[toolAgent] > 0:
 		return "agents"
-	case c.kinds[toolRun] > 0 || c.kinds[toolOther] > 0:
+	case c.weight == parser.Ran:
 		return "ran"
 	case c.calls > 0:
 		return "look"
 	}
 	return "said"
+}
+
+// cellHeight is how much a step touched the world, in percent of the tape:
+// words, reading, running, and then changing files, which grows with how
+// many it changed. Without that growth a long session is one black wall.
+func cellHeight(c workCount) int {
+	switch {
+	case c.weight == parser.Changed || c.wrote > 0:
+		files := max(len(c.files[toolEdit])+c.wrote, 1)
+		return min(60+10*bits.Len(uint(files)), 100) //nolint:gosec // at least 1
+	case c.weight == parser.Ran:
+		return 48
+	case c.calls > 0:
+		return 28
+	}
+	return 12
+}
+
+// shapeSVG draws a session's shape (parser.ShapeBuilder) for a list row:
+// a prompt is a full cell in the human's color, work is as tall as it
+// touched the world. A session whose shape was not measured gets a hollow
+// cell, never an empty space that would read as "nothing happened".
+func shapeSVG(shape string) template.HTML {
+	if shape == "" {
+		return `<svg class="shape" viewBox="0 0 120 18" aria-hidden="true"><path class="none" d="M.5 7.5h7v10h-7z"/></svg>`
+	}
+	var work, asks strings.Builder
+	for i, c := range []byte(shape) {
+		if c == 'u' {
+			fmt.Fprintf(&asks, "M%d 0h2v18h-2z", i*3)
+			continue
+		}
+		h := 3 + min(max(int(c-'0'), 0), 9)*15/9
+		fmt.Fprintf(&work, "M%d %dh2v%dh-2z", i*3, 18-h, h)
+	}
+	return template.HTML(`<svg class="shape" viewBox="0 0 120 18" aria-hidden="true"><path class="w" d="` + work.String() + `"/><path class="u" d="` + asks.String() + `"/></svg>`) //nolint:gosec // digits only
 }

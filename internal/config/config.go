@@ -108,6 +108,15 @@ func DataDir() string {
 	return filepath.Join(home, ".local", "share", "ccx")
 }
 
+// PriceCatalogPath is where cctrace keeps the prices it looks up.
+func PriceCatalogPath() string {
+	dir := os.Getenv("CCTRACE_DATA_DIR")
+	if dir == "" {
+		dir = filepath.Join(filepath.Dir(DataDir()), "cctrace")
+	}
+	return filepath.Join(expandPath(dir), "pricing.json")
+}
+
 func expandPath(path string) string {
 	if len(path) > 0 && path[0] == '~' {
 		home, err := os.UserHomeDir()

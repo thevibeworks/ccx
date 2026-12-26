@@ -60,11 +60,11 @@ func TestAnalyzeMarksBranchSiblings(t *testing.T) {
 		t.Fatal("active turns must not be marked superseded")
 	}
 
-	text := RenderOutlineText(BuildOutline(result, DefaultHeadlineWidth))
+	text := RenderOutlineText(BuildOutline(result, DefaultHeadlineWidth), Paint{})
 	if !strings.Contains(text, "2 turns (+1 superseded)") {
 		t.Fatalf("header must count active turns and disclose the branch:\n%s", text)
 	}
-	if !strings.Contains(text, "superseded by #3") {
+	if !strings.Contains(text, "superseded by 3") {
 		t.Fatalf("outline must mark the abandoned sibling:\n%s", text)
 	}
 }

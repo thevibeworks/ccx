@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -18,6 +18,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/launches"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/redact"
 )
 
 var sessionsCmd = &cobra.Command{
@@ -27,8 +28,10 @@ var sessionsCmd = &cobra.Command{
 	Long: `List sessions from the selected provider.
 
 If PROJECT is specified, show sessions for that project only.
-Otherwise, show recent sessions for the current workspace.
-Use --all to show recent sessions across all projects.`,
+Otherwise, show the sessions of this folder, or of the nearest folder above
+that has any, or of all folders. --all shows all folders at once.
+
+A row number is an address: ccx trace 2, ccx view 2.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runSessions,
 }
@@ -46,6 +49,7 @@ var (
 	sessionsModel    string
 	sessionsAll      bool
 	sessionsGoal     string
+	sessionsReviews  bool
 )
 
 func init() {
@@ -60,6 +64,7 @@ func init() {
 	sessionsCmd.Flags().StringVar(&sessionsTZ, "tz", "local", "timezone for --scope/--after/--before: IANA name, UTC, local, or offset like +8")
 	sessionsCmd.Flags().StringVar(&sessionsModel, "model", "", "filter by model name substring")
 	sessionsCmd.Flags().BoolVar(&sessionsAll, "all", false, "list sessions across all projects")
+	sessionsCmd.Flags().BoolVar(&sessionsReviews, "reviews", false, "list Codex's own review runs too, instead of counting them on the session they reviewed (--json always lists them)")
 	sessionsCmd.Flags().StringVar(&sessionsGoal, "goal", "", "filter by launch-receipt goal slug (deva --goal)")
 }
 
@@ -97,9 +102,10 @@ func runSessions(cmd *cobra.Command, args []string) error {
 	}
 
 	query := catalog.SessionQuery{
-		Filter: filter,
-		Sort:   catalog.SessionSort(sessionsSort),
-		Limit:  sessionsLimit,
+		Filter:      filter,
+		Sort:        catalog.SessionSort(sessionsSort),
+		Limit:       sessionsLimit,
+		FoldReviews: !sessionsReviews && !sessionsJSON,
 	}
 	if err := catalog.ValidateSessionSort(query.Sort); err != nil {
 		return err
@@ -111,16 +117,17 @@ func runSessions(cmd *cobra.Command, args []string) error {
 		query.ProjectName = projectName
 	} else if sessionsAll {
 		query.Scope = catalog.ScopeAll
-	} else {
-		current, err := currentWorkspaceQuery()
-		if err != nil {
-			return err
-		}
-		query.Scope = current.Scope
-		query.WorkspacePath = current.WorkspacePath
 	}
 
-	sessions, err := backend.ListSessions(query)
+	var sessions []*parser.Session
+	at := place{here: true}
+	if query.Scope == "" {
+		if sessions, at, err = sessionsHere(backend, query); sessionsJSON && at.path == "" {
+			sessions = nil // a program asked about this folder
+		}
+	} else {
+		sessions, err = backend.ListSessions(query)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to list sessions: %w", err)
 	}
@@ -135,55 +142,75 @@ func runSessions(cmd *cobra.Command, args []string) error {
 		}
 		sessions = matched
 	}
-	if len(sessions) == 0 {
-		// Sessions are keyed by exact session cwd, so a query one
-		// level below the real workspace root would dead-end here.
-		// Walk up parent directories before giving up.
-		start := walkStartPath(query, projectName)
-		if start != "" {
-			if recovered, root := sessionsFromParents(backend, query, start); len(recovered) > 0 {
-				fmt.Fprintf(os.Stderr, "note: no sessions keyed at %s; showing workspace %s\n", start, root)
-				sessions = recovered
+	if len(sessions) == 0 && projectName != "" {
+		// Sessions are kept by the exact folder they ran in, so a path
+		// below the workspace finds none.
+		if start := projectFolder(projectName); start != "" {
+			everywhere := query.WithoutLimit()
+			everywhere.Scope, everywhere.ProjectName = catalog.ScopeAll, ""
+			all, err := backend.ListSessions(everywhere)
+			if err != nil {
+				return fmt.Errorf("failed to list sessions: %w", err)
+			}
+			if sessions, at.path = sessionsAbove(all, start); at.path != "" {
+				at.here = false
+			}
+			if sessionsLimit > 0 && len(sessions) > sessionsLimit {
+				sessions = sessions[:sessionsLimit]
 			}
 		}
 	}
 	if len(sessions) == 0 {
-		if projectName != "" {
+		switch {
+		case sessionsJSON:
+			fmt.Println("[]")
+		case projectName != "":
 			fmt.Printf("No sessions found for %q.\n", projectName)
 			suggestClosestProjects(backend, projectName)
-		} else {
-			fmt.Println("No sessions found.")
+			fmt.Fprintln(os.Stderr, "`ccx projects` lists the names")
+		case !filter.IsEmpty() || sessionsGoal != "":
+			fmt.Println("No session matches.")
+		default:
+			fmt.Println(nothingYet(backend.Homes()))
 		}
-		fmt.Fprintln(os.Stderr, "hint: `ccx projects` lists project slugs and paths; `ccx sessions --all` spans all projects")
 		return nil
 	}
+	switch {
+	case at.here:
+	case at.path != "":
+		fmt.Fprintf(os.Stderr, "no sessions in this folder; these are of %s\n", tilde(at.path))
+	default:
+		fmt.Fprintln(os.Stderr, "no sessions in this folder; these are of every folder")
+	}
 
+	defer noteRedacted(redactLabels(sessions))
 	if sessionsJSON {
 		return printSessionsJSON(sessions, receipts)
 	}
 
-	return printSessionsTable(sessions, projectName == "" && sessionsAll)
+	printSessions(os.Stdout, stdoutScreen(), sessions, query.Sort)
+	return nil
 }
 
-// walkStartPath decides where a parent-directory walk starts after a
-// zero-hit query: the workspace path for a bare invocation, or a
-// path-like project argument (absolute, contains a separator, or an
-// existing local directory). A plain project slug never walks.
-func walkStartPath(query catalog.SessionQuery, projectName string) string {
-	if projectName == "" {
-		if query.Scope == catalog.ScopeWorkspace {
-			return query.WorkspacePath
-		}
-		return ""
+// redactLabels takes the credentials out of what a list shows of a session.
+func redactLabels(sessions []*parser.Session) redact.Counts {
+	counts := redact.Counts{}
+	for _, s := range sessions {
+		s.Title, s.Summary = redactor().Text(s.Title), redactor().Text(s.Summary)
+		counts.Add(s.Title + "\n" + s.Summary)
 	}
-	pathLike := filepath.IsAbs(projectName) || strings.ContainsRune(projectName, filepath.Separator)
-	if !pathLike {
-		info, err := os.Stat(projectName)
-		if err != nil || !info.IsDir() {
+	return counts
+}
+
+// projectFolder is the folder a project argument names, when it is a path
+// (absolute, with a separator, or a folder here) and not a project's name.
+func projectFolder(name string) string {
+	if !filepath.IsAbs(name) && !strings.ContainsRune(name, filepath.Separator) {
+		if info, err := os.Stat(name); err != nil || !info.IsDir() {
 			return ""
 		}
 	}
-	abs, err := filepath.Abs(projectName)
+	abs, err := filepath.Abs(name)
 	if err != nil {
 		return ""
 	}
@@ -200,25 +227,6 @@ type sessionLister interface {
 // suggestions need; narrowed so tests can stub it.
 type projectDiscoverer interface {
 	DiscoverProjects() ([]*parser.Project, error)
-}
-
-// sessionsFromParents retries the session query at each ancestor of
-// start, nearest first, until the filesystem root. Returns the
-// sessions plus the ancestor that matched.
-func sessionsFromParents(backend sessionLister, base catalog.SessionQuery, start string) ([]*parser.Session, string) {
-	for dir := filepath.Dir(filepath.Clean(start)); ; dir = filepath.Dir(dir) {
-		q := base
-		q.Scope = catalog.ScopeWorkspace
-		q.ProjectName = ""
-		q.WorkspacePath = dir
-		sessions, err := backend.ListSessions(q)
-		if err == nil && len(sessions) > 0 {
-			return sessions, dir
-		}
-		if dir == filepath.Dir(dir) {
-			return nil, ""
-		}
-	}
 }
 
 // suggestClosestProjects prints up to three project slugs sharing a
@@ -281,35 +289,48 @@ func providerTag(p string) string {
 	}
 }
 
-func printSessionsTable(sessions []*parser.Session, showProject bool) error {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-
-	if showProject {
-		fmt.Fprintln(w, "SRC\tPROJECT\tSESSION\tSTARTED\tSUMMARY")
-	} else {
-		fmt.Fprintln(w, "SRC\tSESSION\tSTARTED\tSUMMARY")
-	}
-
-	for _, s := range sessions {
-		id := s.ID
-		if len(id) > 8 {
-			id = id[:8]
+// sortedBy names the figure a list is sorted by and reads it from a
+// session, so the order can be seen. ACTIVE, the time of the last
+// record, is what the default order goes by and is always a column.
+func sortedBy(sort catalog.SessionSort) (header string, value func(*parser.Session) string) {
+	count := func(n int, s *parser.Session) string {
+		if n == 0 && s.Stats.Uncounted {
+			return "-"
 		}
-
-		summary := sessionSummaryPreview(s.Label(), 64)
-
-		age := formatAge(s.StartTime)
-		tag := providerTag(s.Provider)
-
-		if showProject {
-			proj := truncateDisplay(cleanDisplayText(s.ProjectName), 24)
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", tag, proj, id, age, summary)
-		} else {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", tag, id, age, summary)
+		return strconv.Itoa(n)
+	}
+	switch sort {
+	case catalog.SortMessages:
+		return "MESSAGES", func(s *parser.Session) string { return strconv.Itoa(s.Stats.MessageCount) }
+	case catalog.SortPrompts:
+		return "PROMPTS", func(s *parser.Session) string { return count(s.Stats.UserPrompts, s) }
+	case catalog.SortTokens:
+		return "TOKENS", func(s *parser.Session) string { return count(s.Stats.InputTokens+s.Stats.OutputTokens, s) }
+	case catalog.SortCost:
+		return "COST", func(s *parser.Session) string {
+			used := s.Stats.AllIn()
+			switch used.CostStatus() {
+			case "":
+				return "-"
+			case "unpriced":
+				return "n/a"
+			case "partial":
+				return fmt.Sprintf("$%.2f+", used.CostUSD)
+			}
+			return fmt.Sprintf("$%.2f", used.CostUSD)
 		}
 	}
+	return "", nil
+}
 
-	return w.Flush()
+func reviewCount(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return " (+1 review)"
+	}
+	return fmt.Sprintf(" (+%d reviews)", n)
 }
 
 type sessionJSON struct {
@@ -324,10 +345,11 @@ type sessionJSON struct {
 	EndTime    string  `json:"end_time"`
 	Model      string  `json:"model,omitempty"`
 	Messages   int     `json:"messages"`
-	ToolCalls  int     `json:"tool_calls"`
+	ToolCalls  *int    `json:"tool_calls"` // null: not counted in this provider's list
 	Sidechains int     `json:"sidechains"`
-	Tokens     int     `json:"tokens"`
-	CostUSD    float64 `json:"cost_usd,omitempty"` // subagents included
+	ReviewOf   string  `json:"review_of,omitempty"` // the session a Codex review run looked at
+	Tokens     *int    `json:"tokens"`              // null like tool_calls
+	CostUSD    float64 `json:"cost_usd,omitempty"`  // subagents included
 	// AgentsCostUSD is the subagents' part of cost_usd.
 	AgentsCostUSD float64 `json:"agents_cost_usd,omitempty"`
 	// CostStatus: priced | partial | unpriced (absent when no tokens).
@@ -354,14 +376,17 @@ func printSessionsJSON(sessions []*parser.Session, receipts *launches.Index) err
 			EndTime:        s.EndTime.Format(time.RFC3339),
 			Model:          s.Model,
 			Messages:       s.Stats.MessageCount,
-			ToolCalls:      s.Stats.ToolCalls,
 			Sidechains:     s.Stats.AgentSidechains,
-			Tokens:         used.TotalTokens(),
+			ReviewOf:       s.ReviewOf,
 			CostUSD:        used.CostUSD,
 			AgentsCostUSD:  s.Stats.Agents.CostUSD,
 			CostStatus:     used.CostStatus(),
 			UnpricedTokens: used.UnpricedTokens,
 			FilePath:       s.FilePath,
+		}
+		if !s.Stats.Uncounted {
+			calls, tokens := s.Stats.ToolCalls, used.TotalTokens()
+			items[i].ToolCalls, items[i].Tokens = &calls, &tokens
 		}
 	}
 	enc := json.NewEncoder(os.Stdout)

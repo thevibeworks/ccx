@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/thevibeworks/ccx/internal/catalog"
+	"github.com/thevibeworks/ccx/internal/insight"
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/testpack"
 )
 
 // slowBackend stands in for a first run: discovery that takes as long as
@@ -153,6 +155,11 @@ func TestFileMentions_AcrossChunksAndCase(t *testing.T) {
 			t.Errorf("missed a match at %d", pos)
 		}
 	}
+	packed := filepath.Join(t.TempDir(), "rollout.jsonl.zst")
+	testpack.Write(t, packed, strings.Repeat("x", 1<<20-3)+"NeeDle"+strings.Repeat("y", 1<<20))
+	if !fileMentions(context.Background(), packed, needles("needle")) || fileMentions(context.Background(), packed, needles("nowhere")) {
+		t.Error("a packed transcript is searched like a plain one")
+	}
 	if fileMentions(context.Background(), path, needles("nowhere")) || fileMentions(context.Background(), path+"-gone", needles("x")) {
 		t.Error("found what is not there")
 	}
@@ -237,5 +244,23 @@ func TestSettings_MaskCredentials(t *testing.T) {
 	}
 	if !strings.Contains(body, "MY_API_KEY") || !strings.Contains(body, "debug") {
 		t.Error("the page should still say what is set")
+	}
+}
+
+func TestTabsLeadSomewhere(t *testing.T) {
+	setTestBackend(setupTestDir(t))
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	bar := func() string { b, _, _ := strings.Cut(must(t, "/memory"), "</header>"); return b }
+	if b := bar(); strings.Contains(b, `href="/insights"`) || !strings.Contains(b, `class="menu-item" href="/settings"`) {
+		t.Errorf("no report, so no tab for them, and settings are in the menu:\n%s", b)
+	}
+	if err := os.MkdirAll(insight.InsightsDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(insight.InsightsDir(), "week.html"), []byte("<p>x</p>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(bar(), `href="/insights"`) {
+		t.Error("a report has no way in")
 	}
 }

@@ -15,11 +15,12 @@ import (
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
 	"github.com/thevibeworks/ccx/internal/trace"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 var relatedCmd = &cobra.Command{
 	Use:   "related [session]",
-	Short: "Which sessions connect to this one, and how",
+	Short: "The sessions connected to this one, and how",
 	Long: `Which sessions connect to this one, and how.
 
 Sessions are islands in the log; the connections between them are
@@ -66,29 +67,9 @@ func init() {
 func runRelated(cmd *cobra.Command, args []string) error {
 	backend := provider.Default()
 
-	var session *parser.Session
-	var err error
-	if len(args) == 0 {
-		session, err = latestTraceSession(backend, relatedAll)
-		if err != nil {
-			return fmt.Errorf("session: %w", err)
-		}
-	} else {
-		projectName, sessionID := parseSessionArg(args[0])
-		if relatedProject != "" {
-			projectName = relatedProject
-		}
-		query, err := sessionLookupQuery(projectName, relatedAll)
-		if err != nil {
-			return err
-		}
-		session, err = resolveSessionInQuery(backend, query, sessionID)
-		if err != nil {
-			return err
-		}
-	}
-	if session == nil {
-		return fmt.Errorf("no session found")
+	session, err := sessionFor(backend, args, relatedProject, relatedAll)
+	if err != nil {
+		return err
 	}
 
 	related, warnings, err := relateSession(backend, session)
@@ -132,7 +113,7 @@ func relateSession(backend provider.Backend, anchor *parser.Session) ([]trace.Re
 		total = len(sessions) + 1
 	}
 	progress := newScanProgress(total, true)
-	related, warnings, err := trace.RelateWorkspace(backend, anchor, searchWorkers(true), progress.tick)
+	related, warnings, err := trace.RelateWorkspace(redactingBackend{backend, redactor()}, anchor, searchWorkers(true), progress.tick)
 	progress.done()
 	return related, warnings, err
 }
@@ -164,7 +145,7 @@ func printRelated(anchor *parser.Session, related []trace.RelatedSession, total 
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			r.Strength, truncateID(r.SessionID, 8), providerTag(r.Provider), strings.Join(kinds, ","),
-			formatRelatedTime(r.Start), truncateDisplay(cleanDisplayText(relationEvidenceLine(r)), 96))
+			when.Stamp(r.Start), truncateDisplay(cleanDisplayText(relationEvidenceLine(r)), 96))
 	}
 	return w.Flush()
 }
@@ -233,5 +214,5 @@ func formatRelatedTime(t time.Time) string {
 	if t.IsZero() {
 		return "-"
 	}
-	return t.Local().Format("2006-01-02 15:04")
+	return when.Minute(t)
 }

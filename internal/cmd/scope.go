@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
+	"regexp"
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/catalog"
@@ -27,13 +27,75 @@ func allSessionsQuery() catalog.SessionQuery {
 	return catalog.SessionQuery{Scope: catalog.ScopeAll}
 }
 
-func resolveSessionInQuery(backend provider.Backend, query catalog.SessionQuery, sessionID string) (*parser.Session, error) {
-	sessions, err := backend.ListSessions(query.WithoutLimit())
+// uuidIn finds a session id in whatever was pasted: a file name, a
+// codex:// or ccx web link, a line of text.
+var uuidIn = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+
+// parseSessionArg reads SESSION as a user gives it: an id or its start,
+// @N, PROJECT:ID, or a text with a session's UUID in it. Ids are unique,
+// so what surrounds a UUID is not needed.
+func parseSessionArg(arg string) (project, session string) {
+	arg = strings.TrimSpace(arg)
+	link := strings.Contains(arg, "://") || strings.ContainsAny(arg, " \t\n")
+	if id := uuidIn.FindString(arg); id != "" && (link || !strings.HasSuffix(arg, ":"+id)) {
+		return "", strings.ToLower(id)
+	}
+	if name, id, ok := strings.Cut(arg, ":"); ok && !link {
+		return name, id
+	}
+	return "", arg
+}
+
+// idStart is what can begin a session id, long enough to be worth a look
+// at the file names.
+var idStart = regexp.MustCompile(`^[0-9a-f]{4,8}(-[0-9a-f-]*)?$`)
+
+// sessionByFileName finds the one transcript an id names. nil means the
+// names do not settle it (none, or several) and the sessions have to be
+// listed, which on a cold cache reads every transcript there is.
+func sessionByFileName(backend provider.Backend, id string) (*parser.Session, error) {
+	finder, ok := backend.(provider.FileFinder)
+	if id = strings.ToLower(id); !ok || !idStart.MatchString(id) {
+		return nil, nil
+	}
+	if files := finder.FindSessionFiles(id); len(files) == 1 {
+		return backend.ParseSession(files[0].Path)
+	}
+	return nil, nil
+}
+
+// sessionFor is the session a command was asked about: the one in args, or
+// the latest of the project, of this folder, or of all.
+func sessionFor(backend provider.Backend, args []string, project string, all bool) (*parser.Session, error) {
+	if len(args) == 0 && project == "" {
+		return latestSession(backend, all)
+	}
+	id := "@1"
+	if len(args) > 0 {
+		var named string
+		if named, id = parseSessionArg(args[0]); project == "" {
+			project = named
+		}
+	}
+	query, err := sessionLookupQuery(project, all)
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(sessionID, "@") {
-		return resolveSessionIndex(sessions, sessionID)
+	return resolveSessionInQuery(backend, query, id)
+}
+
+func resolveSessionInQuery(backend provider.Backend, query catalog.SessionQuery, sessionID string) (*parser.Session, error) {
+	if session, err := sessionInRow(backend, query, sessionID); session != nil || err != nil {
+		return session, err
+	}
+	if query.Scope != catalog.ScopeProject {
+		if session, err := sessionByFileName(backend, sessionID); session != nil || err != nil {
+			return session, err
+		}
+	}
+	sessions, err := backend.ListSessions(query.WithoutLimit())
+	if err != nil {
+		return nil, err
 	}
 	session, err := findSessionByIDDescribed(sessions, sessionID)
 	if err != nil {
@@ -61,7 +123,15 @@ func resolveSessionInQuery(backend provider.Backend, query catalog.SessionQuery,
 		}
 		return nil, fmt.Errorf("session %q not found in any project", sessionID)
 	case catalog.ScopeProject:
-		return nil, fmt.Errorf("session %q not found in project %q; try --all", sessionID, query.ProjectName)
+		// A named project is where to look, --all or not; say where the
+		// session is instead of advising a flag that may be there already.
+		all, err := backend.ListSessions(allSessionsQuery().WithoutLimit())
+		if err == nil {
+			if other, err := catalog.FindSessionByID(all, sessionID); err == nil && other != nil {
+				return nil, fmt.Errorf("session %q is not in project %q but in %q; give the id alone", sessionID, query.ProjectName, other.ProjectName)
+			}
+		}
+		return nil, fmt.Errorf("session %q not found in project %q, nor in any other", sessionID, query.ProjectName)
 	default:
 		return nil, fmt.Errorf("session %q not found in any project", sessionID)
 	}
@@ -77,18 +147,6 @@ func findSessionByIDDescribed(sessions []*parser.Session, sessionID string) (*pa
 		return nil, describeAmbiguousSession(ambiguous)
 	}
 	return nil, err
-}
-
-func resolveSessionIndex(sessions []*parser.Session, sessionID string) (*parser.Session, error) {
-	n, err := strconv.Atoi(strings.TrimPrefix(sessionID, "@"))
-	if err != nil || n < 1 {
-		return nil, fmt.Errorf("invalid session index %q", sessionID)
-	}
-	catalog.SortSessions(sessions, catalog.SortTime)
-	if n > len(sessions) {
-		return nil, fmt.Errorf("session index %s out of range; only %d sessions available", sessionID, len(sessions))
-	}
-	return sessions[n-1], nil
 }
 
 func describeAmbiguousSession(err *catalog.AmbiguousSessionError) error {

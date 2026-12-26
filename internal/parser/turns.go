@@ -1,7 +1,6 @@
 package parser
 
 import (
-	"strings"
 	"time"
 )
 
@@ -37,6 +36,10 @@ type Exchange struct {
 	AssistantHits int // Number of assistant messages in the exchange
 	HasSidechain  bool
 
+	// Interjections is what the human typed while the agent worked on
+	// this exchange. It is in none of the numbers above.
+	Interjections []*Message
+
 	// Steps enumerates notable sub-events inside this exchange in wire
 	// order: tool calls, sub-agent dispatches, skill invocations, and
 	// plugin calls. The timeline rail reads this to paint satellite
@@ -63,11 +66,12 @@ func (e *Exchange) Duration() time.Duration {
 }
 
 // TotalTokens returns the sum of all token categories for the exchange.
+// Reasoning is part of the output and not counted again.
 func (e *Exchange) TotalTokens() int {
 	if e == nil {
 		return 0
 	}
-	return e.InputTokens + e.OutputTokens + e.CacheReadTokens + e.CacheCreateTokens + e.ReasoningTokens
+	return e.InputTokens + e.OutputTokens + e.CacheReadTokens + e.CacheCreateTokens
 }
 
 // CountSteps returns how many steps of a given kind live in this
@@ -155,6 +159,10 @@ func ComputeExchanges(messages []*Message) []*Exchange {
 		}
 
 		if current == nil {
+			continue
+		}
+		if msg.Kind == KindInterjection {
+			current.Interjections = append(current.Interjections, msg)
 			continue
 		}
 
@@ -355,23 +363,8 @@ func exchangeSnippet(msg *Message) string {
 	if msg == nil {
 		return ""
 	}
-	if msg.IsCommand && msg.CommandName != "" {
-		if msg.CommandArgs != "" {
-			return "/" + msg.CommandName + " " + msg.CommandArgs
-		}
-		return "/" + msg.CommandName
-	}
-	for _, block := range msg.Content {
-		if block.Type == "text" && block.Text != "" {
-			text := strings.TrimSpace(block.Text)
-			if text == "" {
-				continue
-			}
-			if idx := strings.Index(text, "\n"); idx > 0 {
-				text = text[:idx]
-			}
-			return text
-		}
+	if said := msg.Said(); said != "" {
+		return firstLine(said)
 	}
 	return "(no text)"
 }

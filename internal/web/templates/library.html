@@ -20,10 +20,10 @@
 </main>{{template "close" .}}{{end}}
 
 {{define "search.html"}}{{template "open" .}}{{template "bar" .}}
-<main class="single search" id="search" data-q="{{.Data}}">
-<form action="/search" role="search"><input type="search" name="q" id="q" value="{{.Data}}" placeholder="{{.T "search.placeholder"}}" aria-label="{{.T "search.placeholder"}}" autocomplete="off" autofocus></form>
+<main class="single search" id="search">
 <p class="tally" id="search-state">{{if not .Data}}{{.T "search.hint"}}{{end}}</p>
-<div class="found"><div id="results"></div><aside class="beside"><section id="found-places" hidden><h2>{{.T "side.workspaces"}} <span class="n"></span></h2><ul class="refs"></ul></section><section id="found-memory" hidden><h2>{{.T "nav.memory"}} <span class="n"></span></h2><ul class="refs"></ul></section></aside></div>
+<div class="by-name"><section id="found-places" hidden><h2>{{.T "side.workspaces"}} <span class="n"></span></h2><ul class="refs"></ul></section><section id="found-memory" hidden><h2>{{.T "nav.memory"}} <span class="n"></span></h2><ul class="refs"></ul></section></div>
+<div id="results"></div>
 </main>{{template "close" .}}{{end}}
 
 {{define "file-list"}}{{range .}}<details class="file-row" data-file="{{.Full}}"><summary><b>{{.Name}}</b> <span class="num">{{.Path}}</span></summary><div class="body"></div></details>{{end}}{{end}}

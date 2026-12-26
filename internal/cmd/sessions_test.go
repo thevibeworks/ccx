@@ -9,10 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thevibeworks/ccx/internal/catalog"
 	"github.com/thevibeworks/ccx/internal/parser"
 )
 
-func TestPrintSessionsTableKeepsEachSessionOnOneLine(t *testing.T) {
+func TestPrintSessionsKeepsEachSessionOnOneLine(t *testing.T) {
 	sessions := []*parser.Session{
 		{
 			ID:        "019e48cb-long-id",
@@ -28,13 +29,11 @@ func TestPrintSessionsTableKeepsEachSessionOnOneLine(t *testing.T) {
 		},
 	}
 
-	out := captureStdout(t, func() {
-		if err := printSessionsTable(sessions, false); err != nil {
-			t.Fatalf("printSessionsTable() error: %v", err)
-		}
-	})
+	var table bytes.Buffer
+	printSessions(&table, screen{width: pipedWidth}, sessions, catalog.SortTime)
+	out := table.String()
 
-	lines := strings.Split(strings.TrimSpace(out), "\n")
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("line count = %d, want header + 2 sessions; output:\n%s", len(lines), out)
 	}
@@ -93,7 +92,7 @@ func TestPrintSessionsJSONIncludesWorkspaceEndAndMetrics(t *testing.T) {
 	if item.Workspace != "/tmp/repo" || item.EndTime == "" || item.FilePath == "" {
 		t.Fatalf("missing rich session fields: %+v", item)
 	}
-	if item.Tokens != 180 || item.Messages != 12 || item.ToolCalls != 7 || item.Sidechains != 2 {
+	if item.Tokens == nil || *item.Tokens != 180 || item.Messages != 12 || item.ToolCalls == nil || *item.ToolCalls != 7 || item.Sidechains != 2 {
 		t.Fatalf("metrics = %+v", item)
 	}
 }
@@ -117,4 +116,35 @@ func captureStdout(t *testing.T, fn func()) string {
 		t.Fatal(err)
 	}
 	return buf.String()
+}
+
+// The list goes by last activity and printed the start, so it looked
+// unsorted. Whatever it is sorted by is on the screen.
+func TestSessionsTableShowsWhatItSortsBy(t *testing.T) {
+	now := time.Now()
+	sessions := []*parser.Session{
+		{ID: "a", Provider: "codex", Summary: "first", StartTime: now.Add(-50 * time.Hour), EndTime: now.Add(-5 * time.Minute),
+			Stats: parser.SessionStats{MessageCount: 4, UserPrompts: 2, InputTokens: 100, OutputTokens: 20, CostUSD: 1.5}},
+		{ID: "b", Provider: "grok", Summary: "second", StartTime: now.Add(-3 * time.Hour), EndTime: now.Add(-3 * time.Hour),
+			Stats: parser.SessionStats{MessageCount: 3, Uncounted: true}},
+	}
+	for sort, want := range map[catalog.SessionSort][2]string{
+		catalog.SortTime:     {"ACTIVE", "5m ago"},
+		catalog.SortMessages: {"MESSAGES", "4"},
+		catalog.SortPrompts:  {"PROMPTS", "2"},
+		catalog.SortTokens:   {"TOKENS", "120"},
+		catalog.SortCost:     {"COST", "$1.50"},
+	} {
+		var table bytes.Buffer
+		printSessions(&table, screen{width: pipedWidth}, sessions, sort)
+		out := table.String()
+		lines := strings.Split(out, "\n")
+		at := strings.Index(lines[0], want[0])
+		if at < 0 || !strings.Contains(lines[1][max(0, at-2):], want[1]) || !strings.Contains(lines[0], "ACTIVE") {
+			t.Errorf("--sort %s:\n%s", sort, out)
+		}
+		if sort == catalog.SortTokens && !strings.HasPrefix(strings.TrimSpace(lines[2][at:]), "-") {
+			t.Errorf("a count that was not made is not 0:\n%s", out)
+		}
+	}
 }

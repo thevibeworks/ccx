@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/thevibeworks/ccx/internal/me"
+	"github.com/thevibeworks/ccx/internal/testpack"
 )
 
 func TestTranscriptCoverageCountsWhatFellOutOfTheStore(t *testing.T) {
@@ -84,8 +85,10 @@ func TestTranscriptIDsFromBothHomes(t *testing.T) {
 		}
 		writeFile(t, path, body)
 	}
+	testpack.Write(t, filepath.Join(codex, "sessions", "2026", "01", "03", "rollout-2026-01-03T03-04-05-019ba67e-0000-7000-8000-000000000001.jsonl.zst"), "{}")
 	ids := transcriptIDs(claude, codex)
 	for _, id := range []string{
+		"019ba67e-0000-7000-8000-000000000001", // packed is not gone
 		"aaaa1111-0000-4000-8000-000000000001",
 		"019ba178-0e7d-7380-a58c-1d64d653c655",
 		"01a05676-a62e-7311-8bf9-db685e3cef67", // archived is still on disk
@@ -95,7 +98,7 @@ func TestTranscriptIDsFromBothHomes(t *testing.T) {
 		}
 	}
 	// A surviving subagent file is not the parent's transcript.
-	if ids["gone-parent"] || len(ids) != 3 {
+	if ids["gone-parent"] || len(ids) != 4 {
 		t.Errorf("ids = %v", ids)
 	}
 	if got := transcriptIDs(filepath.Join(root, "absent"), filepath.Join(root, "absent")); len(got) != 0 {

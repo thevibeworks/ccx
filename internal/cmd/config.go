@@ -14,7 +14,7 @@ import (
 
 var configCmd = &cobra.Command{
 	Use:   "config",
-	Short: "Manage configuration",
+	Short: "Show or create the config file",
 	Long:  `View and manage ccx configuration.`,
 }
 

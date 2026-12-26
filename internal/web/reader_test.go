@@ -22,7 +22,7 @@ const evil = `</script><img src=x onerror=alert(1)>`
 
 var readerLines = []string{
 	`{"type":"user","uuid":"m0","isMeta":true,"timestamp":"2026-03-01T09:59:59Z","message":{"content":"Caveat: note before the first ask"}}`,
-	`{"type":"user","uuid":"u1","timestamp":"2026-03-01T10:00:00Z","cwd":"/work/app","message":{"content":[{"type":"text","text":"Fix the login ` + evil + `\n<pasted_content id=\"p\">\npasted log line\n</pasted_content>"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}}`,
+	`{"type":"user","uuid":"u1","timestamp":"2026-03-01T10:00:00Z","cwd":"/work/app","message":{"content":[{"type":"text","text":"Fix the login ` + evil + `\n<pasted_content id=\"p\">\npasted log line\n</pasted_content id=\"p\">\n<system-reminder>\nREMINDER_WORDS\n</system-reminder>"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}}`,
 	`{"type":"assistant","uuid":"th","timestamp":"2026-03-01T10:00:01Z","message":{"id":"r1","model":"claude-opus-4-8","content":[{"type":"thinking","thinking":"weighing the options"}]}}`,
 	`{"type":"assistant","uuid":"a1","timestamp":"2026-03-01T10:00:02Z","message":{"id":"r1","model":"claude-opus-4-8","content":[{"type":"text","text":"Looking at **the code** first. ` + evil + `"}]}}`,
 	`{"type":"assistant","uuid":"a1b","timestamp":"2026-03-01T10:00:03Z","message":{"id":"r1","model":"claude-opus-4-8","content":[{"type":"tool_use","id":"t_read","name":"Read","input":{"file_path":"/work/app/login.go"}}],"usage":{"input_tokens":1000,"output_tokens":500}}}`,
@@ -221,9 +221,9 @@ func TestSessionPage_ReadsAsAConversation(t *testing.T) {
 		"Pasted, 1 line", "pasted log line",
 		`<span class="verb">Read</span> <span class="arg">login.go</span>`, // one call, named, relative to the workspace
 		"Ran 2 commands, edited 1 file",
-		"Started 2 agents", "find callers", "review naming", "+484 -0",
+		"find callers", "review naming", "+484 -0",
 		"Context compacted",
-		`<span class="bad">failed</span>`, `<span class="warn">denied</span>`,
+		`<span class="bad">1 failed call</span>`, `<span class="warn">1 denied call</span>`,
 		"note before the first ask",
 	} {
 		if !strings.Contains(body, want) {
@@ -233,6 +233,12 @@ func TestSessionPage_ReadsAsAConversation(t *testing.T) {
 	if !regexp.MustCompile(`(?s)class="step final" id="step-1\.4".*?<ul><li>one</li><li>two</li></ul>`).MatchString(body) {
 		t.Error("the final answer should be marked and rendered in full")
 	}
+	if strings.Contains(body, "pasted_content") {
+		t.Error("the tag around a paste is not something the human said")
+	}
+	if outline := regexp.MustCompile(`(?s)<ol class="toc">.*?</nav>`).FindString(body); !strings.Contains(outline, "Fix the login") || strings.Contains(outline, "REMINDER_WORDS") {
+		t.Error("the outline repeats a line of the harness")
+	}
 	// What a call returned is fetched when the reader opens it.
 	for _, lazy := range []string{"package login", "TestLogin", "AGENT_A_WORDS", "weighing the options"} {
 		if strings.Contains(body, lazy) {
@@ -241,6 +247,38 @@ func TestSessionPage_ReadsAsAConversation(t *testing.T) {
 	}
 	if !strings.Contains(body, `data-body="/api/step/-work-app/sess-reader/1.1"`) || !strings.Contains(body, `data-body="/api/agent/-work-app/sess-reader/agentA"`) {
 		t.Error("folded work must say where to fetch it")
+	}
+}
+
+// An agent has one line: the call that started it opens there, with its
+// brief and its answer, and not a second time among the calls.
+func TestSessionPage_AnAgentIsThereOnce(t *testing.T) {
+	r := readerRun(t)
+	page := must(t, "/session"+at)
+	if strings.Contains(regexp.MustCompile(`(?s)<main.*</main>`).FindString(page), "Started 2 agents") {
+		t.Error("the agents' own lines already say that they were started")
+	}
+	seen := 0
+	for _, turn := range r.Turns {
+		for _, st := range turn.Steps {
+			calls := must(t, "/api/step"+at+"/"+st.Key)
+			for _, it := range st.Items {
+				if it.Kind != itemCall || it.Agent == nil {
+					continue
+				}
+				seen++
+				anchor := `id="tool-` + it.Block.ToolID + `"`
+				if strings.Contains(calls, anchor) {
+					t.Errorf("%s is among the calls of %s too", it.Block.ToolID, st.Key)
+				}
+				if got := strings.Count(must(t, "/api/agent"+at+"/"+it.Agent.ID), anchor); got != 1 {
+					t.Errorf("%s is %d times under its agent, want once", it.Block.ToolID, got)
+				}
+			}
+		}
+	}
+	if seen < 2 {
+		t.Fatalf("the fixture has %d agent calls, want 2", seen)
 	}
 }
 
@@ -430,6 +468,57 @@ func TestExportHTML_IsWholeAndOffline(t *testing.T) {
 		if strings.Contains(body, bad) {
 			t.Errorf("export depends on a server: %q", bad)
 		}
+	}
+}
+
+// What the command line leaves out is out of the file, and the session's
+// figures do not change because of it.
+func TestExportPage_LeavesOutWhatWasNotAskedFor(t *testing.T) {
+	setupReader(t)
+	project, id, _ := strings.Cut(strings.TrimPrefix(at, "/"), "/")
+	found, err := findSession(project, id)
+	if err != nil || found == nil {
+		t.Fatal(err)
+	}
+	export := func(opts ExportOptions) string {
+		s, err := sessionProvider.ParseSession(found.FilePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		if err := ExportPage(&b, s, project, opts); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	whole, plain := export(ExportOptions{Thinking: true, Agents: true}), export(ExportOptions{Theme: "dark"})
+	for _, secret := range []string{"weighing the options", "AGENT_A_WORDS", "needle_in_agent"} {
+		if !strings.Contains(whole, secret) || strings.Contains(plain, secret) {
+			t.Errorf("%q: in the whole file %v, in the plain one %v", secret, strings.Contains(whole, secret), strings.Contains(plain, secret))
+		}
+	}
+	if strings.Contains(whole, "note before the first ask") {
+		t.Error("what the harness told the agent is in a file for others")
+	}
+	for _, want := range []string{"package login", "left out of the file", `data-theme="dark"`} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("plain export missing %q", want)
+		}
+	}
+	if n := strings.Count(whole, "iVBORw0KGgo="); n != 1 {
+		t.Errorf("a picture is in the file %d times", n)
+	}
+	digest := export(ExportOptions{Answers: true})
+	if strings.Contains(digest, "package login") || !strings.Contains(digest, "Shipped.") {
+		t.Error("the digest is the asks and the final answers, without the work")
+	}
+	steps := regexp.MustCompile(`id="step-[0-9.]+"`)
+	facts := regexp.MustCompile(`(?s)<p class="facts" id="facts">.*?</p>`)
+	if a, b := steps.FindAllString(whole, -1), steps.FindAllString(plain, -1); len(a) == 0 || strings.Join(a, " ") != strings.Join(b, " ") {
+		t.Errorf("steps differ: %v, %v", a, b)
+	}
+	if f := facts.FindString(whole); f == "" || f != facts.FindString(plain) || f != facts.FindString(digest) {
+		t.Error("the session's figures changed with what was left out")
 	}
 }
 

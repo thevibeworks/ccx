@@ -1,0 +1,45 @@
+* [2026-12-26] Dev Log: A look of our own                     :WEB:DESIGN:EXPORT:
+
+** Context
+The reader rewrite of 0.19 borrowed the Claude Design System, as cctrace
+had. Both were tidy, and with the logo covered both looked like claude.ai.
+
+** Why
+A tool people open every day should be known at a glance. A borrowed look
+also hides mistakes: a brand color can sit anywhere and never be wrong.
+
+** What
+- =CHANGE= One material for ccx and cctrace: =docs/design/house.md= and
+  =internal/web/static/house.css=, the same files in both repositories.
+  Orange is the human, ink is the machine, hollow is not measured.
+- =FEAT= Every session in the list has a shape, 40 cells at most, taken by
+  the quick parse (=internal/parser/shape.go=).
+- =CHANGE= =ccx export -f html= writes the page the web UI shows. It had a
+  renderer of its own from before the rewrite.
+- =FIX= A picture was in an exported file twice, the second time behind a
+  link that browsers refuse to open. One real session: 8.3 MB to 4.7 MB.
+- =FIX= The outline and the tape could point at the last step while the
+  reader was at another: opening a step changes the page without a scroll.
+- =FEAT= =screenshots/shoot.sh= retakes the README's pictures from invented
+  sessions. The last ones could not be made again.
+
+** How
+A cell's height is what an act did to the world: said, looked, ran, changed.
+A shell command is read for it (=ls= is low, =sed -i= is high), and so is a
+Codex script, by the calls written in it. cctrace does the same from the
+wire in =src/shape.ts=. The two are tested on the same cases.
+
+** Decisions
+| Decision | Alternatives | Rationale |
+|----------+--------------+-----------|
+| The loudest color has one meaning | an accent for buttons, links, brand | It tests the data: in cctrace it showed four kinds of client text counted as the user's |
+| Height is effect | color per kind of tool | Color per tool needs a legend; height does not |
+| Atkinson Hyperlegible, embedded | system fonts, B612 Mono | Made so that characters are not mistaken for each other; 50 KB for both faces |
+| Export leaves thinking and subagents out while drawing | filter the session first | Costs, step numbers and the tape stay the whole session's |
+
+** Notes
+- The first scale made all long sessions look alike. Reading shell commands,
+  and ten steps of height instead of four, fixed that.
+- The digest (=--shape exchange=) first said "1 step" where there were four.
+  Shorten the text, never the figures.
+- The wrong reading position was found by looking at a README picture.

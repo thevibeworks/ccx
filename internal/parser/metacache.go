@@ -77,6 +77,9 @@ func MetaLookup(file string, mtime time.Time, size int64) (*Session, bool) {
 	if entry.Session == nil {
 		return nil, true
 	}
+	if !entry.Session.Models.Current() {
+		return nil, false // its cost was worked out with other prices
+	}
 	copied := *entry.Session
 	return &copied, true
 }

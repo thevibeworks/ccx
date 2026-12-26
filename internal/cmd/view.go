@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"strconv"
@@ -10,29 +9,33 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/thevibeworks/ccx/internal/catalog"
-	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
 	"github.com/thevibeworks/ccx/internal/render"
+	"github.com/thevibeworks/ccx/internal/trace"
 )
 
 var viewCmd = &cobra.Command{
 	Use:   "view [session]",
-	Short: "View a session in terminal",
+	Short: "The conversation, in the terminal",
 	Long: `View a session in the terminal.
 
 SESSION can be:
-  - Full UUID: e38536a2-dbe6-442d-8b69-5bab525796ee
+  - Full UUID: e38536a2-dbe6-442d-8b69-5bab525796ee, or any link or text
+    with one in it (codex://threads/..., a file name, a ccx web address)
   - Short prefix: e38536
   - Index: @1 (most recent), @2 (second most recent)
   - With project: myproject:e38536
 
-If SESSION is omitted, shows an interactive picker.
+Without SESSION it is the latest one of this folder, else of the nearest
+folder above that has any. The numbers in the margin are those of ccx
+trace: 3 is an ask, 3.4 a step of its work.
 
 --at MESSAGE_ID walks from a citation to its context: the message
 with that id (a search --hits message_id, a trace step message_id;
 prefixes work) plus --context N messages before and after it,
-flattened. The target is always shown, even under --brief.
+flattened. The target is always shown in full, its thinking and its
+tool calls included, even under --brief; its neighbors are not.
 
 Examples:
   ccx view e38536                     Whole session
@@ -86,29 +89,9 @@ func resolveColorMode(mode string) (bool, error) {
 func runView(cmd *cobra.Command, args []string) error {
 	backend := provider.Default()
 
-	var session *parser.Session
-	var err error
-
-	if len(args) == 0 {
-		session, err = selectSession(backend, viewAll)
-	} else {
-		sessionArg := args[0]
-		projectName, sessionID := parseSessionArg(sessionArg)
-		if viewProject != "" {
-			projectName = viewProject
-		}
-		query, qErr := sessionLookupQuery(projectName, viewAll)
-		if qErr != nil {
-			return qErr
-		}
-		session, err = resolveSessionInQuery(backend, query, sessionID)
-	}
-
+	session, err := sessionFor(backend, args, viewProject, viewAll)
 	if err != nil {
-		return fmt.Errorf("failed to find session: %w", err)
-	}
-	if session == nil {
-		return fmt.Errorf("session not found")
+		return err
 	}
 
 	fullSession, err := backend.ParseSession(session.FilePath)
@@ -116,12 +99,15 @@ func runView(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to parse session: %w", err)
 	}
 
+	addresses := messageAddresses(trace.Analyze(fullSession))
+	target := ""
 	if viewAt != "" {
 		window, index, total, err := render.WindowSession(fullSession, viewAt, viewContext, viewContext)
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "message %d of %d in %s · %d before / %d after\n", index, total, truncateID(fullSession.ID, 8), viewContext, viewContext)
+		target = parser.FlattenSessionMessages(fullSession)[index-1].UUID
 		if viewBrief {
 			window = briefKeeping(window, viewAt)
 		}
@@ -134,16 +120,37 @@ func runView(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	scr := stdoutScreen()
+	scr.color = color
 
 	opts := render.TerminalOptions{
 		ShowThinking: viewShowThinking,
 		ShowAgents:   viewShowAgents,
 		FlatMode:     viewFlat,
-		Color:        color,
-		Theme:        config.Theme(),
+		Target:       target,
+		Address:      addresses,
+	}
+	if color {
+		opts.Paint = trace.Paint{You: scr.you, Strong: scr.strong, Quiet: scr.quiet}
+		opts.Failed = scr.bad
 	}
 
 	return render.Terminal(fullSession, opts)
+}
+
+// messageAddresses says for the message that opens a turn or a step which
+// one it is, in the numbers of `ccx trace`.
+func messageAddresses(result *trace.TraceResult) map[string]string {
+	at := map[string]string{}
+	for _, turn := range result.Turns {
+		for _, step := range turn.Steps {
+			if step.MessageID != "" {
+				at[step.MessageID] = trace.Address{Turn: turn.Index, Step: step.Index}.String()
+			}
+		}
+		at[turn.AnchorID] = strconv.Itoa(turn.Index)
+	}
+	return at
 }
 
 // briefKeeping applies the brief filter to a window but never drops
@@ -189,64 +196,4 @@ func sessionLookupQuery(projectName string, all bool) (catalog.SessionQuery, err
 		return allSessionsQuery(), nil
 	}
 	return currentWorkspaceQuery()
-}
-
-func parseSessionArg(arg string) (project, session string) {
-	if strings.Contains(arg, ":") {
-		parts := strings.SplitN(arg, ":", 2)
-		return parts[0], parts[1]
-	}
-	return "", arg
-}
-
-func selectSession(backend provider.Backend, all bool) (*parser.Session, error) {
-	query := catalog.SessionQuery{
-		Sort:  catalog.SortTime,
-		Limit: 10,
-	}
-	if all {
-		query.Scope = catalog.ScopeAll
-	} else {
-		current, err := currentWorkspaceQuery()
-		if err != nil {
-			return nil, err
-		}
-		query.Scope = current.Scope
-		query.WorkspacePath = current.WorkspacePath
-	}
-
-	allSessions, err := backend.ListSessions(query)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(allSessions) == 0 {
-		return nil, fmt.Errorf("no sessions found")
-	}
-
-	fmt.Println("Recent sessions:")
-	limit := 10
-	if len(allSessions) < limit {
-		limit = len(allSessions)
-	}
-
-	for i, s := range allSessions[:limit] {
-		summary := sessionSummaryPreview(s.Summary, 64)
-		tag := providerTag(s.Provider)
-		project := truncateDisplay(cleanDisplayText(s.ProjectName), 24)
-		fmt.Printf("  %d. %s [%s] %s\n", i+1, tag, project, summary)
-	}
-
-	fmt.Printf("\nSelect session (1-%d): ", limit)
-	scanner := bufio.NewScanner(os.Stdin)
-	if !scanner.Scan() {
-		return nil, fmt.Errorf("no input")
-	}
-	input := strings.TrimSpace(scanner.Text())
-	choice, err := strconv.Atoi(input)
-	if err != nil || choice < 1 || choice > limit {
-		return nil, fmt.Errorf("invalid selection: %s", input)
-	}
-
-	return allSessions[choice-1], nil
 }

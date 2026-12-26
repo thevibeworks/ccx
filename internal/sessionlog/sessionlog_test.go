@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thevibeworks/ccx/internal/testpack"
 )
 
 func TestCollectSlicesRecordsInsideScopeAcrossLongRunningClaudeSession(t *testing.T) {
@@ -558,5 +560,108 @@ func TestCollectContextKeepsNeighborsFromTheSameTranscript(t *testing.T) {
 	}
 	if want := "1:false 2:true 3:true 4:true 5:false 6:false"; strings.Join(got, " ") != want {
 		t.Fatalf("records = %v, want %s", got, want)
+	}
+}
+
+// A code-mode script is not one tool call named exec: the log lists the
+// calls it made, from the harness's records, on the script's line.
+func TestCollectCodexScriptsListTheCallsTheyMade(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".codex")
+	dir := filepath.Join(home, "sessions", "2026", "12")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeLines(t, filepath.Join(dir, "rollout-script.jsonl"),
+		`{"timestamp":"2026-12-01T10:00:00Z","type":"session_meta","payload":{"id":"cx","cwd":"/w"}}`,
+		`{"timestamp":"2026-12-01T10:00:01Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"await eval(load('all'))()"}}`,
+		`{"timestamp":"2026-12-01T10:00:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"id":"exec-1","type":"FileChange","status":"completed","changes":{"/w/a.go":{"type":"add","content":"x"},"/w/b.go":{"type":"delete","content":"y"}}}}}`,
+		`{"timestamp":"2026-12-01T10:00:03Z","type":"event_msg","payload":{"type":"item_completed","started_at_ms":1796119202000,"item":{"id":"exec-2","type":"CommandExecution","command":["/bin/zsh","-lc","git commit -m x"],"cwd":"file:///w","exit_code":0,"status":"completed"}}}`,
+		`{"timestamp":"2026-12-01T10:00:04Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"Script completed\nWall time 1 seconds\nOutput:\n"}}`,
+		`{"timestamp":"2026-12-01T10:00:05Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"c2","name":"exec","input":"await eval(load('gone'))()"}}`,
+	)
+	bundle, err := Collect([]Source{{Provider: "codex", Home: home}}, Options{Start: mustParseTime(t, "2026-12-01T00:00:00Z"), End: mustParseTime(t, "2026-12-02T00:00:00Z")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []Record
+	for _, r := range bundle.Records {
+		if r.Kind == "tool_call" {
+			calls = append(calls, r)
+		}
+	}
+	if len(calls) != 3 || bundle.Metrics.ToolCalls != 3 {
+		t.Fatalf("tool calls = %d (metrics %d), want 3: %+v", len(calls), bundle.Metrics.ToolCalls, calls)
+	}
+	if c := calls[0]; c.Line != 2 || c.Tool != "apply_patch" || c.Path != "/w/a.go" || len(c.Paths) != 2 {
+		t.Errorf("patch = %+v", c)
+	}
+	if c := calls[1]; c.Line != 2 || c.Tool != "exec_command" || c.Text != "exec_command: git commit -m x" {
+		t.Errorf("command = %+v", c)
+	}
+	if c := calls[2]; c.Tool != "exec" || !c.Unread {
+		t.Errorf("a script nobody can read must say so: %+v", c)
+	}
+}
+
+// A file last written long before the window is not read; one written since
+// is, whatever its records say, and the order of files is kept.
+func TestCollectSkipsFilesLastWrittenBeforeTheWindow(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "projects", "-work-app")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 5, 2, 0, 0, 0, 0, time.UTC)
+	write := func(name string, written time.Time) {
+		path := filepath.Join(dir, name+".jsonl")
+		line := `{"type":"user","uuid":"` + name + `","sessionId":"` + name + `","timestamp":"2026-05-02T09:00:00Z","message":{"content":"said in ` + name + `"}}` + "\n"
+		if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, written, written); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 20 {
+		write(fmt.Sprintf("s%02d", i), start.Add(time.Duration(i)*time.Hour))
+	}
+	write("slack", start.Add(-23*time.Hour))
+	write("old", start.Add(-25*time.Hour))
+	bundle, err := Collect([]Source{{Provider: "claude-code", Home: home}}, Options{Start: start, End: start.Add(24 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range bundle.Records {
+		got = append(got, r.SessionID)
+	}
+	if len(got) != 21 || got[0] != "s00" || got[19] != "s19" || got[20] != "slack" {
+		t.Errorf("records of %v", got)
+	}
+}
+
+func TestCollectReadsPackedRolloutsOnceAndNamesDamagedOnes(t *testing.T) {
+	home := t.TempDir()
+	path := func(dir, name string) string { return filepath.Join(home, dir, "2026", "05", name+".jsonl") }
+	text := func(id string) string {
+		return `{"timestamp":"2026-05-21T10:00:00Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"/w"}}
+{"timestamp":"2026-05-21T10:01:00Z","type":"event_msg","payload":{"type":"user_message","message":"ask ` + id + `"}}
+`
+	}
+	testpack.Write(t, path("sessions", "packed")+".zst", text("packed"))
+	testpack.Write(t, path("sessions", "both")+".zst", text("both"))
+	testpack.WriteBytes(t, path("archived_sessions", "both"), []byte(text("both")))
+	cut := testpack.Pack(t, text("cut"))
+	testpack.WriteBytes(t, path("sessions", "cut")+".zst", cut[:len(cut)-9])
+
+	bundle, err := Collect([]Source{{Provider: "codex", Home: home}}, Options{Start: mustParseTime(t, "2026-05-21T00:00:00Z"), End: mustParseTime(t, "2026-05-22T00:00:00Z")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.Metrics.Sessions != 2 || bundle.Metrics.UserPrompts != 2 {
+		t.Errorf("metrics = %+v, want 2 sessions with a prompt each", bundle.Metrics)
+	}
+	if len(bundle.Warnings) != 1 || !strings.Contains(bundle.Warnings[0], "cut.jsonl.zst") {
+		t.Errorf("warnings = %v, want the damaged file by name", bundle.Warnings)
 	}
 }

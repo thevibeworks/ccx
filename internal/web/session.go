@@ -17,6 +17,7 @@ import (
 
 	"github.com/thevibeworks/ccx/internal/db"
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/redact"
 	"github.com/thevibeworks/ccx/internal/render"
 	"github.com/thevibeworks/ccx/internal/trace"
 )
@@ -26,28 +27,29 @@ import (
 // says what it is waiting for.
 
 type sessionPage struct {
-	Project   string
-	ID        string
-	Short     string
-	Title     string
-	Workspace string
-	WsParent  string
-	WsHref    string
-	Provider  string
-	Live      bool
-	Starred   bool
-	Size      string
-	Target    string // element id to land on
-	Find      string
-	OpenWork  bool
-	Resume    string
-	Exports   []option
-	Facts     []fact
-	Outline   template.HTML
-	Tape      template.HTML
-	Body      template.HTML
-	Last      string
-	HasNav    bool
+	AnswersOnly bool // a digest: there is no work in the file to show
+	Project     string
+	ID          string
+	Short       string
+	Title       string
+	Workspace   string
+	WsParent    string
+	WsHref      string
+	Provider    string
+	Live        bool
+	Starred     bool
+	Size        string
+	Target      string // element id to land on
+	Find        string
+	OpenWork    bool
+	Resume      string
+	Exports     []option
+	Facts       []fact
+	Outline     template.HTML
+	Tape        template.HTML
+	Body        template.HTML
+	Last        string
+	HasNav      bool
 }
 
 type fact struct{ Label, Value, Tip, Href string }
@@ -142,7 +144,7 @@ func (l loc) sessionFrame(project string, s *parser.Session) sessionPage {
 		Provider: providerDisplayName(s.Provider),
 		Live:     time.Since(s.EndTime) < liveWindow,
 		WsHref:   "/project/" + url.PathEscape(project),
-		Resume:   resumeCommand(s),
+		Resume:   parser.ResumeCommand(s.Provider, s.CWD, s.ID),
 	}
 	if len(sp.Short) > 8 {
 		sp.Short = sp.Short[:8]
@@ -160,35 +162,12 @@ func (l loc) sessionFrame(project string, s *parser.Session) sessionPage {
 	}
 	base := "/api/export/" + url.PathEscape(project) + "/" + url.PathEscape(s.ID) + "?format="
 	for _, e := range [][2]string{
-		{"html", "export.html"}, {"md", "export.md"}, {"org", "export.org"}, {"txt", "export.txt"}, {"json", "export.json"},
-		{"html&brief=1", "export.brief_html"}, {"md&brief=1", "export.brief_md"}, {"org&brief=1", "export.brief_org"},
+		// The other formats and shapes are in ccx export.
+		{"html", "export.html"}, {"md", "export.md"}, {"json", "export.json"},
 	} {
 		sp.Exports = append(sp.Exports, option{Value: e[0], Label: l.T(e[1]), Href: base + e[0]})
 	}
 	return sp
-}
-
-func resumeCommand(s *parser.Session) string {
-	cd := ""
-	if s.CWD != "" {
-		cd = "cd " + shellQuote(s.CWD) + " && "
-	}
-	switch s.Provider {
-	case "codex":
-		return cd + "codex resume " + s.ID
-	case "claude-code":
-		return cd + "claude --resume " + s.ID
-	}
-	return ""
-}
-
-func shellQuote(s string) string {
-	if strings.IndexFunc(s, func(c rune) bool {
-		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("/._-+:@%", c))
-	}) < 0 {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (l loc) fillSession(sp *sessionPage, run *run, rd renderer) {
@@ -221,7 +200,7 @@ func (l loc) facts(run *run) []fact {
 			out = append(out, f)
 		}
 	}
-	add(fact{Value: spanText(s.StartTime, s.EndTime)})
+	add(fact{Value: l.spanText(s.StartTime, s.EndTime)})
 	add(fact{Value: shortModel(s.Model), Tip: s.Model})
 	if s.GitBranch != "" && s.GitBranch != "HEAD" {
 		add(fact{Value: s.GitBranch, Tip: l.T("fact.branch")})
@@ -318,7 +297,8 @@ func writeFragment(w http.ResponseWriter, body string) {
 	_, _ = w.Write([]byte(body))
 }
 
-// GET /api/step/<project>/<session>/<3.4>: one step's calls and results.
+// GET /api/step/<project>/<session>/<3.4>?part=: one step's calls and
+// results, or those of one part when the human stepped in during the step.
 func handleStep(w http.ResponseWriter, r *http.Request) {
 	run, key, ok := runFor(w, r, "/api/step/")
 	if !ok {
@@ -342,7 +322,16 @@ func handleStep(w http.ResponseWriter, r *http.Request) {
 	}
 	var b strings.Builder
 	rd := renderer{loc: locFrom(r), b: &b, run: run}
-	rd.items(st.Items)
+	items := st.Items
+	if part := r.URL.Query().Get("part"); part != "" {
+		parts, n := st.parts(), atoi(part)
+		if n < 0 || n >= len(parts) {
+			http.NotFound(w, r)
+			return
+		}
+		items = parts[n]
+	}
+	rd.items(items)
 	writeFragment(w, b.String())
 }
 
@@ -554,7 +543,7 @@ func handleDetails(w http.ResponseWriter, r *http.Request) {
 func (l loc) details(run *run) detailsView {
 	s, st := run.Session, run.Trace.Stats
 	v := detailsView{
-		Resume:  resumeCommand(s),
+		Resume:  parser.ResumeCommand(s.Provider, s.CWD, s.ID),
 		Memory:  projectMemoryFiles(run.Project),
 		MemHref: "/memory?in=" + url.QueryEscape(run.Project),
 		Related: "/api/related/" + url.PathEscape(run.Project) + "/" + url.PathEscape(s.ID),
@@ -579,7 +568,7 @@ func (l loc) details(run *run) detailsView {
 	add(&v.Facts, "details.model", strings.Join(names, ", "), "")
 	add(&v.Facts, "details.directory", tildePath(s.CWD), s.CWD)
 	add(&v.Facts, "details.branch", s.GitBranch, "")
-	add(&v.Facts, "details.when", spanText(s.StartTime, s.EndTime), "")
+	add(&v.Facts, "details.when", l.spanText(s.StartTime, s.EndTime), "")
 	active := time.Duration(0)
 	for _, t := range run.Turns {
 		active += t.Active
@@ -589,6 +578,7 @@ func (l loc) details(run *run) detailsView {
 	}
 	add(&v.Facts, "details.stops", itoa(st.Interrupts), "")
 	add(&v.Facts, "details.denials", itoa(st.Denials), "")
+	add(&v.Facts, "details.stepped_in", itoa(st.Interjections), "")
 	add(&v.Facts, "details.session", s.ID, "")
 
 	used := s.Stats.AllIn()
@@ -739,41 +729,38 @@ func handleAPIExport(w http.ResponseWriter, r *http.Request) {
 		full.Title = s.Title
 	}
 
+	// The page shows a transcript to the person it belongs to. A file is
+	// for passing on, so it goes without the credentials; ?redact=0 keeps
+	// them.
+	format := r.URL.Query().Get("format")
+	red := redact.Redactor{Off: r.URL.Query().Get("redact") == "0"}
+	full = red.Session(full, redact.Parts{Results: true, Raw: format == "" || format == "json"})
+	text := func(doc string) { fmt.Fprint(w, render.WithRedactionNote(doc, format, redact.Marks(doc))) }
+
 	send := func(contentType, name string) {
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Disposition", "attachment; filename="+name)
 	}
 	stem := "session-" + truncate(id, 8)
-	switch r.URL.Query().Get("format") {
+	switch format {
 	case "", "json":
 		send("application/json", stem+".json")
 		_ = json.NewEncoder(w).Encode(full)
 	case "html":
 		send("text/html; charset=utf-8", stem+".html")
-		_ = exportHTML(w, locFrom(r), project, full)
+		_ = exportHTML(w, locFrom(r), project, full, ExportOptions{Thinking: true, Agents: true})
 	case "md", "markdown":
 		send("text/markdown; charset=utf-8", stem+".md")
-		fmt.Fprint(w, exportMarkdown(full))
+		text(exportMarkdown(full))
 	case "org":
 		send("text/plain; charset=utf-8", stem+".org")
-		fmt.Fprint(w, exportOrg(full))
+		text(exportOrg(full))
 	case "txt", "text":
 		send("text/plain; charset=utf-8", generateExportFilename(full))
-		fmt.Fprint(w, exportTxt(full))
+		text(exportTxt(full))
 	default:
 		http.Error(w, "Invalid format", http.StatusBadRequest)
 	}
-}
-
-// exportHTML writes the page as one file that needs no server: every
-// step inlined, styles and script included, links pointing inside.
-func exportHTML(w http.ResponseWriter, l loc, project string, s *parser.Session) error {
-	run := buildRun(s, project)
-	sp := l.sessionFrame(project, s)
-	sp.Live = false
-	l.fillSession(&sp, run, renderer{loc: l, run: run, inline: true})
-	p := page{loc: l, Title: sp.Title + " - ccx", Class: "reader export", Export: true, Data: sp}
-	return templates.ExecuteTemplate(w, "export.html", p)
 }
 
 func truncate(s string, n int) string {

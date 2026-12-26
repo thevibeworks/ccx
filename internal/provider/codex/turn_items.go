@@ -2,8 +2,8 @@ package codex
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
-	"os"
 	"strings"
 )
 
@@ -18,6 +18,9 @@ type CompletedTurnMessage struct {
 	ID   string
 	Role string
 	Text string
+	// Thinking is the reasoning summary the message opened with; Text is
+	// what the agent said after it, often nothing (SplitThinking).
+	Thinking string
 }
 
 type itemCompletedPayload struct {
@@ -38,7 +41,7 @@ type turnItemContent struct {
 }
 
 func hasCompletedTurnMessages(filePath string) (bool, error) {
-	file, err := os.Open(filePath)
+	file, err := openThread(filePath)
 	if err != nil {
 		return false, err
 	}
@@ -47,6 +50,9 @@ func hasCompletedTurnMessages(filePath string) (bool, error) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBufferBytes)
 	for scanner.Scan() {
+		if !bytes.Contains(scanner.Bytes(), []byte("item_completed")) {
+			continue // cheaper than decoding every line of an older rollout
+		}
 		var rollout rolloutLine
 		if err := json.Unmarshal(scanner.Bytes(), &rollout); err != nil || rollout.Type != "event_msg" {
 			continue
@@ -108,5 +114,34 @@ func DecodeCompletedTurnMessage(raw json.RawMessage) (CompletedTurnMessage, bool
 	if text == "" && hasAttachment {
 		text = imageOnlyMessagePlaceholder
 	}
-	return CompletedTurnMessage{ID: item.ID, Role: role, Text: text}, true
+	message := CompletedTurnMessage{ID: item.ID, Role: role, Text: text}
+	if role == "assistant" {
+		message.Thinking, message.Text = SplitThinking(text)
+	}
+	return message, true
+}
+
+// SplitThinking takes the reasoning summary off the front of an agent
+// message. Codex 0.144 and 0.145 could write one as if it were said:
+// <thinking>**A****B**</thinking>, its headings run together. The tag
+// may be left open; then only a heading right after it tells it from an
+// answer that talks about the tag.
+func SplitThinking(message string) (thinking, said string) {
+	const open, shut = "<thinking>", "</thinking>"
+	said = strings.TrimSpace(message)
+	var parts []string
+	for strings.HasPrefix(said, open) {
+		body, rest, closed := strings.Cut(said[len(open):], shut)
+		if !closed && !strings.HasPrefix(body, "**") {
+			break
+		}
+		if body = strings.TrimSpace(strings.ReplaceAll(body, "****", "**\n\n**")); body != "" {
+			parts = append(parts, body)
+		}
+		said = strings.TrimSpace(rest)
+	}
+	if len(parts) == 0 && said != "" {
+		return "", said
+	}
+	return strings.Join(parts, "\n\n"), said
 }

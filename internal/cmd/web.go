@@ -21,7 +21,7 @@ import (
 
 var webCmd = &cobra.Command{
 	Use:   "web",
-	Short: "Start local web server for session browsing",
+	Short: "Everything in the browser",
 	Long: `Start ccx web UI for browsing agent sessions.
 
 Deep-link flags:
@@ -162,6 +162,7 @@ func resolveProjectLink(backend provider.Backend, path string) (string, error) {
 }
 
 func resolveSessionLink(backend provider.Backend, sessionID string) (string, error) {
+	_, sessionID = parseSessionArg(sessionID)
 	projects, err := backend.DiscoverProjects()
 	if err != nil {
 		return "", fmt.Errorf("--session: %w", err)

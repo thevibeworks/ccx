@@ -21,6 +21,33 @@ type Backend interface {
 	ParseSession(filePath string) (*parser.Session, error)
 }
 
+// FileFinder is a backend that can tell from file names which transcript
+// an id (or the start of one) belongs to, without reading any.
+type FileFinder interface {
+	FindSessionFiles(prefix string) []parser.SessionFile
+}
+
+// Searcher is a backend that can read a transcript for a search alone: the
+// structure of the session and the texts that may match, in a fraction of
+// the time and the memory of ParseSession, and kept in no cache.
+type Searcher interface {
+	ParseForSearch(find *parser.Search, filePath string) (*parser.Session, error)
+}
+
+// SessionParser is the part of a Backend that reads one transcript.
+type SessionParser interface {
+	ParseSession(filePath string) (*parser.Session, error)
+}
+
+// ParseForSearch asks p for that, or for the whole session if it has no
+// shorter way.
+func ParseForSearch(p SessionParser, find *parser.Search, filePath string) (*parser.Session, error) {
+	if s, ok := p.(Searcher); ok {
+		return s.ParseForSearch(find, filePath)
+	}
+	return p.ParseSession(filePath)
+}
+
 func Default() Backend {
 	settings := config.Load()
 	var backends []Backend

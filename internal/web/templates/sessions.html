@@ -30,12 +30,13 @@
 {{with .Current}}<div class="place"><h1>{{.Name}}</h1><p><span>{{$p.N "count.session" .Count}}</span><span class="num">{{.Path}}</span>{{if .Memory}}<a href="{{.MemoryHref}}">{{$p.T "nav.memory"}} {{.Memory}}</a>{{end}}</p></div>{{end}}
 {{if .Tally}}<p class="tally"><b>{{count .Total}}</b> {{$p.T "sessions.of" (count .Corpus)}}{{if .Query.Model}} <a class="chip" href="{{.Query.With "model" ""}}">{{.Query.Model}} &#215;</a>{{end}}{{if .CustomDates}} <a class="chip" href="{{(.Query.WithoutDates)}}">{{.Query.After}} … {{.Query.Before}} &#215;</a>{{end}} <a href="/sessions">{{$p.T "sessions.clear_filters"}}</a>{{if .InsideHref}} <a href="{{.InsideHref}}">{{$p.T "sessions.search_inside" .Query.Search}}</a>{{end}}</p>{{end}}
 {{if .Groups}}
-<div class="row row-head{{if .Current}} in-place{{end}}{{if .Grouped}} shared{{end}}" aria-hidden="true"><span>{{$p.T "col.when"}}</span><span>{{$p.T "col.session"}}</span><span class="c-ws">{{$p.T "col.workspace"}}</span><span class="c-model">{{$p.T "col.model"}}</span><span class="r c-asks">{{$p.T "col.asks"}}</span><span class="r c-cost">{{$p.T "col.cost"}}</span><span></span></div>
+<div class="row row-head{{if .Current}} in-place{{end}}{{if .Grouped}} shared{{end}}" aria-hidden="true"><span>{{$p.T "col.when"}}</span><span class="c-shape">{{$p.T "col.shape"}}</span><span>{{$p.T "col.session"}}</span><span class="c-ws">{{$p.T "col.workspace"}}</span><span class="c-model">{{$p.T "col.model"}}</span><span class="r c-asks">{{$p.T "col.asks"}}</span><span class="r c-cost">{{$p.T "col.cost"}}</span><span></span></div>
 {{$in := .Current}}
 {{range .Groups}}<section class="group">
 {{if .Label}}<h2 class="group-head">{{if .Href}}<a href="{{.Href}}">{{.Label}}</a>{{else}}{{.Label}}{{end}}{{if .Parent}} <small>{{.Parent}}</small>{{end}}<span class="n">{{.Count}}</span>{{if .Cost}}<span class="n"{{if .CostTip}} title="{{.CostTip}}"{{end}}>{{.Cost}}</span>{{end}}</h2>{{end}}
 {{range .Rows}}<article class="row{{if $in}} in-place{{end}}" data-id="{{.ID}}">
-<time title="{{.Stamp}}">{{if .Live}}<i class="live" title="{{$p.T "sessions.live"}}"></i>{{end}}{{.When}}</time>
+<time title="{{.Stamp}}">{{.When}}{{if .Live}}<i class="cursor-cell" title="{{$p.T "sessions.live"}}"></i>{{end}}</time>
+<span class="c-shape">{{shape .Shape}}</span>
 <a class="what" href="{{.Href}}"><b>{{.Title}}</b>{{if .Note}} <span>{{.Note}}</span>{{end}}</a>
 <span class="c-ws">{{if .Workspace}}<a href="{{.WsHref}}"{{if .WsParent}} title="{{.WsParent}}/{{.Workspace}}"{{end}}>{{.Workspace}}</a>{{end}}</span>
 <span class="c-model" title="{{.Provider}}">{{if .Model}}{{.Model}}{{else}}{{.Provider}}{{end}}</span>

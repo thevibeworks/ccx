@@ -206,7 +206,7 @@ func TestComputeTurnStats_SidechainInclusion(t *testing.T) {
 	}
 }
 
-func TestComputeTurnStats_IncludesReasoningTokens(t *testing.T) {
+func TestComputeTurnStats_CountsReasoningOnce(t *testing.T) {
 	start := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
 	messages := []*Message{
 		{
@@ -222,7 +222,7 @@ func TestComputeTurnStats_IncludesReasoningTokens(t *testing.T) {
 			Timestamp: start.Add(time.Second),
 			Usage: &MessageUsage{
 				InputTokens:     100,
-				OutputTokens:    20,
+				OutputTokens:    70, // of which 50 are reasoning
 				ReasoningTokens: 50,
 				CostUSD:         0.012,
 			},

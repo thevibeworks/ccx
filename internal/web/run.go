@@ -1,6 +1,7 @@
 package web
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,8 @@ type run struct {
 	Turns   []*turn
 	Agents  map[string]*agentRun
 
-	place map[string]string // message UUID -> step address ("3" or "3.4")
+	started []*agentRun       // the agents with a transcript, in the order they started
+	place   map[string]string // message UUID -> step address ("3" or "3.4")
 }
 
 // turn is one human ask and the work it caused. A block without an Ask
@@ -60,6 +62,7 @@ const (
 	itemThinking
 	itemNote
 	itemInterrupt
+	itemInterjection // what the human typed while the agent worked
 	itemImage
 )
 
@@ -91,6 +94,7 @@ type agentRun struct {
 	ID       string
 	Type     string
 	Task     string
+	Call     *item // the call that started it: its brief and its answer
 	Steps    []*step
 	Messages int
 	Result   *parser.SubAgentResultData
@@ -99,6 +103,22 @@ type agentRun struct {
 	Start    time.Time
 	End      time.Time
 	Attached bool // linked to the call that started it
+	LeftOut  bool // it has steps, and the export was asked not to show them
+}
+
+// took is the agent's own working time. The call that started it can wait
+// longer, for the other agents of the same step.
+func (a *agentRun) took() time.Duration {
+	if a.Result != nil && a.Result.TotalDurationMs > 0 {
+		return time.Duration(a.Result.TotalDurationMs) * time.Millisecond
+	}
+	return a.End.Sub(a.Start)
+}
+
+// isAgentLine says that the call is shown as its agent's line, and so not
+// again among the calls.
+func (it item) isAgentLine() bool {
+	return it.Agent != nil && it.Agent.Call != nil && it.Agent.Call.Block.ToolID == it.Block.ToolID
 }
 
 const gapCap = 5 * time.Minute // same cap trace uses for active time
@@ -242,7 +262,7 @@ func (r *run) fill(t *turn, msgs []*parser.Message) {
 	t.Steps, t.Preamble, t.Tail = r.steps(msgs, t.Key)
 	prev := t.Start
 	for _, m := range msgs {
-		if m.Timestamp.IsZero() {
+		if m.Timestamp.IsZero() || m.Kind == parser.KindInterjection { // typed before the record above it was written
 			continue
 		}
 		if t.Start.IsZero() {
@@ -277,6 +297,37 @@ func (st *step) worked() bool {
 		}
 	}
 	return false
+}
+
+// parts divides what a step did where the human stepped in, because what
+// came before their words was done without them. Every part but the first
+// begins with the interjection.
+func (st *step) parts() [][]item {
+	parts, from := [][]item{}, 0
+	for i, it := range st.Items {
+		if it.Kind == itemInterjection {
+			parts, from = append(parts, st.Items[from:i]), i
+		}
+	}
+	return append(parts, st.Items[from:])
+}
+
+// said is what the human typed during the step.
+func (st *step) said() (said []*parser.Message) {
+	for _, part := range st.parts()[1:] {
+		said = append(said, part[0].Msg)
+	}
+	return said
+}
+
+// saidFirst is what the human typed before the turn's first step.
+func (t *turn) saidFirst() (said []*parser.Message) {
+	for _, m := range t.Preamble {
+		if m.Kind == parser.KindInterjection {
+			said = append(said, m)
+		}
+	}
+	return said
 }
 
 // steps splits messages into say-then-do units with trace.buildTurn's
@@ -402,6 +453,14 @@ func (r *run) steps(msgs []*parser.Message, key string) (steps []*step, preamble
 			} else {
 				preamble = append(preamble, m)
 			}
+		case parser.KindInterjection:
+			// Thinking that waits for its words goes on waiting: the
+			// human's came between the two.
+			if st := last(); st != nil {
+				st.Items = append(st.Items, item{Kind: itemInterjection, Msg: m, At: m.Timestamp})
+			} else {
+				preamble = append(preamble, m)
+			}
 		default:
 			if st := last(); st != nil {
 				st.Items = append(st.Items, item{Kind: itemNote, Msg: m, At: m.Timestamp})
@@ -454,7 +513,9 @@ func (r *run) collectAgents(all []*parser.Message) {
 			}
 		}
 		r.Agents[id] = a
+		r.started = append(r.started, a)
 	}
+	sort.SliceStable(r.started, func(i, j int) bool { return r.started[i].Start.Before(r.started[j].Start) })
 	// Second pass: an agent's steps can name agents it started itself.
 	for _, id := range order {
 		var work []*parser.Message
@@ -488,7 +549,8 @@ func (r *run) attach(res *parser.SubAgentResultData) *agentRun {
 // attachByPrompt links calls whose result has not landed (a running or
 // interrupted agent) by the brief they were given, which is the agent's
 // first message word for word. No match means no link: an agent is
-// never pinned to a call by its position in a list.
+// never pinned to a call by its position in a list. Of several with the
+// same brief, the one that started first belongs to the first call.
 func (r *run) attachByPrompt(steps []*step) {
 	for _, st := range steps {
 		for i := range st.Items {
@@ -502,7 +564,7 @@ func (r *run) attachByPrompt(steps []*step) {
 				if prompt == "" {
 					continue
 				}
-				for _, a := range r.Agents {
+				for _, a := range r.started {
 					if !a.Attached && strings.TrimSpace(a.Task) == prompt {
 						a.Attached = true
 						it.Agent = a
@@ -516,6 +578,9 @@ func (r *run) attachByPrompt(steps []*step) {
 				}
 				if d := str(m, "description"); d != "" {
 					it.Agent.Task = d
+				}
+				if it.Agent.Call == nil {
+					it.Agent.Call = it
 				}
 			}
 		}

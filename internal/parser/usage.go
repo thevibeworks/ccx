@@ -53,16 +53,11 @@ func (u *usageData) toUsage() *MessageUsage {
 	return mu
 }
 
-// priceUsage fills in cost under the model's rate card. Priced is
-// false when ccx has no row for the model, and the figure is then
-// "unknown", never 0.
+// priceUsage fills in the cost of one response.
 func priceUsage(mu *MessageUsage, model string) *MessageUsage {
-	if mu == nil {
-		return nil
+	if mu != nil {
+		PriceRequest(mu, model, mu.InputTokens+mu.CacheReadTokens+mu.CacheCreateTokens)
 	}
-	pricing := LookupPricing(model)
-	mu.CostUSD = ComputeCost(mu, pricing)
-	mu.Priced = pricing != nil
 	return mu
 }
 
@@ -98,16 +93,16 @@ func (r *responseUsage) set(id string, usage *MessageUsage, model string) {
 	r.byID[id] = responseUsageEntry{usage: usage, model: model}
 }
 
-func (r *responseUsage) addTo(stats *SessionStats) {
+func (r *responseUsage) addTo(stats *SessionStats) (models ModelUses) {
 	add := func(e responseUsageEntry) {
-		mu := e.usage
+		mu := priceUsage(e.usage, e.model)
+		models.Add(e.model, mu.Total())
 		stats.InputTokens += mu.InputTokens
 		stats.OutputTokens += mu.OutputTokens
 		stats.CacheReadTokens += mu.CacheReadTokens
 		stats.CacheCreateTokens += mu.CacheCreateTokens
-		if pricing := LookupPricing(e.model); pricing != nil {
-			stats.CostUSD += ComputeCost(mu, pricing)
-		} else {
+		stats.CostUSD += mu.CostUSD
+		if !mu.Priced {
 			stats.UnpricedTokens += mu.Total()
 		}
 	}
@@ -117,6 +112,7 @@ func (r *responseUsage) addTo(stats *SessionStats) {
 	for _, e := range r.loose {
 		add(e)
 	}
+	return models
 }
 
 func (a *AgentUsage) add(mu *MessageUsage) {
@@ -148,11 +144,11 @@ func (a *AgentUsage) merge(b AgentUsage) {
 
 // quickAgentUsage reads what one subagent transcript spent. Only lines
 // that carry usage are decoded; the rest is most of the file.
-func quickAgentUsage(filePath string) (AgentUsage, bool) {
+func quickAgentUsage(filePath string) (AgentUsage, ModelUses, bool) {
 	var total AgentUsage
 	file, err := os.Open(filePath)
 	if err != nil {
-		return total, false
+		return total, nil, false
 	}
 	defer file.Close()
 
@@ -183,25 +179,26 @@ func quickAgentUsage(filePath string) (AgentUsage, bool) {
 		responses.set(raw.Message.ID, usage.toUsage(), raw.Message.Model)
 	}
 	var stats SessionStats
-	responses.addTo(&stats)
+	models := responses.addTo(&stats)
 	total = AgentUsage{stats.InputTokens, stats.OutputTokens, stats.CacheReadTokens, stats.CacheCreateTokens, stats.CostUSD, stats.UnpricedTokens}
-	return total, true
+	return total, models, true
 }
 
 // quickAgentEntry is quickAgentUsage in the shape the cache holds.
 func quickAgentEntry(filePath string) (*Session, bool) {
-	used, ok := quickAgentUsage(filePath)
-	return &Session{Stats: SessionStats{Agents: used}}, ok
+	used, models, ok := quickAgentUsage(filePath)
+	return &Session{Stats: SessionStats{Agents: used}, Models: models}, ok
 }
 
+// isAgentFile goes with SubagentFiles: an agent's transcript lies under
+// subagents/, directly or in the directory of the workflow that started it.
 func isAgentFile(path string) bool {
-	return strings.HasPrefix(filepath.Base(path), "agent-") && filepath.Base(filepath.Dir(path)) == "subagents"
+	return strings.HasPrefix(filepath.Base(path), "agent-") && strings.Contains(filepath.ToSlash(path), "/subagents/")
 }
 
 // cachedAgentUsage sums a session's subagents, reading only the
 // transcripts that changed since they were last read.
-func cachedAgentUsage(mainSessionPath string) AgentUsage {
-	var total AgentUsage
+func cachedAgentUsage(mainSessionPath string) (total AgentUsage, models ModelUses) {
 	for _, file := range SubagentFiles(mainSessionPath) {
 		info, err := os.Stat(file)
 		if err != nil {
@@ -217,7 +214,8 @@ func cachedAgentUsage(mainSessionPath string) AgentUsage {
 		}
 		if entry != nil {
 			total.merge(entry.Stats.Agents)
+			models = models.With(entry.Models)
 		}
 	}
-	return total
+	return total, models
 }

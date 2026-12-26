@@ -1,0 +1,92 @@
+* [2026-12-26] Dev Log: Both tools, used as if for the first time   :UX:CLI:WEB:
+
+** Context
+The house look changed the material of ccx and cctrace: color, type, the
+tape. It did not ask what each screen and command is for. This is a first
+run of both in an empty home and on invented sessions, written down before
+anything was changed.
+
+** What a newcomer meets
+Every line was seen on screen. "Cause" is from the code where it says so.
+
+*** ccx, terminal
+1. =ccx= prints 58 lines of help, names most commands twice, and shows no
+   session. The one thing the tool is for is a command away.
+2. In a folder without sessions, =ccx sessions= says "No sessions found."
+   and =ccx trace= and =ccx view= stop with "no sessions found", with 12 on
+   the machine. Cause: each has its own rule for "the session you mean"
+   (=runSessions=, =latestTraceSession=, =selectSession=), and only the
+   first looks in the parent folders.
+3. One project has two names: =-home-sam-src-tidewat...= in =sessions=,
+   =tidewater-site= in =projects=.
+4. =ccx projects= has a PATH column with the folder of the transcripts, not
+   the folder the work was done in.
+5. =[CC]= has to be learned. The title, which people read, is the last
+   column and is cut at 64 cells however wide the terminal is.
+6. =trace= writes =[3t 2e]= and =60 in/5.8k out, cache 296k r/13k w=, and
+   nothing says what the letters are.
+7. =doctor= prints =[OK]= for three homes and then warns that they do not
+   exist. An agent the user does not have is a warning.
+8. "ccx: session: no sessions found" and "ccx: failed to find session: no
+   sessions found" say the same thing with different prefixes.
+
+*** ccx, browser
+9. The search page has two search fields with the same words in them, and
+   the results are narrower than the field above them.
+10. "Copy resume command", the reason to look up an old session, is in a
+    menu behind three dots.
+
+*** cctrace, terminal
+11. =cctrace --help= is 212 lines. The way to start is not on the last
+    screen of it.
+12. =cctrace veiw= offers to pass "veiw" to Claude. It does not ask whether
+    =view= was meant.
+13. =cctrace ps= shows a start time with seconds and no day.
+14. =cctrace history= shows =<pasted_content id="...">= as the prompt, a tag
+    the client wrote, not the person.
+15. =cctrace insights= starts every line with =[cctrace]=.
+16. The compiled binary, given a client that is a script, stops with a
+    message about "node mode (legacy fetch injection)".
+
+*** cctrace, browser
+17. =cctrace view FILE= serves the trace at /trace, but its address without
+    a path opens the list of runs.
+18. The first step of turn 1 has no number in Requests; the next is 1.2.
+19. Context uses purple, teal and two blues, on a page whose language says
+    orange is you and ink is the machine.
+
+** What a second pair of eyes added
+A reviewer who was given both tools, and not this list, used them for an hour
+of clicking and typing. What they found that is not above:
+- cctrace showed what the human typed mid-run as "Harness, injected context,
+  540 chars", and ccx did not show it at all: the transcript keeps it as an
+  attachment (=queued_command=), which ccx did not read.
+- cctrace counted every text it did not know as the human's.
+- A session opened at the last ask, in the middle of a page.
+- Context had the same six categories in two lists and its answer in none.
+- Replay opened paused at its end, and Space, its play key, closed it.
+- =j= was the next turn in ccx and the next step in cctrace.
+- An ask that ended well is stamped "failed" for a test meant to fail first.
+
+** What was done
+| No. | Now |
+|-----+-----|
+| 1, 2, 8 | =ccx= lists sessions; one rule finds the session that is meant (=internal/cmd/here.go=) |
+| 3, 4, 5 | one name for a project, its real folder, one list that fits the line (=listing.go=) |
+| 6 | the outline is in words, every step has the address =--turn= takes |
+| 7 | =doctor= names each agent once and calls a missing one missing |
+| 9 | the search page has one field, results as wide as a page; a common word takes 15-20 s and 320 MB, from a minute and 6 GB |
+| 10 | =ccx trace= and the page both end with the resume line |
+| 11, 12 | one screen of help, a text per command, a hint for a mistyped one |
+| 13, 14, 15 | =ps=, =history=, =view= and =insights= share one list, with the tape |
+| 16 | the compiled binary records such a client at the proxy |
+| 17 | stays: the root is the entry for =cctrace.localhost= and leads to the runs |
+| 18 | a reply finds its request by the id of its tool call |
+| 19 | three inks, two greens, and orange for the human only |
+
+** Decisions
+| Decision | Alternatives | Rationale | DRI | Timestamp |
+|----------+--------------+-----------+-----+-----------|
+| =ccx= alone lists the sessions | keep help; open the browser | the list answers the question people come with; help is one word away | agent | 2026-12-26 |
+| one rule for "the session you mean": this folder, its parents, then everywhere, and say which | an error with a hint | a dead end costs a second command that ccx could have run | agent | 2026-12-26 |
+| a row number is an address, =ccx trace 1= | only =@1= | it is what the list shows | agent | 2026-12-26 |

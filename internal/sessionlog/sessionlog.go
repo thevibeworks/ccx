@@ -7,18 +7,23 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider/codex"
+	"github.com/thevibeworks/ccx/internal/redact"
 )
 
 const (
 	Kind                  = "ccx.log.v1"
-	maxScannerBufferBytes = 10 * 1024 * 1024
+	maxScannerBufferBytes = 64 * 1024 * 1024 // as for the Codex parser
 )
 
 type Source struct {
@@ -51,6 +56,9 @@ type Options struct {
 	// alone ("turn aborted: interrupted") does not say what the agent
 	// was doing or what the human said next. Ignored without a filter.
 	Context int
+	// Redact replaces credentials in Text and RawJSON; its zero value does.
+	// Match still sees the line as it is.
+	Redact redact.Redactor
 }
 
 type Bundle struct {
@@ -67,6 +75,9 @@ type Bundle struct {
 	Workspaces []Aggregate    `json:"workspaces,omitempty"`
 	Sessions   []SessionSlice `json:"sessions"`
 	Records    []Record       `json:"records"`
+	// Warnings name the transcripts that could not be read: what they
+	// hold is in no number here.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Aggregate is one bucket of activity: a calendar day (in the scope's
@@ -155,14 +166,21 @@ type Record struct {
 	ParentUUID  string    `json:"parent_uuid,omitempty"`
 	IsSidechain bool      `json:"is_sidechain,omitempty"`
 	IsSubagent  bool      `json:"is_subagent,omitempty"`
+	// MidTurn marks a user_prompt the human typed while the agent worked:
+	// theirs like any other, but it started no turn.
+	MidTurn bool `json:"mid_turn,omitempty"`
 	// Context marks a neighbor kept by Options.Context, not a match.
 	Context bool `json:"context,omitempty"`
 	// Tool and Path are set on tool_call records: the tool name (Bash,
 	// Edit, exec_command, ...) and the workspace path it targeted when
 	// the call named one. Text carries "Tool: argument" so a consumer
 	// sees what ran without --raw.
-	Tool    string          `json:"tool,omitempty"`
-	Path    string          `json:"path,omitempty"`
+	Tool string `json:"tool,omitempty"`
+	Path string `json:"path,omitempty"`
+	// Paths is set next to Path when one call names several files.
+	Paths []string `json:"paths,omitempty"`
+	// Unread: what this call did to files is not in the transcript.
+	Unread  bool            `json:"unread,omitempty"`
 	Text    string          `json:"text,omitempty"`
 	RawJSON json.RawMessage `json:"raw_json,omitempty"`
 }
@@ -179,6 +197,7 @@ type rawLine struct {
 	CWD              string          `json:"cwd"`
 	Summary          string          `json:"summary"`
 	Message          json.RawMessage `json:"message"`
+	Attachment       json.RawMessage `json:"attachment"`
 	Payload          json.RawMessage `json:"payload"`
 }
 
@@ -211,6 +230,7 @@ func Collect(sources []Source, opts Options) (*Bundle, error) {
 	}
 
 	var scans []fileScan
+	var warnings []string
 	for _, source := range sources {
 		source.Provider = strings.TrimSpace(source.Provider)
 		source.Home = strings.TrimSpace(source.Home)
@@ -224,11 +244,12 @@ func Collect(sources []Source, opts Options) (*Bundle, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, file := range files {
-			scan, err := scanFile(source, file, opts)
-			if err != nil {
-				return nil, err
-			}
+		found, skipped, err := scanFiles(source, files, opts)
+		if err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, skipped...)
+		for _, scan := range found {
 			if scan == nil || len(scan.Records) == 0 {
 				continue
 			}
@@ -243,6 +264,7 @@ func Collect(sources []Source, opts Options) (*Bundle, error) {
 	}
 
 	bundle := &Bundle{
+		Warnings:    warnings,
 		Kind:        Kind,
 		GeneratedAt: now,
 		Scope: ScopeSummary{
@@ -450,10 +472,7 @@ func discoverFiles(source Source) ([]string, error) {
 	case "claude-code":
 		roots = []string{filepath.Join(source.Home, "projects")}
 	case "codex":
-		roots = []string{
-			filepath.Join(source.Home, "sessions"),
-			filepath.Join(source.Home, "archived_sessions"),
-		}
+		return codex.RolloutFiles(codex.RolloutDirs(source.Home)...)
 	default:
 		return nil, fmt.Errorf("unknown provider %q", source.Provider)
 	}
@@ -486,8 +505,49 @@ func discoverFiles(source Source) ([]string, error) {
 	return files, nil
 }
 
+// clockSlack is how much later than a file's last write a record in it may
+// claim to be from: clocks of containers and copies disagree.
+const clockSlack = 24 * time.Hour
+
+// scanFiles reads the files that can hold a record of the window, several
+// at once, and returns what they hold in the order of files. Transcripts
+// are only added to, so one last written before the window has nothing in it.
+// skipped names the packed files that are cut off or damaged: one of those
+// must not hide the rest.
+func scanFiles(source Source, files []string, opts Options) (scans []*fileScan, skipped []string, err error) {
+	scans = make([]*fileScan, len(files))
+	errs := make([]error, len(files))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), 8, len(files)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(files) {
+					return
+				}
+				if info, err := os.Stat(files[i]); err == nil && info.ModTime().Add(clockSlack).Before(opts.Start) {
+					continue
+				}
+				scans[i], errs[i] = scanFile(source, files[i], opts)
+			}
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil && parser.IsPacked(files[i]) {
+			skipped = append(skipped, fmt.Sprintf("skipped unreadable %s: %v", filepath.Base(files[i]), err))
+		} else if err != nil {
+			return nil, nil, err
+		}
+	}
+	return scans, skipped, nil
+}
+
 func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
-	file, err := os.Open(filePath)
+	file, err := parser.OpenTranscript(filePath)
 	if err != nil {
 		return nil, err
 	}
@@ -506,6 +566,7 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBufferBytes)
 	lineNo := 0
+	scripts := codex.NewScriptLog()
 	for scanner.Scan() {
 		lineNo++
 		line := strings.TrimSpace(scanner.Text())
@@ -522,11 +583,14 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 		}
 		recordSessionBounds(scan, timestamp)
 		updateFileMetadata(scan, source.Provider, raw)
+		if source.Provider == "codex" {
+			scripts.Line(lineNo, raw.Payload, timestamp)
+		}
 
 		if timestamp.Before(opts.Start) || !timestamp.Before(opts.End) {
 			continue
 		}
-		record := normalizeRecord(source.Provider, raw)
+		record := normalizeRecord(source.Provider, raw, opts.Redact)
 		record.Timestamp = timestamp
 		record.Provider = source.Provider
 		record.SessionID = firstNonEmpty(record.SessionID, scan.SessionID)
@@ -544,7 +608,7 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 			record.Kind = "agent_prompt"
 		}
 		if opts.IncludeRaw {
-			record.RawJSON = json.RawMessage([]byte(line))
+			record.RawJSON = json.RawMessage(opts.Redact.Text(line))
 		}
 		record.matched = opts.Match == nil || opts.Match(line)
 		scan.Records = append(scan.Records, record)
@@ -559,7 +623,11 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 	if len(scan.Records) == 0 {
 		return nil, nil
 	}
-	if source.Provider == "codex" && demoteLegacyCodexMessages(scan.Records) {
+	unwrapped := false
+	if source.Provider == "codex" {
+		scan.Records, unwrapped = unwrapScripts(scan.Records, scripts.Calls(), opts.Redact)
+	}
+	if source.Provider == "codex" && (demoteLegacyCodexMessages(scan.Records) || unwrapped) {
 		// Kinds and preview were tallied while streaming; redo them
 		// against the demoted kinds so metrics count the conversation
 		// once and the preview is a visible prompt, not an envelope.
@@ -584,6 +652,42 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 		}
 	}
 	return scan, nil
+}
+
+// unwrapScripts puts the calls a code-mode script made in the place of
+// the one exec call that carried it, each a tool_call record of its own.
+func unwrapScripts(records []Record, calls map[int][]codex.ScriptCall, red redact.Redactor) ([]Record, bool) {
+	if len(calls) == 0 {
+		return records, false
+	}
+	out := make([]Record, 0, len(records))
+	for _, r := range records {
+		made := calls[r.Line]
+		if len(made) == 0 {
+			out = append(out, r)
+			continue
+		}
+		for _, call := range made {
+			one := r
+			one.Kind = "tool_call"
+			one.CallID = call.ID
+			one.Tool = call.Tool
+			one.Unread = call.Unread
+			one.Path, one.Paths = "", nil
+			if len(call.Paths) > 0 {
+				one.Path = call.Paths[0]
+			}
+			if len(call.Paths) > 1 {
+				one.Paths = call.Paths
+			}
+			one.Text = call.Tool
+			if call.Text != "" {
+				one.Text = excerpt(call.Tool+": "+call.Text, 1000, red)
+			}
+			out = append(out, one)
+		}
+	}
+	return out, true
 }
 
 func recordTimestamp(raw rawLine) time.Time {
@@ -640,18 +744,18 @@ func updateFileMetadata(scan *fileScan, provider string, raw rawLine) {
 	}
 }
 
-func normalizeRecord(provider string, raw rawLine) Record {
+func normalizeRecord(provider string, raw rawLine, red redact.Redactor) Record {
 	switch provider {
 	case "claude-code":
-		return normalizeClaudeRecord(raw)
+		return normalizeClaudeRecord(raw, red)
 	case "codex":
-		return normalizeCodexRecord(raw)
+		return normalizeCodexRecord(raw, red)
 	default:
 		return Record{Type: raw.Type, Kind: emptyDefault(raw.Type, "unknown")}
 	}
 }
 
-func normalizeClaudeRecord(raw rawLine) Record {
+func normalizeClaudeRecord(raw rawLine, red redact.Redactor) Record {
 	record := Record{
 		SessionID:   raw.SessionID,
 		Workspace:   raw.CWD,
@@ -665,7 +769,7 @@ func normalizeClaudeRecord(raw rawLine) Record {
 	msg := decodeObject(raw.Message)
 	record.Role = stringField(msg, "role")
 	content := msg["content"]
-	record.Text = truncateText(cleanText(contentPreview(content)), 1000)
+	record.Text = excerpt(contentPreview(content), 1000, red)
 
 	switch raw.Type {
 	case "user":
@@ -687,10 +791,17 @@ func normalizeClaudeRecord(raw rawLine) Record {
 				record.Kind = "tool_denied"
 			}
 		default:
-			if kind, ok := parser.ClassifyUserText(userTextForClassify(content)); ok {
-				record.Kind = string(kind)
-			} else {
+			text := userTextForClassify(content)
+			kind, ok := parser.ClassifyUserText(text)
+			switch {
+			case !ok:
 				record.Kind = "user_prompt"
+				record.Text = excerpt(parser.HumanText(contentPreview(content)), 1000, red)
+			case kind == parser.KindCommand:
+				record.Kind = string(kind)
+				record.Text = excerpt(parser.CommandLine(text), 1000, red)
+			default:
+				record.Kind = string(kind)
 			}
 		}
 	case "assistant":
@@ -699,19 +810,24 @@ func normalizeClaudeRecord(raw rawLine) Record {
 			// contentPreview would stop at the block's "name" and the
 			// record would read "Bash" — the one field a reviewer
 			// needs (what ran) hidden behind --raw.
-			name, path, preview := toolUsePreview(content)
+			name, path, preview := toolUsePreview(content, red)
 			record.Tool = name
 			record.Path = path
 			if preview != "" {
-				record.Text = truncateText(cleanText(preview), 1000)
+				record.Text = excerpt(preview, 1000, red)
 			}
 		} else {
 			record.Kind = "assistant_message"
 		}
+	case "attachment":
+		if typed, ok := parser.MidTurnPrompt(raw.Attachment); ok {
+			record.Kind, record.Role, record.MidTurn = "user_prompt", "user", true
+			record.Text = excerpt(parser.HumanText(contentPreview(typed)), 1000, red)
+		}
 	case "summary":
 		record.Kind = "summary"
 		if record.Text == "" {
-			record.Text = truncateText(cleanText(raw.Summary), 1000)
+			record.Text = excerpt(raw.Summary, 1000, red)
 		}
 	case "system":
 		record.Kind = "system"
@@ -741,7 +857,7 @@ func userTextForClassify(content any) string {
 	return ""
 }
 
-func normalizeCodexRecord(raw rawLine) Record {
+func normalizeCodexRecord(raw rawLine, red redact.Redactor) Record {
 	payload := decodeObject(raw.Payload)
 	payloadType := stringField(payload, "type")
 	record := Record{
@@ -774,71 +890,80 @@ func normalizeCodexRecord(raw rawLine) Record {
 				if message.Role == "user" {
 					record.Kind = "user_prompt"
 				}
-				record.Text = truncateText(cleanText(message.Text), 1000)
+				record.Text = excerpt(message.Text, 1000, red)
+				if message.Text == "" && message.Thinking != "" {
+					record.Kind = "reasoning"
+					record.Text = excerpt(message.Thinking, 1000, red)
+				}
 				break
 			}
 		}
-		normalizeCodexEvent(&record, payload, payloadType)
+		normalizeCodexEvent(&record, payload, payloadType, red)
 	case "response_item":
 		record.Type = joinNonEmpty(":", raw.Type, payloadType)
-		normalizeCodexResponseItem(&record, payload, payloadType)
+		normalizeCodexResponseItem(&record, payload, payloadType, red)
 	default:
 		if payloadType != "" {
 			record.Type = joinNonEmpty(":", raw.Type, payloadType)
 		}
-		record.Text = truncateText(cleanText(contentPreview(payload)), 1000)
+		record.Text = excerpt(contentPreview(payload), 1000, red)
 	}
 	return record
 }
 
-func normalizeCodexEvent(record *Record, payload map[string]any, payloadType string) {
+func normalizeCodexEvent(record *Record, payload map[string]any, payloadType string, red redact.Redactor) {
 	switch payloadType {
 	case "user_message":
 		record.Kind = "user_prompt"
 		record.Role = "user"
-		record.Text = truncateText(cleanText(stringField(payload, "message")), 1000)
+		record.Text = excerpt(stringField(payload, "message"), 1000, red)
 	case "agent_message":
 		record.Kind = "assistant_message"
 		record.Role = "assistant"
-		record.Text = truncateText(cleanText(stringField(payload, "message")), 1000)
+		thinking, said := codex.SplitThinking(stringField(payload, "message"))
+		record.Text = excerpt(said, 1000, red)
+		if said == "" && thinking != "" {
+			record.Kind = "reasoning"
+			record.Text = excerpt(thinking, 1000, red)
+		}
 	case "agent_reasoning":
 		record.Kind = "reasoning"
-		record.Text = truncateText(cleanText(stringField(payload, "text")), 1000)
+		record.Text = excerpt(stringField(payload, "text"), 1000, red)
 	case "exec_command_end":
 		record.Kind = "tool_result"
 		record.CallID = stringField(payload, "call_id")
 		record.TurnID = stringField(payload, "turn_id")
 		record.Workspace = stringField(payload, "cwd")
 		record.Project = projectNameForWorkspace(record.Workspace)
-		record.Text = truncateText(cleanText(execCommandPreview(payload)), 1000)
+		record.Text = excerpt(execCommandPreview(payload), 1000, red)
 	case "patch_apply_end":
 		record.Kind = "tool_result"
 		record.CallID = stringField(payload, "call_id")
 		record.TurnID = stringField(payload, "turn_id")
-		record.Text = truncateText(cleanText("apply_patch "+statusPreview(payload)), 1000)
+		record.Text = excerpt("apply_patch "+statusPreview(payload), 1000, red)
 	case "web_search_end":
 		record.Kind = "tool_result"
 		record.CallID = stringField(payload, "call_id")
-		record.Text = truncateText(cleanText(joinNonEmpty(" ", "web_search", stringField(payload, "query"))), 1000)
+		record.Text = excerpt(joinNonEmpty(" ", "web_search", stringField(payload, "query")), 1000, red)
 	case "mcp_tool_call_end":
 		record.Kind = "tool_result"
 		record.CallID = stringField(payload, "call_id")
-		record.Text = truncateText(cleanText("mcp_tool_call "+contentPreview(payload["invocation"])), 1000)
+		record.Text = excerpt("mcp_tool_call "+contentPreview(payload["invocation"]), 1000, red)
 	case "dynamic_tool_call_response", "view_image_tool_call":
 		record.Kind = "tool_result"
 		record.CallID = stringField(payload, "call_id")
-		record.Text = truncateText(cleanText(joinNonEmpty(" ", payloadType, stringField(payload, "tool"), stringField(payload, "path"), statusPreview(payload))), 1000)
+		record.Text = excerpt(joinNonEmpty(" ", payloadType, stringField(payload, "tool"), stringField(payload, "path"), statusPreview(payload)), 1000, red)
 	case "token_count":
 		record.Kind = "usage"
-		record.Text = truncateText(cleanText(contentPreview(payload["info"])), 1000)
+		record.Text = excerpt(contentPreview(payload["info"]), 1000, red)
 	case "thread_name_updated":
 		record.Kind = "session_update"
 		if threadName, ok := payload["thread_name"].(string); ok {
-			record.Text = truncateText(cleanText(threadName), 1000)
+			record.Text = excerpt(threadName, 1000, red)
 		}
 	case "compacted":
 		record.Kind = "compaction"
-		record.Text = truncateText(cleanText(stringField(payload, "message")), 1000)
+		record.Text = excerpt(stringField(payload, "message"), 1000, red)
 	case "turn_aborted":
 		// The human stopped the turn: same kind as Claude's
 		// "[Request interrupted by user]" so --kind interrupt
@@ -846,14 +971,14 @@ func normalizeCodexEvent(record *Record, payload map[string]any, payloadType str
 		record.Kind = "interrupt"
 		record.Role = "user"
 		record.TurnID = stringField(payload, "turn_id")
-		record.Text = truncateText(cleanText(joinNonEmpty(" ", "turn aborted:", emptyDefault(stringField(payload, "reason"), "interrupted"))), 1000)
+		record.Text = excerpt(joinNonEmpty(" ", "turn aborted:", emptyDefault(stringField(payload, "reason"), "interrupted")), 1000, red)
 	default:
 		record.Kind = emptyDefault(payloadType, "event")
-		record.Text = truncateText(cleanText(contentPreview(payload)), 1000)
+		record.Text = excerpt(contentPreview(payload), 1000, red)
 	}
 }
 
-func normalizeCodexResponseItem(record *Record, payload map[string]any, payloadType string) {
+func normalizeCodexResponseItem(record *Record, payload map[string]any, payloadType string, red redact.Redactor) {
 	switch payloadType {
 	case "message":
 		record.Role = stringField(payload, "role")
@@ -867,24 +992,32 @@ func normalizeCodexResponseItem(record *Record, payload map[string]any, payloadT
 		default:
 			record.Kind = "message"
 		}
-		record.Text = truncateText(cleanText(contentPreview(payload["content"])), 1000)
+		record.Text = excerpt(contentPreview(payload["content"]), 1000, red)
 	case "function_call", "custom_tool_call", "web_search_call":
 		record.Kind = "tool_call"
 		record.CallID = stringField(payload, "call_id")
-		name, path, preview := codexToolCallPreview(payload, payloadType)
+		name, path, preview := codexToolCallPreview(payload, payloadType, red)
 		record.Tool = name
 		record.Path = path
-		record.Text = truncateText(cleanText(preview), 1000)
+		if name == "apply_patch" {
+			if paths := codex.PatchPaths(stringField(payload, "input")); len(paths) > 0 {
+				record.Path = paths[0]
+				if len(paths) > 1 {
+					record.Paths = paths
+				}
+			}
+		}
+		record.Text = excerpt(preview, 1000, red)
 	case "function_call_output", "custom_tool_call_output":
 		record.Kind = "tool_result"
 		record.CallID = stringField(payload, "call_id")
-		record.Text = truncateText(cleanText(contentPreview(payload["output"])), 1000)
+		record.Text = excerpt(contentPreview(payload["output"]), 1000, red)
 	case "reasoning":
 		record.Kind = "reasoning"
-		record.Text = truncateText(cleanText(contentPreview(payload["summary"])), 1000)
+		record.Text = excerpt(contentPreview(payload["summary"]), 1000, red)
 	default:
 		record.Kind = emptyDefault(payloadType, "response_item")
-		record.Text = truncateText(cleanText(contentPreview(payload)), 1000)
+		record.Text = excerpt(contentPreview(payload), 1000, red)
 	}
 }
 
@@ -1008,7 +1141,7 @@ func claudeWorkspaceForFile(home, filePath string) (string, string) {
 }
 
 func fallbackSessionID(filePath string) string {
-	base := filepath.Base(filePath)
+	base := parser.PlainName(filepath.Base(filePath))
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
@@ -1156,7 +1289,7 @@ func statusPreview(payload map[string]any) string {
 // the first workspace path any call targeted, and a "Tool: argument"
 // preview per call (Bash: the command; Edit/Read/Write: the path;
 // Agent: its description; Grep/Glob: the pattern) joined with " | ".
-func toolUsePreview(content any) (name, path, preview string) {
+func toolUsePreview(content any, red redact.Redactor) (name, path, preview string) {
 	blocks, ok := content.([]any)
 	if !ok {
 		return "", "", ""
@@ -1185,7 +1318,7 @@ func toolUsePreview(content any) (name, path, preview string) {
 		case arg == "":
 			parts = append(parts, toolName)
 		default:
-			parts = append(parts, toolName+": "+truncateText(arg, 240))
+			parts = append(parts, toolName+": "+truncateText(red.Text(arg), 240))
 		}
 	}
 	return name, path, strings.Join(parts, " | ")
@@ -1194,7 +1327,7 @@ func toolUsePreview(content any) (name, path, preview string) {
 // codexToolCallPreview reads a Codex function_call / custom_tool_call
 // / web_search_call item the same way: tool name, target path when
 // the arguments name one, and a "name: argument" preview.
-func codexToolCallPreview(payload map[string]any, payloadType string) (name, path, preview string) {
+func codexToolCallPreview(payload map[string]any, payloadType string, red redact.Redactor) (name, path, preview string) {
 	name = firstNonEmpty(stringField(payload, "name"), stringField(payload, "tool"))
 	if name == "" && payloadType == "web_search_call" {
 		name = "web_search"
@@ -1214,7 +1347,7 @@ func codexToolCallPreview(payload map[string]any, payloadType string) (name, pat
 	if arg == "" {
 		return name, path, name
 	}
-	return name, path, name + ": " + truncateText(arg, 240)
+	return name, path, name + ": " + truncateText(red.Text(arg), 240)
 }
 
 // commandString flattens a command argument that is either a string
@@ -1233,6 +1366,19 @@ func commandString(value any) string {
 		return strings.Join(parts, " ")
 	}
 	return ""
+}
+
+// excerpt is the first max characters of s on one line, without its
+// credentials. It reads no more of s than it needs: a tool result can be
+// megabytes, of which a record shows one line.
+func excerpt(s string, max int, red redact.Redactor) string {
+	for n := max + max/4; n < len(s); n *= 2 {
+		head := cleanText(red.Window(s, 0, n, "", ""))
+		if utf8.RuneCountInString(head) > max {
+			return truncateText(head, max)
+		}
+	}
+	return truncateText(cleanText(red.Text(s)), max)
 }
 
 func cleanText(s string) string {

@@ -158,21 +158,21 @@ func TestResolveSessionInQueryExplicitProjectDoesNotWiden(t *testing.T) {
 	if err == nil {
 		t.Fatal("explicit -p scope must not silently widen to all projects")
 	}
-	if !strings.Contains(err.Error(), "wrong-project") || !strings.Contains(err.Error(), "--all") {
-		t.Fatalf("error must name the project and suggest --all, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "wrong-project") || !strings.Contains(err.Error(), `in "repo"`) {
+		t.Fatalf("error must name the project and where the session is, got: %v", err)
 	}
 }
 
-func TestLatestTraceSessionIsNonInteractiveLatest(t *testing.T) {
+func TestLatestSessionAsksNothing(t *testing.T) {
 	now := time.Now()
 	backend := &scopeBackend{sessions: []*parser.Session{
 		{ID: "old", CWD: "/tmp/repo", EndTime: now.Add(-time.Hour)},
 		{ID: "new", CWD: "/tmp/repo", EndTime: now},
 	}}
 
-	got, err := latestTraceSession(backend, true)
+	got, err := latestSession(backend, true)
 	if err != nil {
-		t.Fatalf("latestTraceSession() error: %v", err)
+		t.Fatalf("latestSession() error: %v", err)
 	}
 	if got == nil || got.ID != "new" {
 		t.Fatalf("got %+v, want newest session", got)

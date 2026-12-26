@@ -32,6 +32,7 @@ type sessionRow struct {
 	Stamp     string
 	Live      bool
 	Starred   bool
+	Shape     string
 }
 
 type groupView struct {
@@ -93,6 +94,7 @@ func (l loc) row(e sessionEntry, stars map[string]bool, inWorkspace bool) sessio
 		Stamp:    s.EndTime.Local().Format("2006-01-02 15:04:05"),
 		Live:     time.Since(s.EndTime) < liveWindow,
 		Starred:  stars[s.ID],
+		Shape:    s.Shape,
 	}
 	if title == "" {
 		row.Title = l.T("sessions.untitled")

@@ -17,7 +17,8 @@ ccx
 │   └── --after DATE              # After date (YYYY-MM-DD)
 │   └── --sort time|messages|prompts|cost  # Sort order (prompts = human-turn count)
 │   └── --goal SLUG               # Filter by launch-receipt goal (deva --goal)
-├── view [session]                # View session in terminal
+│   └── --reviews                 # Also list Codex's own review runs (--json always does, with review_of)
+├── view [session]                # The conversation in the terminal; the margin has the addresses of trace (3.4)
 │   └── --brief                   # Conversation only
 │   └── --at MSG_ID [--context N] # Walk from a citation (search --hits / trace message_id) to its context
 ├── export [session]              # Export session
@@ -30,7 +31,9 @@ ccx
 │   └── --model MODEL             # Filter by model
 ├── trace [session]               # What the agent did: turn/step outline
 │   └── --json                    # Outline as JSON (ccx.outline.v1)
-│   └── --turn N                  # Full evidence for one turn (ccx.turn.v1)
+│   └── --turn N[.M]              # One turn, or one step of it (3.4), as text
+│   └── --turn N[.M] --tools      # Each call's input and output, whole ("what exactly did it run")
+│   └── --turn N --json           # The turn as JSON (ccx.turn.v1; with --tools ccx.calls.v1)
 │   └── --full                    # Complete trace bundle (ccx.trace.v2, large; includes related)
 ├── related [session]             # Which sessions connect to this one, and how
 │   └── --json                    # Every relation with evidence (ccx.related.v1)
@@ -62,12 +65,24 @@ ccx
 ├── skills                        # Manage bundled agent skills
 │   └── install --scope user|project  # Install skills matching this binary
 ├── config                        # Show / init config
-└── doctor                        # Check setup, transcript retention, and months where history has prompts but no transcript
+└── doctor                        # Check setup, transcript retention, months where history has prompts but no transcript, and models without a price
 ```
+
+A command without a session takes the latest of this folder, else of the
+nearest folder above that has sessions, else of all, and says on stderr
+which. A row number is the place in the list as it is now: give the id when
+you write a command down for later.
+
+`trace`, `export`, `log`, `insight`, `search`, `sessions` and `related`
+replace credentials with `[redacted:<kind>]` and say so on stderr. The
+value is still in the transcript: tell the user where, and do not reach
+for `--no-redact` to repeat it.
 
 ## Quick Start
 
 ```bash
+ccx                       # The latest sessions of this folder, numbered
+ccx trace 2               # The second of them; view, export and related take a number too
 ccx projects              # List all projects
 ccx sessions              # List recent sessions
 ccx sessions -p cx        # Codex sessions only
@@ -83,7 +98,8 @@ ccx insight --scope week --all --json            # What was worked on, everywher
 ccx insight --scope month --all                  # Same digest as an HTML cockpit in the insights dir
 ccx me --tz +8                                   # How the human works: hours, streaks, rewinds, workspaces, by month
 ccx trace                 # Outline of the latest workspace session
-ccx trace abc123 --turn 5 # Full evidence for one turn
+ccx trace abc123 --turn 5 # One turn: every word, a line per call
+ccx trace abc123 --turn 5.2 --tools # What step 2 ran, inputs and outputs whole
 ccx related abc123        # Sessions connected to this one: fork, handoff, mentions, shared files
 ccx web                   # Start web UI at localhost:8080
 ```
@@ -93,12 +109,20 @@ ccx web                   # Start web UI at localhost:8080
 `ccx trace` prints a terminal-readable outline: every turn (user
 intent) broken into steps (the agent's own narration), with tool,
 edit, error, interrupt/denial (human interventions), active-time, and
-cost rollups. Read the outline whole,
-then drill: `--turn N` for one turn's full evidence, `--full` for the
-complete bundle. JSON kinds and field semantics are documented in
+cost rollups. `you stepped in:` (JSON: `turns[].interjections[]`) is what
+the human typed while the agent worked: it belongs to the running turn and
+has no number. Read the outline whole,
+then drill: `--turn N` for one turn, `--turn N.M --tools` for the exact
+inputs and outputs of a step's calls, `--full` for the complete bundle.
+Text is the default everywhere; add `--json` to parse it. A count that
+could not be made is `unknown` in text and `null` in JSON (with
+`files_edited_status` / `tool_errors_status`): report it as unknown,
+never as 0. JSON kinds and field semantics are documented in
 `docs/schema.md`; header times are local (stated as `times UTC+X`),
 JSON times are UTC. Session IDs resolve across all projects
-automatically; `ccx trace <id>` works from any directory.
+automatically; `ccx trace <id>` works from any directory, and `<id>` can
+be whatever was pasted: `codex://threads/<uuid>`, a file name, a ccx web
+address.
 
 ## Related: connections between sessions
 
@@ -286,7 +310,7 @@ providers:
 
 Data locations:
 - Claude Code: `~/.claude/projects/` (read-only)
-- Codex: `~/.codex/sessions/` (read-only)
+- Codex: `~/.codex/sessions/` (read-only); older rollouts are packed, `.jsonl.zst`, and ccx reads them. To read one yourself: `ccx log --json --raw` or `zstd -dc`
 - Grok: `~/.grok/sessions/` (read-only)
 - Config: `~/.config/ccx/config.yaml`
 - Data: `~/.local/share/ccx/` (stars)

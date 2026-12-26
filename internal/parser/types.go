@@ -16,6 +16,7 @@ const (
 	KindCommandOutput  MessageKind = "command_output"  // <local-command-stdout/stderr/caveat> harness echo
 	KindNotification   MessageKind = "notification"    // <task-notification> background-task event
 	KindInterrupt      MessageKind = "interrupt"       // [Request interrupted by user...] — the human stopped the agent
+	KindInterjection   MessageKind = "interjection"    // What the human typed while the agent worked: part of the running turn, never a turn of its own
 	KindMeta           MessageKind = "meta"            // Meta/system instruction
 	KindCompactSummary MessageKind = "compact_summary" // Compacted context carrier
 	KindAssistant      MessageKind = "assistant"       // Assistant response
@@ -39,7 +40,7 @@ type Project struct {
 // struct versions silently, so without this stamp an upgraded binary
 // keeps serving parses produced by the old code until the source
 // session file itself happens to change.
-const CacheFormatVersion = 12 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents
+const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ReviewOf, Session.Shape, the first prompt is the one on the living branch, tags of pasted text and harness lines are read in one place, Session.Models, what the human typed while the agent worked (KindInterjection)
 
 type Session struct {
 	ID           string
@@ -53,12 +54,24 @@ type Session struct {
 	Stats        SessionStats
 	Branches     []Branch // For resume view tree structure
 
+	// ReviewOf is the session this one was started to review: Codex runs
+	// its own reviewer ("Guardian review") as a session, and records whose.
+	ReviewOf string
+
 	Slug      string
 	Title     string // What the session calls itself: the user's title, else the last generated one
 	Version   string
 	GitBranch string
 	CWD       string
-	Model     string // Primary model used (from first assistant message)
+	Model     string    // Primary model used (from first assistant message)
+	Models    ModelUses // Every model used, subagents included, with the price it was given
+	Shape     string    // The run at a glance (see ShapeBuilder); empty when not measured
+}
+
+// SessionFile is a transcript found by its name alone, unread.
+type SessionFile struct {
+	ID   string
+	Path string
 }
 
 // Label is what a person should read as the session's name: its title
@@ -96,6 +109,7 @@ type SessionStats struct {
 	ToolCalls       int
 	Continuations   int
 	AgentSidechains int
+	Reviews         int // review runs folded under this session (catalog.FoldReviews)
 
 	// Token usage (from API responses)
 	InputTokens       int
@@ -120,6 +134,10 @@ type SessionStats struct {
 
 	// Duration
 	DurationSeconds float64
+
+	// Uncounted: this came from an index that has no tool calls and no
+	// tokens (the Grok session list), so their zeros mean nothing.
+	Uncounted bool
 }
 
 // AgentUsage is the tokens and cost of a session's subagents.
@@ -199,12 +217,13 @@ type MessageUsage struct {
 	Priced              bool    // false when the model had no pricing row (CostUSD is then "unknown", not 0)
 }
 
-// Total returns the sum of all token categories.
+// Total returns the sum of all token categories. Reasoning is part of the
+// output and not counted again.
 func (u *MessageUsage) Total() int {
 	if u == nil {
 		return 0
 	}
-	return u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheCreateTokens + u.ReasoningTokens
+	return u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheCreateTokens
 }
 
 type Message struct {
@@ -237,8 +256,12 @@ type Message struct {
 	Usage          *MessageUsage       // Token usage + cost, once per API response. nil on the other records of the same response, and when absent.
 	SubAgentResult *SubAgentResultData // Sub-agent summary from toolUseResult. nil for non-agent tool results.
 
-	RawJSON string // Original JSONL line verbatim
-	raw     rawMessage
+	// Script is set when the tool the model called was a program that
+	// calls other tools (Codex code mode). Content then holds the calls
+	// it made, each as if it had been made on its own.
+	Script *Script
+
+	RawJSON string // Original JSONL line verbatim; empty in a parse for a Search
 }
 
 type ContentBlock struct {
@@ -251,25 +274,43 @@ type ContentBlock struct {
 	IsError    bool
 	ImageData  string
 	MediaType  string
+
+	// Unread marks a tool_use whose effect on files the record does not
+	// show: a script that reaches its tools through code ccx cannot
+	// follow, or a command whose text it computes. A count of edits that
+	// includes one is a floor, not a total.
+	Unread bool `json:",omitempty"`
+	// NoStatus marks a tool_use that ran a command whose exit status is
+	// not in the record, so whether it failed is unknown.
+	NoStatus bool `json:",omitempty"`
+}
+
+// Script is a program that called tools, and what it printed.
+type Script struct {
+	Tool   string
+	ToolID string
+	Source string
+	Output string
 }
 
 type rawMessage struct {
-	Type              string         `json:"type"`
-	Subtype           string         `json:"subtype"` // compact_boundary, local_command
-	Timestamp         string         `json:"timestamp"`
-	UUID              string         `json:"uuid"`
-	ParentUUID        string         `json:"parentUuid"`
-	LogicalParentUUID string         `json:"logicalParentUuid"` // True parent for compact_boundary
-	SessionID         string         `json:"sessionId"`
-	IsCompactSummary  bool           `json:"isCompactSummary"`
-	IsSidechain       bool           `json:"isSidechain"`
-	IsMeta            bool           `json:"isMeta"`
-	AgentID           string         `json:"agentId"`
-	Message           messagePayload `json:"message"`
-	Content           string         `json:"content"`  // For system messages
-	Summary           string         `json:"summary"`  // For summary type
-	LeafUUID          string         `json:"leafUuid"` // For summary type
-	Usage             *usageData     `json:"usage"`    // Token usage from API
+	Type              string          `json:"type"`
+	Subtype           string          `json:"subtype"` // compact_boundary, local_command
+	Timestamp         string          `json:"timestamp"`
+	UUID              string          `json:"uuid"`
+	ParentUUID        string          `json:"parentUuid"`
+	LogicalParentUUID string          `json:"logicalParentUuid"` // True parent for compact_boundary
+	SessionID         string          `json:"sessionId"`
+	IsCompactSummary  bool            `json:"isCompactSummary"`
+	IsSidechain       bool            `json:"isSidechain"`
+	IsMeta            bool            `json:"isMeta"`
+	AgentID           string          `json:"agentId"`
+	Message           messagePayload  `json:"message"`
+	Content           string          `json:"content"`    // For system messages
+	Summary           string          `json:"summary"`    // For summary type
+	LeafUUID          string          `json:"leafUuid"`   // For summary type
+	Attachment        json.RawMessage `json:"attachment"` // For attachment type; see MidTurnPrompt
+	Usage             *usageData      `json:"usage"`      // Token usage from API
 
 	// Session metadata (extracted from first messages)
 	Slug      string `json:"slug"`      // Human-readable name like "melodic-cooking-piglet"

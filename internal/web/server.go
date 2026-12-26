@@ -15,6 +15,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/redact"
 )
 
 var (
@@ -382,7 +383,7 @@ func handleWatch(w http.ResponseWriter, r *http.Request) {
 
 			// Check if file has grown
 			stat, err := os.Stat(filePath)
-			if err != nil {
+			if err != nil || parser.IsPacked(filePath) { // a packed one does not grow
 				continue
 			}
 			newSize := stat.Size()
@@ -563,6 +564,11 @@ func handleAPIStats(w http.ResponseWriter, r *http.Request) {
 
 func handleAPISettings(w http.ResponseWriter, r *http.Request) {
 	settings := loadSettings()
+	if settings != nil {
+		for k, v := range settings.Env {
+			settings.Env[k] = maskSecret(k, v)
+		}
+	}
 	globalConfig := loadGlobalConfig()
 	configFiles := loadConfigFiles()
 
@@ -691,10 +697,18 @@ func handleAPIFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	text := string(content)
+	for _, file := range loadConfigFiles() {
+		if resolvedPath == resolved(file.FilePath) {
+			// Keys live here by design, and the page is about the setup:
+			// it says that one is set, as the list above it does.
+			text = redact.Text(text)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"path":    resolvedPath,
-		"content": string(content),
+		"content": text,
 	})
 }
 

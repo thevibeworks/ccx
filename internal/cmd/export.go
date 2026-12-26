@@ -11,12 +11,14 @@ import (
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/redact"
 	"github.com/thevibeworks/ccx/internal/render"
+	"github.com/thevibeworks/ccx/internal/web"
 )
 
 var exportCmd = &cobra.Command{
 	Use:   "export [session]",
-	Short: "Export session to file",
+	Short: "One session as a file: HTML, Markdown or Org",
 	Long: `Export a session to HTML, Markdown, or Org-mode.
 
 Examples:
@@ -58,29 +60,9 @@ func init() {
 func runExport(cmd *cobra.Command, args []string) error {
 	backend := provider.Default()
 
-	var session *parser.Session
-	var err error
-
-	if len(args) == 0 {
-		session, err = selectSession(backend, exportAll)
-	} else {
-		sessionArg := args[0]
-		projectName, sessionID := parseSessionArg(sessionArg)
-		if exportProject != "" {
-			projectName = exportProject
-		}
-		query, qErr := sessionLookupQuery(projectName, exportAll)
-		if qErr != nil {
-			return qErr
-		}
-		session, err = resolveSessionInQuery(backend, query, sessionID)
-	}
-
+	session, err := sessionFor(backend, args, exportProject, exportAll)
 	if err != nil {
-		return fmt.Errorf("failed to find session: %w", err)
-	}
-	if session == nil {
-		return fmt.Errorf("session not found")
+		return err
 	}
 
 	fullSession, err := backend.ParseSession(session.FilePath)
@@ -146,10 +128,17 @@ func runExport(cmd *cobra.Command, args []string) error {
 		TemplatePath:    exportTemplate,
 	}
 
-	content, err := render.Export(fullSession, opts)
+	if fullSession.Title == "" {
+		fullSession.Title = session.Title
+	}
+	fullSession = redactor().Session(fullSession, redact.Parts{Results: true})
+	content, err := exportContent(fullSession, session.ProjectName, opts)
 	if err != nil {
 		return fmt.Errorf("failed to render: %w", err)
 	}
+	counts := redact.Marks(content)
+	content = render.WithRedactionNote(content, format, counts)
+	defer noteRedacted(counts)
 
 	if output == "-" {
 		fmt.Print(content)
@@ -169,6 +158,23 @@ func runExport(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("Exported to: %s\n", output)
 	return nil
+}
+
+// exportContent renders the export. An HTML file is the page ccx web shows;
+// the plainer renderer serves the pieces that go into other documents.
+func exportContent(s *parser.Session, project string, opts render.ExportOptions) (string, error) {
+	page := strings.EqualFold(opts.Format, "html") && opts.Envelope != render.EnvelopeFragment
+	switch {
+	case !page || opts.Shape == render.ShapeHuman:
+		return render.Export(s, opts)
+	case opts.Shape == render.ShapeBrief || opts.Shape == "" && opts.Brief:
+		s = render.BriefSession(s)
+	case opts.Shape == render.ShapeTrace:
+		opts.IncludeAgents = false
+	}
+	var b strings.Builder
+	err := web.ExportPage(&b, s, project, web.ExportOptions{Theme: opts.Theme, Thinking: opts.IncludeThinking, Agents: opts.IncludeAgents, Answers: opts.Shape == render.ShapeExchange})
+	return b.String(), err
 }
 
 func formatToExt(format string) string {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,128 +16,100 @@ import (
 
 var doctorCmd = &cobra.Command{
 	Use:   "doctor",
-	Short: "Validate environment and configuration",
-	Long: `Check that ccx is properly configured and can access session sources.
+	Short: "Check what ccx can read and what is missing",
+	Long: `Check which agents left sessions here, and what ccx cannot show of them.
 
 Also checks that the record is whole: Claude Code's transcript
 retention (cleanupPeriodDays; the default deletes after 30 days), and
 whether every session named in prompt history still has a transcript
 on disk. A month that fell out of the store is listed with its prompt
-and session counts.`,
+and session counts.
+
+And that its costs are honest: ccx carries the vendors' list prices, a
+model that came out later has none, and doctor names it with its share
+of the tokens.`,
 	RunE: runDoctor,
 }
 
 func runDoctor(cmd *cobra.Command, args []string) error {
-	var warnings []string
-	var errors []string
+	projects, err := provider.Default().DiscoverProjects()
+	if err != nil {
+		return fmt.Errorf("the sessions could not be read: %w", err)
+	}
+	sessions, folders := map[string]int{}, map[string]int{}
+	for _, p := range projects {
+		seen := map[string]bool{}
+		for _, s := range p.Sessions {
+			sessions[s.Provider]++
+			if !seen[s.Provider] {
+				seen[s.Provider] = true
+				folders[s.Provider]++
+			}
+		}
+	}
 
-	backend := provider.Default()
-
-	fmt.Printf("[OK] Backend: %s\n", backend.ID())
-	for _, home := range backend.Homes() {
-		fmt.Printf("[OK] Source: %s\n", home)
+	var trouble []string
+	claudeHome, codexHome := config.ClaudeHome(), config.CodexHome()
+	total := 0
+	for _, agent := range []struct{ name, id, home string }{
+		{"Claude Code", "claude-code", claudeHome},
+		{"Codex", "codex", codexHome},
+		{"Grok", "grok", config.GrokHome()},
+	} {
+		n := sessions[agent.id]
+		total += n
+		state := plural(n, "session") + " in " + plural(folders[agent.id], "project")
+		if _, err := os.Stat(agent.home); err != nil {
+			state = "not on this machine" // most people have one agent, not three
+		} else if n == 0 {
+			state = "no sessions"
+		}
+		say(agent.name, tilde(agent.home), state)
+	}
+	if total == 0 {
+		trouble = append(trouble, "No sessions found. Kept somewhere else? --claude-home, --codex-home and --grok-home take a folder.")
 	}
 
 	if f := viper.ConfigFileUsed(); f != "" {
-		fmt.Printf("[OK] Config: %s\n", f)
+		say("Config", tilde(f), "")
 	} else {
-		warnings = append(warnings, "No config file found (using defaults)")
+		say("Config", "defaults", "`ccx config init` writes a file to change them")
 	}
-
-	projects, err := backend.DiscoverProjects()
-	if err != nil {
-		errors = append(errors, fmt.Sprintf("Failed to scan projects: %v", err))
-	} else {
-		totalSessions := 0
-		for _, p := range projects {
-			totalSessions += len(p.Sessions)
-		}
-		fmt.Printf("[OK] Projects: %d found (%d sessions)\n", len(projects), totalSessions)
+	if total > 0 {
+		priced, unpriced := reportPrices(projects)
+		say("Prices", strings.TrimPrefix(priced, "Prices: "), "")
+		trouble = append(trouble, unpriced...)
 	}
-
-	claudeHome := config.ClaudeHome()
 	if _, err := os.Stat(claudeHome); err == nil {
-		fmt.Printf("[OK] Claude Code home: %s\n", claudeHome)
-		if _, err := os.Stat(claudeHome + "/settings.json"); err == nil {
-			fmt.Println("[OK] Claude Code settings.json: found")
-		}
+		settings := tilde(filepath.Join(claudeHome, "settings.json"))
 		switch days, set, err := claudeRetention(claudeHome); {
 		case err != nil:
-			warnings = append(warnings, fmt.Sprintf("Claude Code settings.json unreadable, retention unknown: %v", err))
+			trouble = append(trouble, fmt.Sprintf("How long Claude Code keeps sessions is unknown, %s could not be read: %v", settings, err))
 		case !set:
-			warnings = append(warnings, fmt.Sprintf(
-				"Claude Code retention is the default: transcripts older than %d days (file mtime) are deleted. Set \"cleanupPeriodDays\" in %s to keep them",
-				days, filepath.Join(claudeHome, "settings.json")))
+			trouble = append(trouble, fmt.Sprintf("Claude Code deletes sessions after %d days. To keep them longer, set \"cleanupPeriodDays\" in %s", days, settings))
 		case days == 0:
-			warnings = append(warnings, "Claude Code cleanupPeriodDays is 0: no transcripts are written at all")
+			trouble = append(trouble, fmt.Sprintf("Claude Code saves no sessions at all: \"cleanupPeriodDays\" is 0 in %s", settings))
 		default:
-			fmt.Printf("[OK] Claude Code retention: cleanupPeriodDays=%d (user settings)\n", days)
+			say("Kept for", plural(days, "day"), "cleanupPeriodDays in "+settings)
 		}
-	} else {
-		warnings = append(warnings, fmt.Sprintf("Claude Code home not found: %s", claudeHome))
 	}
-
-	codexHome := config.CodexHome()
-	if _, err := os.Stat(codexHome); err == nil {
-		fmt.Printf("[OK] Codex home: %s\n", codexHome)
-		if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err == nil {
-			fmt.Println("[OK] Codex config.toml: found")
-		}
-		if _, err := os.Stat(filepath.Join(codexHome, "config.json")); err == nil {
-			fmt.Println("[OK] Codex config.json: found")
-		}
-		if _, err := os.Stat(filepath.Join(codexHome, "history.jsonl")); err == nil {
-			fmt.Println("[OK] Codex history.jsonl: found")
-		}
-		if info, err := os.Stat(filepath.Join(codexHome, "sessions")); err == nil && info.IsDir() {
-			fmt.Println("[OK] Codex sessions/: found")
-		}
-		if _, err := os.Stat(filepath.Join(codexHome, "session_index.jsonl")); err == nil {
-			fmt.Println("[OK] Codex session_index.jsonl: found")
-		}
-		if matches, err := filepath.Glob(filepath.Join(codexHome, "state_*.sqlite")); err == nil && len(matches) > 0 {
-			fmt.Printf("[OK] Codex state DBs: %d found\n", len(matches))
-		}
-	} else {
-		warnings = append(warnings, fmt.Sprintf("Codex home not found: %s", codexHome))
-	}
-
-	grokHome := config.GrokHome()
-	if _, err := os.Stat(grokHome); err == nil {
-		fmt.Printf("[OK] Grok home: %s\n", grokHome)
-		if info, err := os.Stat(filepath.Join(grokHome, "sessions")); err == nil && info.IsDir() {
-			fmt.Println("[OK] Grok sessions/: found")
-		}
-		if _, err := os.Stat(filepath.Join(grokHome, "config.toml")); err == nil {
-			fmt.Println("[OK] Grok config.toml: found")
-		}
-	} else {
-		warnings = append(warnings, fmt.Sprintf("Grok home not found: %s", grokHome))
-	}
-
 	// Does the store still hold what prompt history says happened?
-	prompts, _ := readPromptHistory(promptHistoryFiles(claudeHome, codexHome), "", time.Local)
-	if len(prompts) > 0 {
-		warnings = append(warnings, reportCoverage(transcriptCoverage(prompts, transcriptIDs(claudeHome, codexHome), time.Local))...)
+	if prompts, _ := readPromptHistory(promptHistoryFiles(claudeHome, codexHome), "", time.Local); len(prompts) > 0 {
+		trouble = append(trouble, reportCoverage(transcriptCoverage(prompts, transcriptIDs(claudeHome, codexHome), time.Local))...)
 	}
 
+	if len(trouble) == 0 {
+		fmt.Println("\nNothing to fix.")
+		return nil
+	}
 	fmt.Println()
-
-	for _, w := range warnings {
-		fmt.Printf("! Warning: %s\n", w)
+	for _, text := range trouble {
+		fmt.Printf("! %s\n", text)
 	}
-
-	for _, e := range errors {
-		fmt.Printf("x Error: %s\n", e)
-	}
-
-	if len(errors) > 0 {
-		return fmt.Errorf("doctor found %d error(s)", len(errors))
-	}
-
-	if len(warnings) == 0 && len(errors) == 0 {
-		fmt.Println("All checks passed!")
-	}
-
 	return nil
+}
+
+// say prints one line of the report: what, where, how it is.
+func say(what, where, state string) {
+	fmt.Println(strings.TrimRight(fmt.Sprintf("%-12s %-28s %s", what, where, state), " "))
 }

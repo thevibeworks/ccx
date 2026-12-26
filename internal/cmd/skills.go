@@ -16,7 +16,7 @@ import (
 
 var skillsCmd = &cobra.Command{
 	Use:   "skills",
-	Short: "Manage the agent skills bundled with this binary",
+	Short: "Install the agent skills that come with ccx",
 	Long: `Manage the agent skills (ccx, ccx-recap, ccx-retro) bundled
 with this binary.
 

@@ -2,9 +2,12 @@ package render
 
 import (
 	"fmt"
+	"html"
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/redact"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 // Shape selects how much of the session ends up in the export.
@@ -30,7 +33,8 @@ import (
 //
 // human     — only the human's actual turns, verbatim, numbered, with
 //
-//	compaction-replay duplicates dropped. Harness noise that
+//	compaction-replay duplicates dropped, and what they typed
+//	while the agent worked, without a number. Harness noise that
 //	masquerades as user turns (command output, task
 //	notifications, meta) is excluded. The distillation
 //	primitive: what did the human actually say?
@@ -117,6 +121,30 @@ func Export(session *parser.Session, opts ExportOptions) (string, error) {
 	}
 }
 
+// WithRedactionNote says under the title of a document how much of it was
+// replaced, so that whoever it is passed on to knows the gaps are ccx's.
+func WithRedactionNote(doc, format string, counts redact.Counts) string {
+	n := counts.Total()
+	if n == 0 {
+		return doc
+	}
+	note := fmt.Sprintf("Redacted in this document: %d (%s)", n, counts)
+	if strings.EqualFold(format, "html") {
+		note = `<p class="meta">` + html.EscapeString(note) + "</p>\n"
+		if i := strings.Index(doc, "</header>"); i >= 0 {
+			return doc[:i] + note + doc[i:]
+		}
+		if i := strings.Index(doc, "</h1>"); i >= 0 {
+			return doc[:i+len("</h1>")] + "\n" + note + doc[i+len("</h1>"):]
+		}
+		return note + doc
+	}
+	if i := strings.Index(doc, "\n\n"); i >= 0 {
+		return doc[:i+2] + note + "\n\n" + doc[i+2:]
+	}
+	return note + "\n\n" + doc
+}
+
 // TraceSession returns a copy of session with sidechain bodies dropped.
 // The parent assistant messages that dispatched those sidechains stay
 // in place so the reader can still see "here's where the agent spun
@@ -161,7 +189,7 @@ func exportExchange(session *parser.Session, opts ExportOptions) (string, error)
 	var md strings.Builder
 	md.WriteString("# Session digest: " + truncateID(session.ID, 8) + "\n\n")
 	if !session.StartTime.IsZero() {
-		md.WriteString("Started: " + session.StartTime.Format("2006-01-02 15:04") + "\n")
+		md.WriteString("Started: " + when.Stamp(session.StartTime) + "\n")
 	}
 	md.WriteString(fmt.Sprintf("Exchanges: %d\n\n", len(exchanges)))
 	md.WriteString("---\n\n")
@@ -172,7 +200,7 @@ func exportExchange(session *parser.Session, opts ExportOptions) (string, error)
 		}
 		md.WriteString(fmt.Sprintf("## exchange %d", ex.Index))
 		if !ex.Start.IsZero() {
-			md.WriteString("  ·  " + ex.Start.Format("15:04:05"))
+			md.WriteString("  ·  " + when.Clock(ex.Start))
 		}
 		if d := ex.Duration(); d > 0 {
 			md.WriteString("  ·  " + formatShortDuration(d))
@@ -182,6 +210,11 @@ func exportExchange(session *parser.Session, opts ExportOptions) (string, error)
 		// Snippet is the first line of the prompt; good enough for a
 		// digest. If you want the full text, use --shape=full|brief.
 		md.WriteString("> " + indentLines(ex.Snippet, "> ") + "\n\n")
+
+		for _, m := range ex.Interjections {
+			line, _, _ := strings.Cut(humanTurnText(m), "\n")
+			md.WriteString("While the agent worked:\n\n> " + line + "\n\n")
+		}
 
 		if reply := replies[ex.AnchorID]; reply != "" {
 			md.WriteString(reply + "\n\n")

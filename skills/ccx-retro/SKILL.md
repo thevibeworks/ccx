@@ -32,12 +32,16 @@ matching its own CLI surface.
    - turns where the user pushed back — read the actual `user_text`
      and judge with your own comprehension; there is no correction
      flag, because keyword matching lies
+   - `interjections[]` on a turn: what the human typed while the agent
+     worked, with the `step` it came in; often a correction, and it is
+     not in `user_text`
    - `interrupts` and `denials` (turn/step/stats): the human pressed
      stop or refused a tool call — the sharpest correction signal in
      the log; the denied call's evidence is marked `denied`
    - cost spikes without matching edits (spinning)
    - `warnings` (evidence gaps are findings too)
-2. **Drill.** `ccx trace --turn N` on each suspect; `ccx view
+2. **Drill.** `ccx trace --turn N --json` on each suspect, `ccx trace
+   --turn N.M --tools` for a failing step's commands and output whole; `ccx view
    <session> --at <message_id>` for the exact exchange. Reconstruct:
    what did the agent believe, what was actually true, what evidence
    was available at the time, what finally corrected it (user, test,

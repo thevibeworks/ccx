@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -18,6 +19,12 @@ import (
 // (in-memory LRU): memory wins for hot access, disk wins across
 // process restarts.
 //
+// A copy is as large as its transcript and holds the same words, so it is
+// kept only where it helps and not for long: sessions that took a while to
+// parse, up to diskCacheLimit in all, and none that nobody opened for
+// diskCacheAge. Claude Code deletes old transcripts; a copy must not be
+// where they live on.
+//
 // Storage: one gob file per source session, named by sha256(abs path).
 // Each file holds a diskCacheEntry with mtime+size metadata so reads
 // can cheaply check freshness before deserializing the whole tree.
@@ -26,9 +33,19 @@ import (
 // or a missing cache directory all fall back to live parsing. The
 // cache is an optimization, never a correctness layer.
 type diskCache struct {
-	dir string
-	mu  sync.Mutex // serializes writes to the same cache dir
+	dir   string
+	limit int64
+
+	pruning sync.Mutex
+	mu      sync.Mutex // serializes writes to the same cache dir
 }
+
+const (
+	diskCacheLimit = 1 << 30
+	diskCacheAge   = 7 * 24 * time.Hour
+	// Reading a copy back is no faster than parsing a small session.
+	diskCacheWorth = 300 * time.Millisecond
+)
 
 // diskCacheEntry is the gob envelope around a persisted session.
 // SourcePath/Mtime/Size are stored in-band so a reader can verify
@@ -63,7 +80,54 @@ func newDiskCache(dir string) (*diskCache, error) {
 	// this is a copy of them. The directory closes what older versions
 	// left open in it.
 	_ = os.Chmod(dir, 0o700)
-	return &diskCache{dir: dir}, nil
+	return &diskCache{dir: dir, limit: diskCacheLimit}, nil
+}
+
+// prune removes what nobody opened for a while, then the least recently
+// opened until the rest is within the limit. Older versions kept a copy of
+// every session they read, tens of gigabytes, and to delete that can take a
+// while: one prune at a time, and nobody waits for it. A command that ends
+// first leaves the rest to the next one.
+func (d *diskCache) prune() {
+	if !d.pruning.TryLock() {
+		return
+	}
+	defer d.pruning.Unlock()
+	entries, err := os.ReadDir(d.dir)
+	if err != nil {
+		return
+	}
+	type file struct {
+		path string
+		size int64
+		used time.Time
+	}
+	var files []file
+	var total int64
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		f := file{filepath.Join(d.dir, e.Name()), info.Size(), info.ModTime()}
+		if ext := filepath.Ext(f.path); ext != ".gob" && ext != ".tmp" {
+			continue // not ours
+		}
+		if time.Since(f.used) > diskCacheAge {
+			_ = os.Remove(f.path)
+			continue
+		}
+		files = append(files, f)
+		total += f.size
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].used.Before(files[j].used) })
+	for _, f := range files {
+		if total <= d.limit {
+			return
+		}
+		_ = os.Remove(f.path)
+		total -= f.size
+	}
 }
 
 // cachePathFor returns the gob file path where sourcePath's parsed
@@ -101,6 +165,11 @@ func (d *diskCache) get(sourcePath string, mtime time.Time, size int64) (*parser
 		_ = os.Remove(cp)
 		return nil, false
 	}
+	if entry.Session != nil && !entry.Session.Models.Current() {
+		return nil, false // its costs were worked out with other prices
+	}
+	now := time.Now()
+	_ = os.Chtimes(cp, now, now) // for prune: this one is in use
 	return entry.Session, true
 }
 
@@ -140,6 +209,7 @@ func (d *diskCache) put(sourcePath string, sess *parser.Session, mtime time.Time
 	// Atomic replace — readers see either the old file or the new one,
 	// never a partial write.
 	_ = os.Rename(tmp, cp)
+	d.prune()
 }
 
 // clear removes every entry in the cache directory. Used by tests and

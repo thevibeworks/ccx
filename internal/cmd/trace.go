@@ -10,15 +10,16 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/thevibeworks/ccx/internal/catalog"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/redact"
+	"github.com/thevibeworks/ccx/internal/render"
 	"github.com/thevibeworks/ccx/internal/trace"
 )
 
 var traceCmd = &cobra.Command{
 	Use:   "trace [session]",
-	Short: "Show what the agent did: turn/step outline with drill-down",
+	Short: "What the agent did, step by step",
 	Long: `Deterministic factual record of a coding-agent session.
 
 Default output is the outline: every turn (user intent) broken into
@@ -29,9 +30,15 @@ monster sessions.
 Drill down from there:
   ccx trace                     Outline of the latest workspace session
   ccx trace e38536              Outline of a specific session
-  ccx trace --json              Outline as JSON (for skills/scripts)
-  ccx trace --turn 133          Full evidence for one turn (JSON)
+  ccx trace --turn 133          One turn: every word, a line per call
+  ccx trace --turn 133.9        One step of it
+  ccx trace --turn 133.9 --tools
+                                What exactly was run: each call's input
+                                and output, whole
   ccx trace --full              Complete trace bundle (JSON, large)
+
+Output is text. --json gives the outline, the turn or the calls as JSON
+(for skills and scripts).
 
 The trace records facts only. Interpretation — what mattered, what
 went wrong, what to learn — is the job of the /recap and /retro
@@ -45,7 +52,8 @@ var (
 	traceProject string
 	traceAll     bool
 	traceJSON    bool
-	traceTurn    int
+	traceTurn    string
+	traceTools   bool
 	traceFull    bool
 	traceWidth   int
 	traceRepo    string
@@ -59,22 +67,30 @@ func addTraceFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&traceOutput, "output", "o", "", "output file (default: stdout)")
 	cmd.Flags().StringVarP(&traceProject, "project", "p", "", "project name")
 	cmd.Flags().BoolVar(&traceAll, "all", false, "search across all projects")
-	cmd.Flags().BoolVar(&traceJSON, "json", false, "outline as JSON")
-	cmd.Flags().IntVar(&traceTurn, "turn", 0, "full evidence for one turn (JSON)")
+	cmd.Flags().BoolVar(&traceJSON, "json", false, "JSON instead of text")
+	cmd.Flags().StringVar(&traceTurn, "turn", "", "one turn (3) or one step (3.4)")
+	cmd.Flags().BoolVar(&traceTools, "tools", false, "with --turn: every tool call's input and output, whole")
 	cmd.Flags().BoolVar(&traceFull, "full", false, "complete trace bundle (JSON)")
 	cmd.Flags().IntVar(&traceWidth, "width", trace.DefaultHeadlineWidth, "outline headline width in runes (0 = untruncated)")
 	cmd.Flags().StringVar(&traceRepo, "repo", "", "git repository for commit correlation (default: session cwd, then current directory)")
 }
 
 func runTrace(cmd *cobra.Command, args []string) error {
+	var at trace.Address
+	if traceTurn != "" {
+		var err error
+		if at, err = trace.ParseAddress(traceTurn); err != nil {
+			return err
+		}
+	} else if traceTools {
+		return fmt.Errorf("--tools needs --turn: a turn (3) or a step (3.4)")
+	}
+
 	backend := provider.Default()
 
-	session, err := resolveTraceSession(backend, args)
+	session, err := sessionFor(backend, args, traceProject, traceAll)
 	if err != nil {
 		return err
-	}
-	if session == nil {
-		return fmt.Errorf("no session found")
 	}
 
 	fullSession, err := backend.ParseSession(session.FilePath)
@@ -82,6 +98,9 @@ func runTrace(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("parse: %w", err)
 	}
 
+	// Before the analysis, which shortens what it keeps: half a key would
+	// match no rule.
+	fullSession = redactor().Session(fullSession, redact.Parts{Results: traceTools})
 	result := trace.Analyze(fullSession)
 
 	repoDir, resolvedFrom, gitRootWarnings := findGitRootForSession(fullSession)
@@ -104,6 +123,9 @@ func runTrace(cmd *cobra.Command, args []string) error {
 				Message: err.Error(),
 			})
 			fmt.Fprintf(os.Stderr, "warning: git correlation failed: %v\n", err)
+		}
+		for i := range result.Git.Commits {
+			result.Git.Commits[i].Subject = redactor().Text(result.Git.Commits[i].Subject)
 		}
 		// Workspace docs are analyst context, only worth carrying in
 		// the full bundle.
@@ -139,10 +161,17 @@ func runTrace(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	output, err := renderTrace(result)
+	output, err := renderTrace(result, at)
 	if err != nil {
 		return err
 	}
+	return emitTrace(output)
+}
+
+// emitTrace is the one way out: whatever trace prints, text or JSON, to
+// the terminal or a file, passes here.
+func emitTrace(output []byte) error {
+	defer noteRedacted(redact.Marks(string(output)))
 
 	if traceOutput != "" {
 		dir := filepath.Dir(traceOutput)
@@ -161,71 +190,58 @@ func runTrace(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func renderTrace(result *trace.TraceResult) ([]byte, error) {
+func renderTrace(result *trace.TraceResult, at trace.Address) ([]byte, error) {
 	switch {
-	case traceTurn > 0:
-		return renderTurnJSON(result, traceTurn)
+	case traceTools:
+		calls, err := trace.BuildCalls(result, at)
+		if err != nil {
+			return nil, err
+		}
+		if traceJSON {
+			return json.MarshalIndent(calls, "", "  ")
+		}
+		return []byte(render.CallsText(calls)), nil
+	case at.Turn > 0 && traceJSON:
+		return renderTurnJSON(result, at)
+	case at.Turn > 0:
+		text, err := trace.RenderTurnText(result, at)
+		return []byte(text), err
 	case traceFull:
 		return json.MarshalIndent(result, "", "  ")
 	case traceJSON:
 		return json.MarshalIndent(trace.BuildOutline(result, traceWidth), "", "  ")
 	default:
-		return []byte(trace.RenderOutlineText(trace.BuildOutline(result, traceWidth))), nil
+		return []byte(trace.RenderOutlineText(trace.BuildOutline(result, traceWidth), outlinePaint())), nil
 	}
 }
 
-// renderTurnJSON emits one turn with full step evidence, plus the full
-// sidechain entries the turn references (steps only carry light refs).
-func renderTurnJSON(result *trace.TraceResult, index int) ([]byte, error) {
-	for _, turn := range result.Turns {
-		if turn.Index != index {
-			continue
-		}
-		referenced := make(map[string]bool)
-		for _, step := range turn.Steps {
-			for _, sc := range step.Sidechains {
-				referenced[sc.AgentID] = true
-			}
-		}
-		var sidechains []trace.Sidechain
-		for _, sc := range result.Sidechains {
-			if referenced[sc.AgentID] {
-				sidechains = append(sidechains, sc)
-			}
-		}
-		return json.MarshalIndent(map[string]any{
-			"kind":       "ccx.turn.v1",
-			"session":    result.Session,
-			"turn":       turn,
-			"sidechains": sidechains,
-			"warnings":   result.Warnings,
-		}, "", "  ")
-	}
-	return nil, fmt.Errorf("turn %d not found (session has %d turns; run `ccx trace` for the outline)", index, len(result.Turns))
-}
-
-func resolveTraceSession(backend provider.Backend, args []string) (*parser.Session, error) {
-	if len(args) == 0 {
-		session, err := latestTraceSession(backend, traceAll)
-		if err != nil {
-			return nil, fmt.Errorf("session: %w", err)
-		}
-		return session, nil
-	}
-
-	projectName, sessionID := parseSessionArg(args[0])
-	if traceProject != "" {
-		projectName = traceProject
-	}
-	query, err := sessionLookupQuery(projectName, traceAll)
+// renderTurnJSON emits one turn (or one step of it) with full step
+// evidence, plus the full sidechain entries it references (steps only
+// carry light refs).
+func renderTurnJSON(result *trace.TraceResult, at trace.Address) ([]byte, error) {
+	turn, err := result.Select(at)
 	if err != nil {
 		return nil, err
 	}
-	session, err := resolveSessionInQuery(backend, query, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("session: %w", err)
+	referenced := make(map[string]bool)
+	for _, step := range turn.Steps {
+		for _, sc := range step.Sidechains {
+			referenced[sc.AgentID] = true
+		}
 	}
-	return session, nil
+	var sidechains []trace.Sidechain
+	for _, sc := range result.Sidechains {
+		if referenced[sc.AgentID] {
+			sidechains = append(sidechains, sc)
+		}
+	}
+	return json.MarshalIndent(map[string]any{
+		"kind":       "ccx.turn.v1",
+		"session":    result.Session,
+		"turn":       turn,
+		"sidechains": sidechains,
+		"warnings":   result.Warnings,
+	}, "", "  ")
 }
 
 // findGitRootForSession resolves the repo for git correlation: the
@@ -270,30 +286,4 @@ func findGitRootFrom(dir string) string {
 		return ""
 	}
 	return filepath.Clean(strings.TrimSpace(string(out)))
-}
-
-func latestTraceSession(backend provider.Backend, all bool) (*parser.Session, error) {
-	query := catalog.SessionQuery{
-		Sort:  catalog.SortTime,
-		Limit: 1,
-	}
-	if all {
-		query.Scope = catalog.ScopeAll
-	} else {
-		current, err := currentWorkspaceQuery()
-		if err != nil {
-			return nil, err
-		}
-		query.Scope = current.Scope
-		query.WorkspacePath = current.WorkspacePath
-	}
-
-	sessions, err := backend.ListSessions(query)
-	if err != nil {
-		return nil, err
-	}
-	if len(sessions) == 0 {
-		return nil, fmt.Errorf("no sessions found")
-	}
-	return sessions[0], nil
 }

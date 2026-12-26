@@ -181,6 +181,23 @@ func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, e
 	return nil, nil
 }
 
+// FindSessionFiles finds a session by the name of its directory.
+func (b *Backend) FindSessionFiles(prefix string) []parser.SessionFile {
+	dirs, err := filepath.Glob(filepath.Join(globEscape(b.sessionsDir), "*", prefix+"*", "chat_history.jsonl"))
+	if err != nil {
+		return nil
+	}
+	found := make([]parser.SessionFile, 0, len(dirs))
+	for _, file := range dirs {
+		found = append(found, parser.SessionFile{ID: filepath.Base(filepath.Dir(file)), Path: file})
+	}
+	return found
+}
+
+func globEscape(dir string) string {
+	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(dir)
+}
+
 // ParseSession full-parses a session from its chat_history.jsonl path
 // (the FilePath quickSession hands out).
 func (b *Backend) ParseSession(filePath string) (*parser.Session, error) {
@@ -276,6 +293,7 @@ func quickSession(sessionDir string) (*parser.Session, error) {
 		GitBranch: summary.HeadBranch,
 		Stats: parser.SessionStats{
 			MessageCount: summary.NumChatMessages,
+			Uncounted:    true,
 		},
 	}, nil
 }
@@ -314,6 +332,8 @@ func parseChatHistory(filePath string, session *parser.Session, promptTimes []ti
 		userSeen  = 0
 	)
 
+	tools := map[string]string{} // call id -> tool, for its result
+
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 10*1024*1024)
 	lineNum := 0
@@ -335,11 +355,25 @@ func parseChatHistory(filePath string, session *parser.Session, promptTimes []ti
 			))
 
 		case "user":
+			text := extractUserQuery(decodeContentText(line.Content))
+			kind, harness := parser.ClassifyUserText(text)
+			if strings.HasPrefix(strings.TrimSpace(text), "<user_info>") { // the envelope without a query in it
+				kind, harness = parser.KindMeta, true
+			}
+			if harness {
+				// Grok opens with its environment, rules and skills in
+				// user lines of their own. Nobody typed them, and the
+				// prompt history does not have them either.
+				messages = append(messages, newMessage(
+					fmt.Sprintf("grok-user-%d", lineNum), "user", kind, currentTS, model,
+					parser.ContentBlock{Type: "text", Text: text},
+				))
+				continue
+			}
 			if userSeen < len(promptTimes) {
 				currentTS = promptTimes[userSeen]
 			}
 			userSeen++
-			text := extractUserQuery(decodeContentText(line.Content))
 			stats.MessageCount++
 			stats.UserPrompts++
 			messages = append(messages, newMessage(
@@ -354,11 +388,12 @@ func parseChatHistory(filePath string, session *parser.Session, promptTimes []ti
 			}
 			for _, call := range line.ToolCalls {
 				stats.ToolCalls++
+				tools[call.ID] = normalizeToolName(call.Name)
 				blocks = append(blocks, parser.ContentBlock{
 					Type:      "tool_use",
 					ToolID:    call.ID,
-					ToolName:  normalizeToolName(call.Name),
-					ToolInput: decodeArguments(call.Arguments),
+					ToolName:  tools[call.ID],
+					ToolInput: normalizeInput(decodeArguments(call.Arguments)),
 				})
 			}
 			if len(blocks) == 0 {
@@ -381,12 +416,15 @@ func parseChatHistory(filePath string, session *parser.Session, promptTimes []ti
 			}
 
 		case "tool_result":
+			text := decodeContentText(line.Content)
 			messages = append(messages, newMessage(
 				fmt.Sprintf("grok-result-%d", lineNum), "user", parser.KindToolResult, currentTS, model,
 				parser.ContentBlock{
-					Type:   "tool_result",
-					ToolID: line.ToolCallID,
-					Text:   decodeContentText(line.Content),
+					Type:       "tool_result",
+					ToolName:   tools[line.ToolCallID],
+					ToolID:     line.ToolCallID,
+					ToolResult: text,
+					IsError:    callFailed(tools[line.ToolCallID], text),
 				},
 			))
 		}
@@ -465,15 +503,48 @@ func normalizeToolName(name string) string {
 		return "Bash"
 	case "read_file":
 		return "Read"
-	case "edit_file":
+	case "edit_file", "search_replace":
 		return "Edit"
-	case "create_file", "write_file":
+	case "create_file", "write_file", "write":
 		return "Write"
+	case "grep":
+		return "Grep"
+	case "list_dir":
+		return "LS"
+	case "web_fetch":
+		return "WebFetch"
 	case "todo_write":
 		return "TodoWrite"
 	default:
 		return name
 	}
+}
+
+// normalizeInput puts the path of a read under file_path, where every
+// consumer looks for it.
+func normalizeInput(input any) any {
+	m, ok := input.(map[string]any)
+	if !ok {
+		return input
+	}
+	if p, ok := m["target_file"]; ok {
+		m["file_path"] = p
+		delete(m, "target_file")
+	}
+	return m
+}
+
+// callFailed reads what grok writes instead of an error flag: a command's
+// output opens with "exit: N", a file tool's refusal with "Error: ".
+func callFailed(tool, output string) bool {
+	switch tool {
+	case "Bash":
+		code, ok := strings.CutPrefix(output, "exit: ")
+		return ok && !strings.HasPrefix(code, "0")
+	case "Read", "Edit", "Write", "Grep", "LS":
+		return strings.HasPrefix(output, "Error: ")
+	}
+	return false
 }
 
 // promptTimestamps returns the timestamps of this session's prompts,

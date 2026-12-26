@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 func truncateIDOrg(id string, n int) string {
@@ -18,11 +19,11 @@ func exportOrg(session *parser.Session, opts ExportOptions) (string, error) {
 	var b strings.Builder
 
 	b.WriteString(fmt.Sprintf("#+TITLE: Session %s\n", truncateIDOrg(session.ID, 8)))
-	b.WriteString(fmt.Sprintf("#+DATE: %s\n", session.StartTime.Format("2006-01-02")))
+	b.WriteString(fmt.Sprintf("#+DATE: %s\n", when.Day(session.StartTime)))
 	b.WriteString("#+OPTIONS: toc:2 num:nil\n\n")
 
 	b.WriteString("* Session Metadata\n")
-	b.WriteString(fmt.Sprintf("- Started: %s\n", session.StartTime.Format("2006-01-02 15:04")))
+	b.WriteString(fmt.Sprintf("- Started: %s\n", when.Stamp(session.StartTime)))
 	b.WriteString(fmt.Sprintf("- Messages: %d\n", session.Stats.MessageCount))
 	b.WriteString(fmt.Sprintf("- Tool Calls: %d\n", session.Stats.ToolCalls))
 	if session.Stats.Continuations > 0 {
@@ -45,7 +46,7 @@ func renderOrgMessage(b *strings.Builder, msg *parser.Message, level int, opts E
 	}
 
 	stars := strings.Repeat("*", level)
-	ts := msg.Timestamp.Format("[2006-01-02 Mon 15:04]")
+	ts := when.Org(msg.Timestamp)
 
 	if msg.IsCompacted {
 		b.WriteString(fmt.Sprintf("%s ═══ COMPACTED ═══\n", stars))
@@ -55,17 +56,24 @@ func renderOrgMessage(b *strings.Builder, msg *parser.Message, level int, opts E
 				b.WriteString("\n\n")
 			}
 		}
+		for _, child := range msg.Children {
+			renderOrgMessage(b, child, level+1, opts)
+		}
 		return
 	}
 
 	switch msg.Type {
 	case "user":
-		b.WriteString(fmt.Sprintf("%s USER %s\n", stars, ts))
+		who := "USER"
+		if msg.Kind == parser.KindInterjection {
+			who += ", while the agent worked"
+		}
+		b.WriteString(fmt.Sprintf("%s %s %s\n", stars, who, ts))
 	case "assistant":
 		b.WriteString(fmt.Sprintf("%s ASSISTANT %s\n", stars, ts))
 	}
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		renderOrgBlock(b, block, level, opts)
 	}
 
@@ -118,7 +126,7 @@ func renderOrgBlock(b *strings.Builder, block parser.ContentBlock, level int, op
 		}
 
 	case "image":
-		b.WriteString(fmt.Sprintf("[[data:%s;base64,%s]]\n\n", block.MediaType, block.ImageData[:20]+"..."))
+		b.WriteString(fmt.Sprintf("[[data:%s;base64,%s]]\n\n", block.MediaType, truncateIDOrg(block.ImageData, 20)+"..."))
 	}
 }
 

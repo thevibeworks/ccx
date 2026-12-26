@@ -1,0 +1,4 @@
+/* Both faces are variable (200 to 800) and hold Latin; other scripts fall
+   through to the system's. SIL Open Font License, fonts/OFL.txt. */
+@font-face { font-family: "Atkinson Hyperlegible Next"; src: url(fonts/sans.woff2?v=1) format("woff2"); font-weight: 200 800; font-display: block; }
+@font-face { font-family: "Atkinson Hyperlegible Mono"; src: url(fonts/mono.woff2?v=1) format("woff2"); font-weight: 200 800; font-display: block; }

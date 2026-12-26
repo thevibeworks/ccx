@@ -19,7 +19,7 @@ let toastTimer;
 function toast(msg) {
   const n = $('#toast'); if (!n) return;
   n.textContent = msg; n.classList.add('on');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => n.classList.remove('on'), 1600);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => n.classList.remove('on'), Math.max(1600, msg.length * 70));
 }
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); }
@@ -118,7 +118,9 @@ document.addEventListener('keydown', e => {
     if ($('#keys').open) return;
     if (closeMenu()) return;
     if (document.body.classList.contains('outline-open')) { document.body.classList.remove('outline-open'); return; }
-    if (typing(e)) { e.target.blur(); if (e.target.id !== 'find') return; }
+    // Left alone, the browser empties a search field here and tells nobody:
+    // the results would stand under an empty query.
+    if (typing(e)) { e.preventDefault(); e.target.blur(); if (e.target.id !== 'find') return; }
     if (keys.Escape) keys.Escape(e);
     return;
   }
@@ -208,6 +210,7 @@ if (rows) {
 const search = $('#search');
 if (search) {
   const q = $('#q'), out = $('#results'), state = $('#search-state');
+  const num = x => x.toLocaleString();
   let stop, timer;
   const escHTML = s => { const n = el('i'); n.textContent = s; return n.innerHTML; };
   const lit = (s, words) => {
@@ -218,22 +221,24 @@ if (search) {
     const n = el('article', 'result');
     let html = '<div class="result-head"><a href="' + escHTML(r.url) + '">' + lit(r.summary || t('untitled'), words) + '</a><small>' + escHTML(r.project || '') + '</small><span class="n">' + escHTML(r.time || '') + '</span></div>';
     const base = r.url.split('?')[0];
-    for (const h of r.hits || []) html += '<a class="hit" href="' + escHTML(base + '?turn=' + encodeURIComponent(h.turn) + '&find=' + encodeURIComponent(words) + (h.message_id ? '#msg-' + h.message_id : '')) + '"><span class="n">' + escHTML(/^c/.test(h.turn) ? '' : h.turn) + '</span><em>' + escHTML(t('hit_' + h.kind)) + '</em>' + lit(h.text, words) + '</a>';
+    for (const h of r.hits || []) html += '<a class="hit" href="' + escHTML(base + '?turn=' + encodeURIComponent(h.turn) + '&find=' + encodeURIComponent(words) + (h.message_id ? '#msg-' + h.message_id : '')) + '"><span class="n">' + escHTML(/^c/.test(h.turn) ? '' : h.turn) + '</span><em' + (h.kind === 'ask' ? ' class="you"' : '') + '>' + escHTML(t('hit_' + h.kind)) + '</em>' + lit(h.text, words) + '</a>';
     if (r.hits && r.hit_count > r.hits.length) html += '<a class="hit" href="' + escHTML(base + '?find=' + encodeURIComponent(words)) + '">' + escHTML(t('more_hits', r.hit_count - r.hits.length)) + '</a>';
     n.innerHTML = html;
     return n;
   }
-  // Workspaces and documents whose name or text matches sit beside the
-  // sessions: they answer a different question and must not bury them.
-  function beside(r, words) {
+  // Workspaces and documents whose name or text matches stand above the
+  // sessions, a few of each: they answer a different question and must not
+  // bury them.
+  function byName(r, words) {
     const box = $(r.type === 'project' ? '#found-places' : '#found-memory'), ul = $('ul', box);
     const li = el('li'); li.title = r.snippet || '';
     li.innerHTML = '<a href="' + escHTML(r.url) + '"><span class="t">' + lit(r.summary, words) + ' <small>' + escHTML(r.project || '') + '</small></span></a>';
     ul.append(li); box.hidden = false; $('.n', box).textContent = ul.children.length;
-    if (ul.children.length === 13) { const b = el('button', 'more', t('show_all')); b.type = 'button'; b.onclick = e => { e.stopPropagation(); ul.classList.add('all'); b.remove(); }; box.append(b); }
+    if (ul.children.length === 5) { const b = el('button', 'more', t('show_all')); b.type = 'button'; b.onclick = e => { e.stopPropagation(); ul.classList.add('all'); b.remove(); }; box.append(b); }
   }
   async function run() {
     if (stop) stop.abort();
+    stop = null;
     const text = q.value.trim(); out.textContent = '';
     for (const id of ['#found-places', '#found-memory']) { const x = $(id); x.hidden = true; $('ul', x).textContent = ''; $('ul', x).className = 'refs'; $$('.more', x).forEach(b => b.remove()); }
     history.replaceState(null, '', text ? '/search?q=' + encodeURIComponent(text) : '/search');
@@ -241,10 +246,11 @@ if (search) {
     const words = text.replace(/^(cc|cx|gx|claude|claude-code|codex|grok):\s*/i, '').toLowerCase();
     stop = new AbortController();
     const mine = stop;
-    let found = 0; state.textContent = t('searching');
+    const cards = new Map(); let p = null; state.textContent = t('searching');
+    const stopped = () => p ? t('search_stopped', num(p.searched), num(p.total), num(cards.size)) : t('failed');
     try {
       const r = await fetch('/api/search?stream=1&q=' + encodeURIComponent(text), { signal: mine.signal });
-      const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '', p = null;
+      const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -254,25 +260,27 @@ if (search) {
           if (!line) continue;
           const m = JSON.parse(line);
           if (m.progress) p = m.progress;
-          if (m.result && (m.result.type === 'project' || m.result.type === 'memory')) beside(m.result, words);
+          if (m.result && (m.result.type === 'project' || m.result.type === 'memory')) byName(m.result, words);
           else if (m.result) {
-            found++;
-            // Newest first, whatever order the readers finished in.
-            const rank = m.order;
-            const n = card(m.result, words); n.dataset.rank = rank;
+            // Newest first, whatever order the readers finished in. A session
+            // found by its title comes again, with its contents, once read.
+            const rank = m.order, now = card(m.result, words), had = cards.get(rank);
+            now.dataset.rank = rank; cards.set(rank, now);
+            if (had) { had.replaceWith(now); continue; }
             let after = out.lastElementChild;
             while (after && +after.dataset.rank > rank) after = after.previousElementSibling;
-            if (after) after.after(n); else out.prepend(n);
+            if (after) after.after(now); else out.prepend(now);
           }
         }
-        if (p) state.textContent = p.searched < p.total ? t('search_progress', found.toLocaleString(), p.searched.toLocaleString(), p.total.toLocaleString()) : t('search_done', found.toLocaleString(), p.total.toLocaleString());
+        if (p) state.textContent = p.searched < p.total ? t('search_progress', num(p.searched), num(p.total), num(cards.size)) : t('search_done', num(cards.size), num(p.total));
       }
-      if (!p) state.textContent = t('search_done', found, 0);
-    } catch (e) { if (e.name !== 'AbortError') state.textContent = t('failed'); }
+      if (!p || p.searched < p.total) state.textContent = stopped();
+    } catch { if (mine === stop) state.textContent = stopped(); }
   }
   q.oninput = () => { clearTimeout(timer); timer = setTimeout(run, 300); };
-  $('form', search).onsubmit = e => { e.preventDefault(); clearTimeout(timer); run(); };
-  if (q.value) run(); else q.focus();
+  q.form.onsubmit = e => { e.preventDefault(); clearTimeout(timer); run(); };
+  q.focus(); q.setSelectionRange(q.value.length, q.value.length);
+  if (q.value) run();
   bind('/', 'key_search', focusOn('#q'));
   keys.Escape = () => { if (stop) stop.abort(); };
 }
@@ -318,7 +326,15 @@ if (reading) {
     const top = reading.getBoundingClientRect().top + Math.min(140, reading.clientHeight / 4);
     let turn = null, step = null;
     for (const s of $$('.turn', turnsBox)) { if (s.getBoundingClientRect().top <= top) turn = s; else break; }
-    if (atEnd()) { const all = $$('.turn', turnsBox); turn = all[all.length - 1] || turn; const st = turn && $$(':scope > .step', turn).filter(s => s.offsetParent); return st && st.length ? st[st.length - 1] : turn; }
+    if (atEnd()) {
+      // The end cannot scroll far enough to bring every step to the top, so
+      // the step a link led to stays the place for as long as it is in view.
+      let aim = $('.step.at', turnsBox);
+      while (aim && aim.parentElement.closest('.step')) aim = aim.parentElement.closest('.step');
+      const r = aim && aim.offsetParent && aim.getBoundingClientRect(), box = reading.getBoundingClientRect();
+      if (r && r.bottom > box.top && r.top < box.bottom) return aim;
+      const all = $$('.turn', turnsBox); turn = all[all.length - 1] || turn; const st = turn && $$(':scope > .step', turn).filter(s => s.offsetParent); return st && st.length ? st[st.length - 1] : turn;
+    }
     turn = turn || $('.turn', turnsBox);
     if (turn) for (const s of $$(':scope > .step', turn)) { if (s.offsetParent && s.getBoundingClientRect().top <= top) step = s; }
     return step || turn;
@@ -361,11 +377,14 @@ if (reading) {
     });
   }, { passive: true });
   addEventListener('resize', drawTape);
+  // Opening a step moves everything below it without a scroll.
+  new ResizeObserver(() => { if (performance.now() > quiet) paint(place()); }).observe(turnsBox);
 
   function land(n) {
     if (!n) return;
     quiet = performance.now() + 250; // the scroll this causes must not re-aim the outline
-    if (n.classList.contains('step') && !n.offsetParent) setRead('all');
+    // Under "Answers" a step is hidden, or shows only what the human typed into it.
+    if (n.classList.contains('step') && !(n.offsetParent && [...n.children].some(x => x.offsetParent && !x.classList.contains('stepped')))) setRead('all');
     n.scrollIntoView({ block: 'start' });
     const own = n.closest('.step, .turn');
     if (own && turnsBox.contains(own)) { let top = own; while (top.parentElement.closest('.step')) top = top.parentElement.closest('.step'); paint(top); }
@@ -384,6 +403,10 @@ if (reading) {
       if (!holder) return false;
       await Promise.all($$(':scope > .work, :scope > .agent', holder).map(open));
       n = document.getElementById(id) || holder;
+    }
+    if (!n) { // a digest holds the last step of a turn, not every one
+      const turn = /^step-([^.]+)\./.exec(id);
+      n = turn && document.getElementById('turn-' + turn[1]);
     }
     if (!n) return false;
     await reveal(n);
@@ -448,7 +471,7 @@ if (reading) {
     shown().forEach((h, i) => {
       const a = el('a', 'hit'); a.href = '#' + (h.message_id ? 'msg-' + h.message_id : 'turn-' + h.turn);
       const p = h.text.toLowerCase().indexOf(words);
-      a.append(el('span', 'n', /^c/.test(h.turn) ? '' : h.turn), el('em', '', t('hit_' + h.kind)));
+      a.append(el('span', 'n', /^c/.test(h.turn) ? '' : h.turn), el('em', h.kind === 'ask' ? 'you' : '', t('hit_' + h.kind)));
       if (p >= 0) a.append(h.text.slice(0, p), el('mark', '', h.text.slice(p, p + words.length)), h.text.slice(p + words.length)); else a.append(h.text);
       a.onclick = e => { e.preventDefault(); e.stopPropagation(); goHit(i); };
       hitsBox.append(a);
@@ -531,7 +554,7 @@ if (reading) {
   /* a live session grows in place */
   // The column ends in empty space so that the last turn can sit at the
   // top of the window. The end is where the words end, not the space.
-  const endTop = () => turnsBox.getBoundingClientRect().bottom - reading.getBoundingClientRect().top + reading.scrollTop - reading.clientHeight + 40;
+  const endTop = () => ($('.go-on') || turnsBox).getBoundingClientRect().bottom - reading.getBoundingClientRect().top + reading.scrollTop - reading.clientHeight + 40;
   const atEnd = () => reading.scrollTop > endTop() - 120;
   function toEnd() { reading.scrollTop = Math.max(0, endTop()); }
   const pill = $('#new-turns');
@@ -581,11 +604,11 @@ if (reading) {
     land(all[Math.max(0, Math.min(all.length - 1, next))]);
   };
   const works = () => { const n = at && at.closest('.turn'); return n ? $$('.turn > .step > details', n) : []; };
-  bind('j', 'key_next_turn', step('.turn', 1));
-  bind('k', 'key_prev_turn', step('.turn', -1));
-  bind('J', 'key_next_step', step('.turn > .step', 1));
-  bind('K', 'key_prev_step', step('.turn > .step', -1));
-  bind('Enter', 'key_open_step', () => { const d = at && $(':scope > .work', at); if (!d) return false; d.open = !d.open; });
+  bind('j', 'key_next_step', step('.turn > .step', 1));
+  bind('k', 'key_prev_step', step('.turn > .step', -1));
+  bind('J', 'key_next_turn', step('.turn', 1));
+  bind('K', 'key_prev_turn', step('.turn', -1));
+  bind('Enter', 'key_open_step', () => { const w = at ? $$(':scope > .work', at) : [], on = w.some(d => !d.open); if (!w.length) return false; w.forEach(d => { d.open = on; }); });
   bind('o z', 'key_open_turn', () => { const w = works(), on = w.some(d => !d.open); w.forEach(d => { d.open = on; }); });
   bind('t', 'key_thinking', () => { const n = $$('details.think', turnsBox), on = n.some(d => !d.open); n.forEach(d => { d.open = on; }); if (!n.length) toast(t('no_thinking')); });
   bind('b', 'key_answers', () => setRead(root.classList.contains('answers') ? 'all' : 'answers'));
@@ -603,8 +626,17 @@ if (reading) {
   bind('[', 'key_outline', () => { acts.outline(); drawTape(); });
   keys.Escape = () => { if (words) { clearFind(); return; } if (!evidence.hidden) acts.details(); };
 
-  /* the first position: the link's, then the last one read, then the
-     newest ask of a finished run or the end of a live one */
+  /* Where the reader stopped, by address, so it holds when the session
+     has grown. The tab keeps the exact place for a reload. */
+  const places = () => { try { return JSON.parse(store.get('ccx-places')) || {}; } catch { return {}; } };
+  if (page) addEventListener('pagehide', () => {
+    const all = places(), n = at || place(); delete all[page.id];
+    if (n && reading.scrollTop > 240) all[page.id] = n.dataset.key;
+    store.set('ccx-places', JSON.stringify(Object.fromEntries(Object.entries(all).slice(-200))));
+  });
+
+  /* the first position: the link's, then the last one read, then the end of
+     a live run or the beginning of a finished one */
   (async function begin() {
     if (page && page.openWork) $$('.work', turnsBox).slice(-20).forEach(open);
     const hash = decodeURIComponent(location.hash.slice(1));
@@ -614,9 +646,9 @@ if (reading) {
     if (words) { goHit(0); return; }
     let saved = null; try { saved = page && sessionStorage.getItem(key); } catch { /* blocked */ }
     if (saved != null) { reading.scrollTop = +saved; paint(place()); return; }
-    const turns = $$('.turn', turnsBox);
     if (page && page.live) { toEnd(); paint(place()); return; }
-    if (page && turns.length > 1) { land(turns[turns.length - 1]); return; }
+    const left = page && places()[page.id];
+    if (left && await goTo((left.includes('.') ? 'step-' : 'turn-') + left, left)) { toast(t('left_at', left)); return; }
     paint(place());
   })();
   addEventListener('hashchange', () => goTo(decodeURIComponent(location.hash.slice(1))));

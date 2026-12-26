@@ -134,7 +134,7 @@ func ProfileSession(s *parser.Session) *SessionProfile {
 	}
 	p.ID = s.ID
 	p.Provider = s.Provider
-	p.Summary = s.Summary
+	p.Summary = s.Label()
 	p.Start = s.StartTime
 	p.End = s.EndTime
 
@@ -142,7 +142,7 @@ func ProfileSession(s *parser.Session) *SessionProfile {
 		if msg.UUID != "" {
 			p.uuids[msg.UUID] = struct{}{}
 		}
-		if msg.Kind == parser.KindUserPrompt || msg.Kind == parser.KindAssistant {
+		if msg.Kind == parser.KindUserPrompt || msg.Kind == parser.KindInterjection || msg.Kind == parser.KindAssistant {
 			for _, b := range msg.Content {
 				if b.Type != "text" && b.Type != "thinking" {
 					continue

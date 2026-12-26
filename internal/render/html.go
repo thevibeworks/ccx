@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 func truncateID(id string, n int) string {
@@ -38,7 +39,7 @@ func exportHTML(session *parser.Session, opts ExportOptions) (string, error) {
 		b.WriteString("<header>\n")
 		b.WriteString(fmt.Sprintf("<h1>Session: %s</h1>\n", html.EscapeString(truncateID(session.ID, 8))))
 		b.WriteString(fmt.Sprintf("<p class=\"meta\">Started: %s | Messages: %d | Tools: %d</p>\n",
-			session.StartTime.Format("2006-01-02 15:04"),
+			when.Stamp(session.StartTime),
 			session.Stats.MessageCount, session.Stats.ToolCalls))
 		b.WriteString("</header>\n")
 	}
@@ -76,6 +77,9 @@ func renderHTMLMessage(b *strings.Builder, msg *parser.Message, depth int, opts 
 			}
 		}
 		b.WriteString("</div>\n</div>\n")
+		for _, child := range msg.Children {
+			renderHTMLMessage(b, child, depth+1, opts)
+		}
 		return
 	}
 
@@ -85,11 +89,15 @@ func renderHTMLMessage(b *strings.Builder, msg *parser.Message, depth int, opts 
 	}
 
 	b.WriteString(fmt.Sprintf("<div class=\"%s\">\n", class))
+	who := strings.ToUpper(msg.Type)
+	if msg.Kind == parser.KindInterjection {
+		who += ", while the agent worked"
+	}
 	b.WriteString(fmt.Sprintf("<div class=\"message-header %s-header\">[%s] %s</div>\n",
-		msg.Type, strings.ToUpper(msg.Type), msg.Timestamp.Format("15:04:05")))
+		msg.Type, who, when.Clock(msg.Timestamp)))
 	b.WriteString("<div class=\"message-content\">\n")
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		renderHTMLBlock(b, block, opts)
 	}
 
@@ -156,27 +164,30 @@ func formatToolInput(input any) string {
 	switch v := input.(type) {
 	case map[string]any:
 		var lines []string
-		for key, val := range v {
-			lines = append(lines, fmt.Sprintf("%s: %v", key, val))
+		for _, key := range inputKeys(v) {
+			text, isText := v[key].(string)
+			if !isText {
+				text = compactJSON(v[key])
+			}
+			lines = append(lines, key+": "+text)
 		}
 		return strings.Join(lines, "\n")
 	case string:
 		return v
 	default:
-		return fmt.Sprintf("%v", v)
+		return compactJSON(v)
 	}
 }
 
+// maxExportedResult bounds one tool result in an export.
+const maxExportedResult = 5000
+
 func formatToolResult(result any) string {
-	switch v := result.(type) {
-	case string:
-		if len(v) > 5000 {
-			return v[:4997] + "..."
-		}
-		return v
-	default:
-		return fmt.Sprintf("%v", v)
+	text := ResultText(result)
+	if len(text) <= maxExportedResult {
+		return text
 	}
+	return strings.ToValidUTF8(text[:maxExportedResult-3], "") + "..."
 }
 
 func htmlCSS(dark bool) string {

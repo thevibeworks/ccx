@@ -2,6 +2,7 @@ package web
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"html/template"
@@ -9,10 +10,12 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/i18n"
+	"github.com/thevibeworks/ccx/internal/insight"
 )
 
 // Pages are html/template files under templates/, with one shell around
@@ -33,7 +36,20 @@ func assetURL(name string) string {
 }
 
 // assetURLs is computed once; the files cannot change under a binary.
-var assetURLs = map[string]string{"app.css": assetURL("app.css"), "app.js": assetURL("app.js")}
+var assetURLs = map[string]string{
+	"fonts.css": assetURL("fonts.css"), "house.css": assetURL("house.css"), "app.css": assetURL("app.css"),
+	"app.js": assetURL("app.js"),
+}
+
+// inlineCSS is every stylesheet in one, with the faces inside it: an
+// exported page is a single file and still looks like itself.
+var inlineCSS = sync.OnceValue(func() string {
+	fonts := asset("fonts.css")
+	for _, name := range []string{"fonts/sans.woff2", "fonts/mono.woff2"} {
+		fonts = strings.Replace(fonts, name+"?v=1", "data:font/woff2;base64,"+base64.StdEncoding.EncodeToString([]byte(asset(name))), 1)
+	}
+	return fonts + asset("house.css") + asset("app.css")
+})
 
 func handleStatic(w http.ResponseWriter, r *http.Request) {
 	sub, _ := fs.Sub(assets, "static")
@@ -57,11 +73,20 @@ type page struct {
 
 type crumb struct{ Label, Href, Title string }
 
-func (p page) CSS() string { return assetURLs["app.css"] }
-func (p page) JS() string  { return assetURLs["app.js"] }
+func (p page) CSS() []string {
+	return []string{assetURLs["fonts.css"], assetURLs["house.css"], assetURLs["app.css"]}
+}
+func (p page) JS() string { return assetURLs["app.js"] }
 
-func (p page) InlineCSS() template.CSS { return template.CSS(asset("app.css")) } //nolint:gosec // our own file
-func (p page) InlineJS() template.JS   { return template.JS(asset("app.js")) }   //nolint:gosec // our own file
+// Reports says whether there is anything under Insights. A tab that opens
+// an empty page is a promise not kept.
+func (p page) Reports() bool {
+	reports, err := insight.ListReports()
+	return p.Active == "insights" || err == nil && len(reports) > 0
+}
+
+func (p page) InlineCSS() template.CSS { return template.CSS(inlineCSS()) }    //nolint:gosec // our own files
+func (p page) InlineJS() template.JS   { return template.JS(asset("app.js")) } //nolint:gosec // our own file
 
 // Strings carries the js.* messages to the page script.
 func (p page) Strings() map[string]string {
@@ -104,6 +129,7 @@ func newPage(r *http.Request, active, title string) page {
 var templates = template.Must(template.New("").Funcs(template.FuncMap{
 	"count": formatCount,
 	"tilde": tildePath,
+	"shape": shapeSVG,
 	"safe":  func(s string) template.HTML { return template.HTML(s) }, //nolint:gosec // only our renderers' output
 }).ParseFS(assets, "templates/*.html"))
 

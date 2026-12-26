@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,11 +22,14 @@ import (
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/provider/codex"
+	"github.com/thevibeworks/ccx/internal/redact"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 var searchCmd = &cobra.Command{
 	Use:   "search QUERY",
-	Short: "Search across projects and sessions",
+	Short: "Find sessions by their words",
 	Long: `Search for projects and sessions by name or summary.
 
 The query is one case-insensitive phrase: multiple words must appear
@@ -410,13 +414,15 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	out := redact.NewMeter(os.Stdout)
+	defer func() { noteRedacted(out.Counts) }()
 	if searchJSON {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(results)
 	}
 
-	return printSearchResults(results, searchContent)
+	return printSearchResults(out, results, searchContent)
 }
 
 // sortSearchResults orders results. "hits": match kind (Priority),
@@ -470,8 +476,8 @@ func searchWorkers(content bool) int {
 	return n
 }
 
-func printSearchResults(results []searchResult, withFirst bool) error {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+func printSearchResults(out io.Writer, results []searchResult, withFirst bool) error {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	// LAST = last activity (session end time): the same timestamp
 	// --after/--before filter on and results sort by, so a filtered
 	// row never displays a date outside the requested window. FIRST =
@@ -494,7 +500,7 @@ func printSearchResults(results []searchResult, withFirst bool) error {
 		if withFirst {
 			first := "-"
 			if !r.firstHit.IsZero() {
-				first = r.firstHit.Local().Format("2006-01-02 15:04")
+				first = when.Stamp(r.firstHit)
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 				r.Type, truncateDisplay(cleanDisplayText(r.Project), 24), session, cleanDisplayText(r.Summary), first, last)
@@ -570,12 +576,6 @@ func isHexRun(s string) bool {
 	return len(s) > 0
 }
 
-// sessionParser is the slice of provider.Backend the conversation
-// scan needs; narrowed so tests can stub it.
-type sessionParser interface {
-	ParseSession(filePath string) (*parser.Session, error)
-}
-
 // sessionCandidate is one session that passed the provider/date/model
 // filters and still has to be matched against the query.
 type sessionCandidate struct {
@@ -590,7 +590,7 @@ type sessionSearcher struct {
 	content bool
 	raw     bool
 	hits    bool // collect every matching message, not just previews
-	parser  sessionParser
+	parser  provider.SessionParser
 }
 
 // matchAll runs match over candidates on `workers` goroutines and
@@ -650,7 +650,7 @@ func (ss sessionSearcher) match(s *parser.Session, projDisplay string) *searchRe
 			Project:  projDisplay,
 			Session:  truncateID(s.ID, 8),
 			Path:     s.FilePath,
-			Summary:  sessionSummaryPreview(s.Summary, 64),
+			Summary:  sessionSummaryPreview(redactor().Text(s.Label()), 64),
 			Time:     formatAge(s.EndTime),
 			Priority: 0,
 			lastTime: s.EndTime,
@@ -658,13 +658,13 @@ func (ss sessionSearcher) match(s *parser.Session, projDisplay string) *searchRe
 	}
 
 	var res *searchResult
-	if ss.m.matches(s.Summary) {
+	if ss.m.matches(s.GetSummary()) {
 		res = &searchResult{
 			Type:     "session",
 			Project:  projDisplay,
 			Session:  truncateID(s.ID, 8),
 			Path:     s.FilePath,
-			Summary:  sessionSummaryPreview(s.Summary, 64),
+			Summary:  sessionSummaryPreview(redactor().Text(s.Label()), 64),
 			Time:     formatAge(s.EndTime),
 			Priority: 2,
 			lastTime: s.EndTime,
@@ -713,7 +713,7 @@ func (ss sessionSearcher) match(s *parser.Session, projDisplay string) *searchRe
 		hits[i].Path = s.FilePath
 	}
 
-	summary := fmt.Sprintf("%d hits · %s", n, sessionSummaryPreview(s.Summary, 48))
+	summary := fmt.Sprintf("%d hits · %s", n, sessionSummaryPreview(redactor().Text(s.Label()), 48))
 	if len(previews) > 0 {
 		summary = fmt.Sprintf("%d hits · [%s] %s", n, previews[0].Role, truncateDisplay(previews[0].Text, 56))
 	}
@@ -765,17 +765,19 @@ func printSearchHits(hits []searchHit) error {
 		fmt.Println("No hits found.")
 		return nil
 	}
+	out := redact.NewMeter(os.Stdout)
+	defer func() { noteRedacted(out.Counts) }()
 	if searchJSON {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(hits)
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "TIME\tSESSION\tROLE\tMESSAGE\tQUOTE")
 	for _, h := range hits {
 		t := "-"
 		if !h.Time.IsZero() {
-			t = h.Time.Local().Format("2006-01-02 15:04")
+			t = when.Stamp(h.Time)
 		}
 		id := h.MessageID
 		if id == "" {
@@ -834,13 +836,14 @@ func (p *scanProgress) done() {
 
 // scanConversationText parses one session (the parser loads sidechain
 // files too) and searches only conversation text: text and thinking
-// blocks of user prompts and assistant messages. Tool results, hook
+// blocks of user prompts, of what the human typed while the agent worked,
+// and of assistant messages. Tool results, hook
 // attachments, command echoes, and meta lines never count — that's
 // what --raw is for. Returns total occurrences, the timestamp of the
 // earliest matching message, and up to maxContentPreviews role-labeled
 // snippets around the earliest matches.
-func scanConversationText(p sessionParser, path string, m textMatcher, wantHits bool) (int, time.Time, []contentPreview, []searchHit) {
-	sess, err := p.ParseSession(path)
+func scanConversationText(p provider.SessionParser, path string, m textMatcher, wantHits bool) (int, time.Time, []contentPreview, []searchHit) {
+	sess, err := provider.ParseForSearch(p, parser.SearchWords(context.Background()), path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: skipping unparseable %s: %v\n", filepath.Base(path), err)
 		return 0, time.Time{}, nil, nil
@@ -853,14 +856,14 @@ func scanConversationText(p sessionParser, path string, m textMatcher, wantHits 
 	var walk func(msgs []*parser.Message)
 	walk = func(msgs []*parser.Message) {
 		for _, msg := range msgs {
-			if msg.Kind == parser.KindUserPrompt || msg.Kind == parser.KindAssistant {
+			if msg.Kind == parser.KindUserPrompt || msg.Kind == parser.KindInterjection || msg.Kind == parser.KindAssistant {
 				role := msg.Type
 				if msg.IsSidechain {
 					role = "agent"
 				}
 				msgHits := 0
 				quote := ""
-				for _, b := range msg.Content {
+				for _, b := range msg.Shown() {
 					if b.Type != "text" && b.Type != "thinking" {
 						continue
 					}
@@ -926,7 +929,7 @@ func matchSnippet(text string, idx, qlen int) string {
 	for end < len(text) && !utf8.RuneStart(text[end]) {
 		end++
 	}
-	out := cleanDisplayText(text[start:end])
+	out := cleanDisplayText(redactor().Window(text, start, end, "", ""))
 	if start > 0 {
 		out = "..." + out
 	}
@@ -951,20 +954,29 @@ func rawPrefilterSafe(query string) bool {
 
 // sessionHasRawMatch reports whether any raw transcript line of the
 // session — main file or subagent files — matches. Stops at the first
-// hit: it is a prefilter, not a count.
+// hit: it is a prefilter, not a count. Only for a query on one line that
+// JSON does not escape (rawPrefilterSafe).
 func sessionHasRawMatch(sessionPath string, m textMatcher) bool {
 	if sessionPath == "" {
 		return false
 	}
-	if n, _, _ := scanRawLines(sessionPath, m, true, false); n > 0 {
-		return true
-	}
-	for _, f := range parser.SubagentFiles(sessionPath) {
-		if n, _, _ := scanRawLines(f, m, true, false); n > 0 {
+	query := []parser.Folded{parser.Fold(m.query)}
+	for _, f := range append([]string{sessionPath}, otherFiles(sessionPath)...) {
+		held, err := parser.FileHolds(context.Background(), f, query)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: cannot read %s: %v\n", filepath.Base(f), err)
+		}
+		if held {
 			return true
 		}
 	}
 	return false
+}
+
+// otherFiles are the files a session has besides its own: subagents, and
+// what a page of a Codex thread goes on from.
+func otherFiles(sessionPath string) []string {
+	return append(parser.SubagentFiles(sessionPath), codex.EarlierFiles(sessionPath)...)
 }
 
 // countContentMatches counts transcript lines matching m across the
@@ -976,9 +988,9 @@ func countContentMatches(sessionPath string, m textMatcher, wantHits bool) (int,
 	if sessionPath == "" {
 		return 0, time.Time{}, nil
 	}
-	count, first, hits := scanRawLines(sessionPath, m, false, wantHits)
-	for _, f := range parser.SubagentFiles(sessionPath) {
-		n, t, h := scanRawLines(f, m, false, wantHits)
+	count, first, hits := scanRawLines(sessionPath, m, wantHits)
+	for _, f := range otherFiles(sessionPath) {
+		n, t, h := scanRawLines(f, m, wantHits)
 		count += n
 		first = earlier(first, t)
 		hits = append(hits, h...)
@@ -989,7 +1001,7 @@ func countContentMatches(sessionPath string, m textMatcher, wantHits bool) (int,
 // countMatchingLines streams one JSONL file and counts lines matching
 // m, returning the earliest timestamp among them.
 func countMatchingLines(path string, m textMatcher) (int, time.Time) {
-	n, first, _ := scanRawLines(path, m, false, false)
+	n, first, _ := scanRawLines(path, m, false)
 	return n, first
 }
 
@@ -1002,15 +1014,14 @@ type rawHit struct {
 	quote string
 }
 
-// scanRawLines streams one JSONL file and counts lines matching m
-// (stopping at the first when stopAtFirst). bufio.Reader, not
-// Scanner: transcript lines carrying embedded images exceed any fixed
-// budget, and a silent early stop is exactly the false-negative class
-// --content exists to kill. Unreadable files warn instead of lying
-// "0 hits". The earliest top-level "timestamp" among matching lines
-// is returned when counting (every provider stamps its lines).
-func scanRawLines(path string, m textMatcher, stopAtFirst, wantHits bool) (int, time.Time, []rawHit) {
-	file, err := os.Open(path)
+// scanRawLines streams one JSONL file and counts lines matching m.
+// bufio.Reader, not Scanner: transcript lines carrying embedded images
+// exceed any fixed budget, and a silent early stop is exactly the
+// false-negative class --content exists to kill. Unreadable files warn
+// instead of lying "0 hits". The earliest top-level "timestamp" among
+// matching lines is returned (every provider stamps its lines).
+func scanRawLines(path string, m textMatcher, wantHits bool) (int, time.Time, []rawHit) {
+	file, err := parser.OpenTranscript(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: skipping unreadable %s: %v\n", filepath.Base(path), err)
 		return 0, time.Time{}, nil
@@ -1026,9 +1037,6 @@ func scanRawLines(path string, m textMatcher, stopAtFirst, wantHits bool) (int, 
 		if line != "" {
 			if idx, qlen := m.index(line); idx >= 0 {
 				count++
-				if stopAtFirst {
-					return count, first, nil
-				}
 				head := lineHead(line)
 				first = earlier(first, head.time)
 				if wantHits {

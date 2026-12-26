@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/render"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 // Plain-text exports of a parsed session: Markdown, Org and the CLI's
@@ -29,7 +31,7 @@ func flattenMessages(messages []*parser.Message) []*parser.Message {
 func exportMarkdown(s *parser.Session) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("# Session %s\n\n", s.ID))
-	b.WriteString(fmt.Sprintf("**Started:** %s\n\n", s.StartTime.Format("2006-01-02 15:04:05")))
+	b.WriteString(fmt.Sprintf("**Started:** %s\n\n", when.Second(s.StartTime)+" "+when.Zone(s.StartTime)))
 	b.WriteString(fmt.Sprintf("**Messages:** %d | **Tools:** %d\n\n---\n\n", s.Stats.MessageCount, s.Stats.ToolCalls))
 
 	// Flatten and export with proper hierarchy based on Kind
@@ -46,24 +48,26 @@ func exportMessageMd(b *strings.Builder, msg *parser.Message) {
 	case parser.KindCompactSummary:
 		b.WriteString("---\n## ◇ CONTEXT COMPACTED\n\n")
 	case parser.KindUserPrompt:
-		b.WriteString(fmt.Sprintf("## ▶ USER (%s)\n\n", msg.Timestamp.Format("15:04:05")))
+		b.WriteString(fmt.Sprintf("## ▶ USER (%s)\n\n", when.Clock(msg.Timestamp)))
+	case parser.KindInterjection:
+		b.WriteString(fmt.Sprintf("### ▶ USER, while the agent worked (%s)\n\n", when.Clock(msg.Timestamp)))
 	case parser.KindCommand:
-		b.WriteString(fmt.Sprintf("## ⌘ %s (%s)\n\n", msg.CommandName, msg.Timestamp.Format("15:04:05")))
+		b.WriteString(fmt.Sprintf("## ⌘ %s (%s)\n\n", msg.CommandName, when.Clock(msg.Timestamp)))
 		if msg.CommandArgs != "" {
 			b.WriteString(msg.CommandArgs + "\n\n")
 		}
 		return
 	case parser.KindMeta:
-		b.WriteString(fmt.Sprintf("> *System Instructions* (%s)\n\n", msg.Timestamp.Format("15:04:05")))
+		b.WriteString(fmt.Sprintf("> *System Instructions* (%s)\n\n", when.Clock(msg.Timestamp)))
 	case parser.KindAssistant:
-		b.WriteString(fmt.Sprintf("### ● ASSISTANT (%s)\n\n", msg.Timestamp.Format("15:04:05")))
+		b.WriteString(fmt.Sprintf("### ● ASSISTANT (%s)\n\n", when.Clock(msg.Timestamp)))
 	case parser.KindToolResult:
 		// Tool results are inline, no header
 	default:
-		b.WriteString(fmt.Sprintf("### %s (%s)\n\n", msg.Type, msg.Timestamp.Format("15:04:05")))
+		b.WriteString(fmt.Sprintf("### %s (%s)\n\n", msg.Type, when.Clock(msg.Timestamp)))
 	}
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		switch block.Type {
 		case "text":
 			b.WriteString(block.Text + "\n\n")
@@ -77,7 +81,7 @@ func exportMessageMd(b *strings.Builder, msg *parser.Message) {
 				}
 			}
 		case "tool_result":
-			result := fmt.Sprintf("%v", block.ToolResult)
+			result := render.ResultText(block.ToolResult)
 			b.WriteString("```\n" + result + "\n```\n\n")
 		}
 	}
@@ -86,7 +90,7 @@ func exportMessageMd(b *strings.Builder, msg *parser.Message) {
 func exportOrg(s *parser.Session) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("#+TITLE: Session %s\n", s.ID))
-	b.WriteString(fmt.Sprintf("#+DATE: %s\n\n", s.StartTime.Format("2006-01-02")))
+	b.WriteString(fmt.Sprintf("#+DATE: %s\n\n", when.Stamp(s.StartTime)))
 
 	// Flatten and export with proper hierarchy based on Kind
 	allMsgs := flattenMessages(s.RootMessages)
@@ -102,24 +106,26 @@ func exportMessageOrg(b *strings.Builder, msg *parser.Message) {
 	case parser.KindCompactSummary:
 		b.WriteString("* ◇ CONTEXT COMPACTED\n")
 	case parser.KindUserPrompt:
-		b.WriteString(fmt.Sprintf("* ▶ USER [%s]\n", msg.Timestamp.Format("15:04:05")))
+		b.WriteString(fmt.Sprintf("* ▶ USER [%s]\n", when.Clock(msg.Timestamp)))
+	case parser.KindInterjection:
+		b.WriteString(fmt.Sprintf("** ▶ USER, while the agent worked [%s]\n", when.Clock(msg.Timestamp)))
 	case parser.KindCommand:
-		b.WriteString(fmt.Sprintf("* ⌘ %s [%s]\n", msg.CommandName, msg.Timestamp.Format("15:04:05")))
+		b.WriteString(fmt.Sprintf("* ⌘ %s [%s]\n", msg.CommandName, when.Clock(msg.Timestamp)))
 		if msg.CommandArgs != "" {
 			b.WriteString(msg.CommandArgs + "\n")
 		}
 		return
 	case parser.KindMeta:
-		b.WriteString(fmt.Sprintf("** System Instructions [%s]\n", msg.Timestamp.Format("15:04:05")))
+		b.WriteString(fmt.Sprintf("** System Instructions [%s]\n", when.Clock(msg.Timestamp)))
 	case parser.KindAssistant:
-		b.WriteString(fmt.Sprintf("** ● ASSISTANT [%s]\n", msg.Timestamp.Format("15:04:05")))
+		b.WriteString(fmt.Sprintf("** ● ASSISTANT [%s]\n", when.Clock(msg.Timestamp)))
 	case parser.KindToolResult:
 		// Tool results inline
 	default:
-		b.WriteString(fmt.Sprintf("** %s [%s]\n", msg.Type, msg.Timestamp.Format("15:04:05")))
+		b.WriteString(fmt.Sprintf("** %s [%s]\n", msg.Type, when.Clock(msg.Timestamp)))
 	}
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		switch block.Type {
 		case "text":
 			b.WriteString(block.Text + "\n")
@@ -133,7 +139,7 @@ func exportMessageOrg(b *strings.Builder, msg *parser.Message) {
 				}
 			}
 		case "tool_result":
-			result := fmt.Sprintf("%v", block.ToolResult)
+			result := render.ResultText(block.ToolResult)
 			b.WriteString("#+BEGIN_EXAMPLE\n" + result + "\n#+END_EXAMPLE\n")
 		}
 	}
@@ -142,8 +148,8 @@ func exportMessageOrg(b *strings.Builder, msg *parser.Message) {
 // generateExportFilename creates a filename matching /export CLI style
 // Format: YYYY-MM-DD-first-words-of-summary.txt
 func generateExportFilename(s *parser.Session) string {
-	date := s.StartTime.Format("2006-01-02")
-	summary := strings.ToLower(s.Summary)
+	date := when.Day(s.StartTime)
+	summary := strings.ToLower(s.Label())
 	// Remove special characters, keep only alphanumeric and spaces
 	var clean strings.Builder
 	for _, r := range summary {
@@ -187,8 +193,8 @@ func exportMessageTxt(b *strings.Builder, msg *parser.Message) {
 	switch msg.Kind {
 	case parser.KindCompactSummary:
 		b.WriteString("══════════════════ Conversation compacted ═════════════════\n\n")
-	case parser.KindUserPrompt:
-		b.WriteString(fmt.Sprintf("> %s\n\n", getFirstTextContent(msg)))
+	case parser.KindUserPrompt, parser.KindInterjection:
+		b.WriteString(fmt.Sprintf("> %s\n\n", msg.Said()))
 	case parser.KindCommand:
 		b.WriteString(fmt.Sprintf("> %s %s\n\n", msg.CommandName, msg.CommandArgs))
 	case parser.KindMeta:

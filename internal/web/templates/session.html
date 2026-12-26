@@ -1,8 +1,8 @@
 {{define "session-bar"}}{{$p := .}}{{with .Data}}<header class="bar">
 {{template "mark" $p}}
 <button type="button" class="btn icon only-narrow" data-act="outline" aria-label="{{$p.T "session.outline"}}">&#9776;</button>
-<div class="crumbs">{{if $p.Export}}<span class="crumb">{{.Workspace}}</span>{{else}}<a class="crumb" href="{{.WsHref}}" title="{{if .WsParent}}{{.WsParent}}/{{end}}{{.Workspace}}">{{.Workspace}}</a>{{end}}<span class="crumb-title" id="crumb-title">{{.Title}}</span><span class="live-word" id="live"{{if not .Live}} hidden{{end}}><i class="live"></i>{{$p.T "sessions.live"}}</span></div>
-<span class="seg" id="read-seg" role="group" aria-label="{{$p.T "read.label"}}"><button type="button" data-read="all">{{$p.T "read.all"}}</button><button type="button" data-read="answers" title="b">{{$p.T "read.answers"}}</button></span>
+<div class="crumbs">{{if $p.Export}}<span class="crumb">{{.Workspace}}</span>{{else}}<a class="crumb" href="{{.WsHref}}" title="{{if .WsParent}}{{.WsParent}}/{{end}}{{.Workspace}}">{{.Workspace}}</a>{{end}}<span class="crumb-title" id="crumb-title">{{.Title}}</span><span class="live-word" id="live"{{if not .Live}} hidden{{end}}><i class="cursor-cell"></i>{{$p.T "sessions.live"}}</span></div>
+{{if not .AnswersOnly}}<span class="seg" id="read-seg" role="group" aria-label="{{$p.T "read.label"}}"><button type="button" data-read="all">{{$p.T "read.all"}}</button><button type="button" data-read="answers" title="b">{{$p.T "read.answers"}}</button></span>{{end}}
 {{if not $p.Export}}<form class="barfind" id="find-form" role="search"><input type="search" id="find" value="{{.Find}}" placeholder="{{$p.T "find.placeholder"}}" aria-label="{{$p.T "find.placeholder"}}" autocomplete="off"></form>
 <button type="button" class="btn" data-act="details" aria-expanded="false" title="i">{{$p.T "details.open"}}</button>{{end}}
 <div class="menu-wrap"><button type="button" class="btn icon" data-menu="menu" aria-expanded="false" aria-label="{{$p.T "nav.more"}}">&#8943;</button>
@@ -28,6 +28,7 @@
 <main id="reading" tabindex="-1"><div class="measure">
 <div class="title"><h1 id="title">{{.Title}}</h1><p class="facts" id="facts">{{range .Facts}}<span{{if .Tip}} title="{{.Tip}}"{{end}}>{{.Value}}</span>{{end}}</p></div>
 <div id="turns">{{.Body}}</div>
+{{if and .Resume (not .Live) (not $p.Export) .HasNav}}<div class="go-on"><p>{{$p.T "session.go_on"}}</p><p class="cmdline"><code>{{.Resume}}</code><button type="button" class="btn" data-copy="{{.Resume}}">{{$p.T "common.copy"}}</button></p></div>{{end}}
 {{if not .HasNav}}<div class="blank"><h1>{{$p.T "session.empty"}}</h1></div>{{end}}
 </div></main>
 <aside id="evidence" aria-label="{{$p.T "details.open"}}" hidden></aside>
@@ -50,5 +51,5 @@
 {{if .Agents}}<section><h3>{{$p.T "details.agents"}} <span class="n">{{len .Agents}}</span></h3><ul class="refs long">{{range .Agents}}<li><a href="#agent-{{$p.ID .ID}}"><span class="t">{{if .Type}}{{.Type}} {{end}}<small>{{$p.Clip .Task}}</small></span><span class="num">{{if .Cost}}{{$p.Cost .Cost}}{{end}}</span></a></li>{{end}}</ul></section>{{end}}
 <section id="related"><h3>{{$p.T "details.related"}}</h3><button type="button" class="btn" data-related="{{.Related}}">{{$p.T "details.find_related"}}</button></section>
 <section><h3>{{$p.T "details.about"}}</h3><dl class="facts-list">{{range .Facts}}<dt>{{.Label}}</dt><dd{{if .Tip}} title="{{.Tip}}"{{end}}>{{.Value}}</dd>{{end}}</dl>{{if .Memory}}<p><a href="{{.MemHref}}">{{$p.T "nav.memory"}} {{len .Memory}}</a></p>{{end}}</section>
-<section><h3>{{$p.T "details.legend"}}</h3><ul class="legend"><li><i class="said"></i>{{$p.T "tape.said"}}</li><li><i class="look"></i>{{$p.T "tape.look"}}</li><li><i class="ran"></i>{{$p.T "tape.ran"}}</li><li><i class="edit"></i>{{$p.T "tape.edit"}}</li><li><i class="agents"></i>{{$p.T "tape.agents"}}</li><li><i class="x"></i>{{$p.T "tape.failed"}}</li><li><i class="s"></i>{{$p.T "tape.stopped"}}</li></ul></section>
+<section><h3>{{$p.T "details.legend"}}</h3><ul class="legend"><li><i class="u"></i>{{$p.T "tape.you"}}</li><li><i class="said"></i>{{$p.T "tape.said"}}</li><li><i class="look"></i>{{$p.T "tape.look"}}</li><li><i class="ran"></i>{{$p.T "tape.ran"}}</li><li><i class="edit"></i>{{$p.T "tape.edit"}}</li><li><i class="agents"></i>{{$p.T "tape.agents"}}</li><li><i class="x"></i>{{$p.T "tape.failed"}}</li><li><i class="s"></i>{{$p.T "tape.stopped"}}</li></ul></section>
 {{end}}{{end}}

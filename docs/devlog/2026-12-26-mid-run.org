@@ -1,0 +1,37 @@
+* [2026-12-26] Dev Log: What the human types while the agent works :PARSER:READER:
+
+** Context
+Claude Code queues a message typed during a turn, hands it to the agent
+between two calls, and records it as an =attachment= of type
+=queued_command=. ccx read only =user= and =assistant= records, so these
+messages were in no view.
+
+** Why
+Orange is you. The words with which a person corrects a run are the ones a
+reader looks for first, and ccx said nothing of them.
+
+** What
+- =FEAT= =KindInterjection=, a message kind of its own
+- =FEAT= =turns[].interjections[]=, =stats.interjections=, =mid_turn=
+- =FIX= brief exports, what follows a compaction, =view --flat=
+
+** Decisions
+| Decision | Alternatives | Rationale |
+|----------+--------------+-----------|
+| No turn and no step | A turn of its own | The agent goes on with the same ask, and =3.4= is cited |
+| It stands where the agent read it, with the time it was typed | Before the words the agent was writing just then | What follows is the answer to it; put earlier, the agent would seem to ignore it |
+| A leaf in the message tree; what names it as parent stays a root | Link it into the chain | Linked in, results of parallel calls would move behind everything that came after, and with them turns |
+| =user_prompt= with =mid_turn= in =log= and =insight= | A kind of its own | They count what a person typed; scripts that ask for =user_prompt= must not go on missing it |
+| An orange cell in the shape, by the same rule as a prompt | A new kind of cell | The shape says where the human spoke. The fold is unchanged |
+| The mark of a stop on the tape | A cell between the steps | A step's cell is its time; the legend already said "you stepped in" |
+| Only origin =human=, or none in mode =prompt= | Leave out what is known not to be | An origin invented later is not the human until somebody looked |
+
+** Notes
+- A record without an origin is from a version up to 2.1.177.
+- In subagent transcripts the queue brings words of other agents
+  (=coordinator=, =peer=). They are not the human, and ccx does not show them.
+- Codex records a message typed into a running turn like any other prompt,
+  and ccx shows it as a turn, as before. To change that would move addresses.
+- The message can hang on another attachment, which is in no tree. Its
+  place is under the nearest message above it, which also puts it in the
+  right turn when the human rewound afterwards.

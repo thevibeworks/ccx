@@ -24,9 +24,12 @@ func BriefSession(session *parser.Session) *parser.Session {
 func briefMessages(messages []*parser.Message) []*parser.Message {
 	var result []*parser.Message
 	for _, m := range messages {
-		filtered := briefMessage(m)
-		if filtered != nil {
+		if filtered := briefMessage(m); filtered != nil {
 			result = append(result, filtered)
+		} else if !m.IsSidechain {
+			// What followed a message that is left out takes its place: the
+			// whole conversation hangs under its first tool call.
+			result = append(result, briefMessages(m.Children)...)
 		}
 	}
 	return result
@@ -34,7 +37,9 @@ func briefMessages(messages []*parser.Message) []*parser.Message {
 
 func briefMessage(m *parser.Message) *parser.Message {
 	if m.IsCompacted || m.Kind == parser.KindCompactSummary {
-		return m
+		result := *m
+		result.Children = briefMessages(m.Children)
+		return &result
 	}
 
 	if m.IsMeta || m.IsCommand || m.Kind == parser.KindMeta || m.Kind == parser.KindSystem {
@@ -76,6 +81,7 @@ func briefToolResult(m *parser.Message) *parser.Message {
 			Timestamp: m.Timestamp,
 			Model:     m.Model,
 			Content:   []parser.ContentBlock{{Type: "text", Text: summary}},
+			Children:  briefMessages(m.Children),
 		}
 	}
 	return nil

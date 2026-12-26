@@ -30,7 +30,7 @@ var (
 
 var runCmd = &cobra.Command{
 	Use:   "run <skill> [task...]",
-	Short: "Run a bundled ccx skill through an installed agent CLI",
+	Short: "Run one of those skills with claude, codex or grok",
 	Long: `Launch an installed agent CLI (claude, codex, or grok) non-interactively
 with one of ccx's bundled skills as the prompt, plus an optional task.
 

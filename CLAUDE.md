@@ -9,7 +9,7 @@ ccx web                   # Start web UI at localhost:8080
 ccx projects              # List all projects
 ccx sessions              # List sessions for this workspace
 ccx sessions --all        # List sessions across all projects
-ccx view                  # View workspace session (interactive picker)
+ccx view                  # The conversation of the latest session here
 ccx export --format=html  # Export to HTML
 ```
 
@@ -82,6 +82,12 @@ ccx/
 - All content blocks parsed
 - Used only when viewing individual sessions
 
+**Search parse** (search over all sessions): the full parse, with the
+output of tools left out before the JSON is decoded unless the query may be
+in it (`parser.Search`). Never cached. A parser change that shows more of an
+output, or reads more from it, has to be checked against what is cut;
+`TestSearch_FindsWhatTheWholeSessionHas` compares the two.
+
 ### Scanner Buffer
 
 Tool results can exceed 64KB. Use 10MB max:
@@ -121,15 +127,17 @@ scanner.Buffer(buf, 10*1024*1024)
 
 ### The design contract
 
-`docs/design/0011-reader.md` holds the rules for the web UI: the frame,
-the `turn.step` address, the turn grammar, colors and sizes. Read it
-before changing a page. Three of them are checked by tests:
+`docs/design/house.md` is the language ccx shares with cctrace: what a
+color, a cell and a typeface mean. `docs/design/0011-reader.md` holds the
+rules of the web UI: the frame, the `turn.step` address, the turn grammar.
+Read both before changing a page. Three of them are checked by tests:
 
 - Step addresses equal `ccx trace` addresses.
 - No page loads anything from another host.
 - Captured text never becomes markup.
 
-All tokens are at the top of `internal/web/static/app.css`. Every string a
+All tokens are in `internal/web/static/house.css`; cctrace has the same file,
+so change both. Every string a
 person reads is a key in `internal/i18n`, in English and Chinese.
 
 ## Code Quality
@@ -295,7 +303,7 @@ Gotchas, key insights, open questions.
 - Go 1.24+ (pure Go, no CGO needed)
 - `make build` or `go build -o bin/ccx ./cmd/ccx`
 - `make test` or `go test ./...`
-- Deps: cobra, viper, modernc.org/sqlite (pure Go)
+- Deps: cobra, viper, modernc.org/sqlite, klauspost/compress/zstd (pure Go)
 
 ## References
 

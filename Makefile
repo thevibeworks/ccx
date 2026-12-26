@@ -93,7 +93,7 @@ skill:
 	@echo "Packaged: ccx.skill"
 
 # verify-pricing compares ccx's embedded pricing table against Claude
-# Code's source of truth (modelCost.ts). Requires a local checkout of
+# Code's own (modelCost.ts). Requires a local checkout of
 # claude-code under ../../reference/claude-code-2188 by default; pass
 # CLAUDE_SOURCE=<path> to override. Exits non-zero on drift.
 CLAUDE_SOURCE ?= ../../reference/claude-code-2188
