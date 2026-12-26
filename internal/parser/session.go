@@ -551,6 +551,7 @@ type SessionMeta struct {
 	CWD       string
 	Model     string
 	Title     string
+	Shape     string
 }
 
 // sessionTitles collects the titles a session records about itself.
@@ -590,6 +591,7 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 	var usageByResponse responseUsage
 	var titles sessionTitles
 	command, worked := "", false // a session opened by /command is named after it
+	var shape ShapeBuilder
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -675,11 +677,17 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 				if _, harness := ClassifyUserText(extractTextFromContent(raw.Message.Content)); !harness {
 					stats.MessageCount++
 					stats.UserPrompts++
+					if !raw.IsSidechain {
+						shape.Ask()
+					}
 				}
 			}
 		} else if raw.Type == "assistant" {
 			stats.MessageCount++
 			worked = true
+			if !raw.IsSidechain {
+				shape.did(raw.Message.Content)
+			}
 			if meta.Model == "" && isModel(raw.Message.Model) {
 				meta.Model = raw.Message.Model
 			}
@@ -719,6 +727,7 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 	}
 	usageByResponse.addTo(&stats)
 	meta.Title = titles.best()
+	meta.Shape = shape.Shape()
 
 	return summary, firstTime, lastTime, stats, meta
 }

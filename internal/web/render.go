@@ -3,6 +3,8 @@ package web
 import (
 	"fmt"
 	"html"
+	"html/template"
+	"math/bits"
 	"net/url"
 	"regexp"
 	"strings"
@@ -54,6 +56,7 @@ type workCount struct {
 	agents []*agentRun
 	single *item
 	wrote  int // files changed by commands, as trace reads them
+	weight parser.Weight
 }
 
 // count adds what only the trace evidence knows: an agent that writes
@@ -80,6 +83,7 @@ func countWork(items []item) workCount {
 		case itemCall:
 			c.calls++
 			c.single = it
+			c.weight = max(c.weight, parser.ToolWeight(it.Block.ToolName, it.Block.ToolInput))
 			k := kindOfTool(it.Block.ToolName)
 			c.kinds[k]++
 			if k == toolRead || k == toolEdit {
@@ -236,7 +240,11 @@ func (r *renderer) addr(key string) string {
 			href = "#turn-" + key
 		}
 	}
-	return `<a class="addr" href="` + href + `" title="` + esc(r.T("turn.copy_link")) + `">` + key + `</a>`
+	class := "addr"
+	if !strings.Contains(key, ".") {
+		class += " key on"
+	}
+	return `<a class="` + class + `" href="` + href + `" title="` + esc(r.T("turn.copy_link")) + `">` + key + `</a>`
 }
 
 func (r *renderer) turn(t *turn) {
@@ -662,7 +670,7 @@ func (r *renderer) outline() {
 		r.w(`><a class="toc-turn" href="#turn-`, t.Key, `">`)
 		switch {
 		case t.Ask != nil:
-			r.w(`<span class="n">`, t.Key, `</span><span class="t">`, esc(r.askTitle(t.Ask)), `</span>`)
+			r.w(`<span class="key">`, t.Key, `</span><span class="t">`, esc(r.askTitle(t.Ask)), `</span>`)
 		default:
 			r.w(`<span class="n"></span><span class="t faint">`, esc(r.T("turn.before_first")), `</span>`)
 		}
@@ -710,10 +718,10 @@ func (r *renderer) marks(steps []*step) string {
 	}
 	out := ""
 	if stops > 0 {
-		out += `<span class="warn mark" title="` + esc(r.T("mark.stopped")) + `">` + itoa(stops) + `</span>`
+		out += `<span class="warn flag" title="` + esc(r.T("mark.stopped")) + `">` + itoa(stops) + `</span>`
 	}
 	if failed > 0 {
-		out += `<span class="bad mark" title="` + esc(r.n("fact.failed", failed)) + `">` + itoa(failed) + `</span>`
+		out += `<span class="bad flag" title="` + esc(r.n("fact.failed", failed)) + `">` + itoa(failed) + `</span>`
 	}
 	return out
 }
@@ -763,6 +771,9 @@ func (r *renderer) tape() {
 		}
 		var cells strings.Builder
 		total := 0.0
+		if t.Ask != nil {
+			fmt.Fprintf(&cells, `<i class="u" data-go="turn-%s" title="%s"></i>`, t.Key, esc(t.Key+"  "+r.askTitle(t.Ask)))
+		}
 		for i, st := range t.Steps {
 			end := st.End
 			if i+1 < len(t.Steps) {
@@ -778,8 +789,8 @@ func (r *renderer) tape() {
 			if c.stops+c.denied > 0 {
 				class += " s"
 			}
-			fmt.Fprintf(&cells, `<i class="%s" style="flex-grow:%.0f" data-go="step-%s" title="%s"></i>`,
-				class, took, st.Key, esc(st.Key+"  "+r.stepTitle(st)))
+			fmt.Fprintf(&cells, `<i class="%s" style="flex-grow:%.0f;height:%d%%" data-go="step-%s" title="%s"></i>`,
+				class, took, cellHeight(c), st.Key, esc(st.Key+"  "+r.stepTitle(st)))
 		}
 		label := ""
 		if t.Ask != nil {
@@ -794,14 +805,50 @@ func (r *renderer) tape() {
 // cellClass colors a step by the most consequential thing it did.
 func cellClass(c workCount) string {
 	switch {
-	case c.kinds[toolEdit]+c.wrote > 0:
+	case c.weight == parser.Changed || c.wrote > 0:
 		return "edit"
 	case c.kinds[toolAgent] > 0:
 		return "agents"
-	case c.kinds[toolRun] > 0 || c.kinds[toolOther] > 0:
+	case c.weight == parser.Ran:
 		return "ran"
 	case c.calls > 0:
 		return "look"
 	}
 	return "said"
+}
+
+// cellHeight is how much a step touched the world, in percent of the tape:
+// words, reading, running, and then changing files, which grows with how
+// many it changed. Without that growth a long session is one black wall.
+func cellHeight(c workCount) int {
+	switch {
+	case c.weight == parser.Changed || c.wrote > 0:
+		files := max(len(c.files[toolEdit])+c.wrote, 1)
+		return min(60+10*bits.Len(uint(files)), 100) //nolint:gosec // at least 1
+	case c.weight == parser.Ran:
+		return 48
+	case c.calls > 0:
+		return 28
+	}
+	return 12
+}
+
+// shapeSVG draws a session's shape (parser.ShapeBuilder) for a list row:
+// a prompt is a full cell in the human's color, work is as tall as it
+// touched the world. A session whose shape was not measured gets a hollow
+// cell, never an empty space that would read as "nothing happened".
+func shapeSVG(shape string) template.HTML {
+	if shape == "" {
+		return `<svg class="shape" viewBox="0 0 120 18" aria-hidden="true"><path class="none" d="M.5 7.5h7v10h-7z"/></svg>`
+	}
+	var work, asks strings.Builder
+	for i, c := range []byte(shape) {
+		if c == 'u' {
+			fmt.Fprintf(&asks, "M%d 0h2v18h-2z", i*3)
+			continue
+		}
+		h := 3 + min(max(int(c-'0'), 0), 9)*15/9
+		fmt.Fprintf(&work, "M%d %dh2v%dh-2z", i*3, 18-h, h)
+	}
+	return template.HTML(`<svg class="shape" viewBox="0 0 120 18" aria-hidden="true"><path class="w" d="` + work.String() + `"/><path class="u" d="` + asks.String() + `"/></svg>`) //nolint:gosec // digits only
 }

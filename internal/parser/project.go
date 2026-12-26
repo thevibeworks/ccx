@@ -182,6 +182,7 @@ func quickParseListableSession(sessionPath, fileName, projectPath string) *Sessi
 		GitBranch:   meta.GitBranch,
 		CWD:         meta.CWD,
 		Model:       meta.Model,
+		Shape:       meta.Shape,
 	}
 }
 

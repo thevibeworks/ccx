@@ -563,17 +563,21 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	completedUserPrompts := 0
 	completedSummary := ""
 
-	countToolCall := func(callID string) {
+	// Messages come as events, as completed items, or as both; the figures
+	// below prefer the items, so the shape is kept for each and picked then.
+	var shape, itemShape parser.ShapeBuilder
+	countToolCall := func(callID, tool string, input any) {
 		callID = strings.TrimSpace(callID)
-		if callID == "" {
-			stats.ToolCalls++
-			return
+		if callID != "" {
+			if seenToolCallIDs[callID] {
+				return
+			}
+			seenToolCallIDs[callID] = true
 		}
-		if seenToolCallIDs[callID] {
-			return
-		}
-		seenToolCallIDs[callID] = true
 		stats.ToolCalls++
+		w := parser.ToolWeight(normalizeToolName(tool), input)
+		shape.Did(w)
+		itemShape.Did(w)
 	}
 
 	scanner := bufio.NewScanner(file)
@@ -629,6 +633,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "user_message":
 				legacyMessageCount++
 				legacyUserPrompts++
+				shape.Ask()
 
 				var payload userMessagePayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil && summary == "" {
@@ -637,6 +642,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 
 			case "agent_message":
 				legacyMessageCount++
+				shape.Did(parser.Said)
 
 			case "item_completed":
 				message, ok := DecodeCompletedTurnMessage(rollout.Payload)
@@ -649,6 +655,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 				completedMessageCount++
 				if message.Role == "user" {
 					completedUserPrompts++
+					itemShape.Ask()
 					if completedSummary == "" {
 						completedSummary = stripUserMessagePrefix(message.Text)
 					}
@@ -657,7 +664,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "exec_command_end":
 				var payload execCommandEndPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "exec_command", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -665,7 +672,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "patch_apply_end":
 				var payload patchApplyEndPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "apply_patch", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -673,7 +680,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "web_search_end":
 				var payload webSearchEndPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "WebSearch", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -681,7 +688,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "mcp_tool_call_end":
 				var payload mcpToolCallEndPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "mcp", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -689,7 +696,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "dynamic_tool_call_response":
 				var payload dynamicToolCallResponsePayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "tool", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -697,7 +704,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "view_image_tool_call":
 				var payload viewImageToolCallPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "view_image", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -731,7 +738,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "function_call":
 				var payload functionCallPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, payload.Name, parseJSONString(payload.Arguments))
 				} else {
 					stats.ToolCalls++
 				}
@@ -739,7 +746,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "custom_tool_call":
 				var payload customToolCallPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, payload.Name, payload.Input)
 				} else {
 					stats.ToolCalls++
 				}
@@ -747,7 +754,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "web_search_call":
 				var payload webSearchCallPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
-					countToolCall(payload.CallID)
+					countToolCall(payload.CallID, "WebSearch", nil)
 				} else {
 					stats.ToolCalls++
 				}
@@ -764,6 +771,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 		stats.MessageCount = completedMessageCount
 		stats.UserPrompts = completedUserPrompts
 		summary = completedSummary
+		shape = itemShape
 	} else {
 		stats.MessageCount = legacyMessageCount
 		stats.UserPrompts = legacyUserPrompts
@@ -808,6 +816,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 		GitBranch:   meta.GitBranch,
 		CWD:         meta.CWD,
 		Model:       meta.Model,
+		Shape:       shape.Shape(),
 	}, nil
 }
 
