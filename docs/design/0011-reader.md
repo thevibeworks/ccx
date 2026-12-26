@@ -26,7 +26,7 @@ took: 44 s on a 14 GB store.
     | turns and steps  | 46rem measure            | opens on ask   |
     +------------------+--------------------------+----------------+
 
-1. One bar, 44 px. No navigation rail. Nothing floats over the text.
+1. One bar, 46 px. No navigation rail. Nothing floats over the text.
 2. At most two bands above content. On a list the second band is the filter
    row, and the first group's name shares a line with the column names, so
    the first row starts at 112 px. On a session it is the tape, and reading
@@ -44,7 +44,8 @@ A citation in a recap opens the step it cites.
 
 ## The turn
 
-- The human's ask is the only block with a ground. It is the heading.
+- The human's ask is the heading: an orange key in the margin, a hairline of
+  ink above. A long ask is set as text, not as a heading.
 - The agent's words sit on the page. No card, no role label.
 - The work between words is one line per step, in a sentence: "Read 4 files,
   ran 2 commands", with what failed and how long it took. It opens in place.
@@ -55,8 +56,8 @@ A citation in a recap opens the step it cites.
 
 ## Lists
 
-- One line per session: when, its title, then the prompt that started it,
-  workspace, model, asks, cost.
+- One line per session: when, its shape, its title, then the prompt that
+  started it, workspace, model, asks, cost.
 - The title is what the run was about: the name the human gave it, else the
   one the agent gave it, else the first prompt.
 - Cost includes subagents, here and everywhere else.
@@ -64,10 +65,14 @@ A citation in a recap opens the step it cites.
 
 ## Material
 
-Claude Design System values, the same ones cctrace uses. System fonts, sizes
-11 12 13 14 15 22, 1 px rules. Blue is interactive or selected. Clay is the
-mark and nothing else. Green, amber and red are state. The theme follows the
+The house's, shared with cctrace: `house.md` says what it means and
+`internal/web/static/house.css` holds it, the same file in both. Orange is
+the human, ink is the machine, hollow is not measured. The theme follows the
 system until `theme` in the config or `d` says otherwise.
+
+Every row of the list has the shape of its session: `Session.Shape`, folded
+by the quick parse, on the scale that gives the tape its height
+(`internal/parser/shape.go`).
 
 ## Behaviour
 
@@ -103,4 +108,5 @@ system until `theme` in the config or `d` says otherwise.
 | `session.go` | the session page and the parts it fetches |
 | `library.go`, `sessions.go` | the snapshot of all sessions, and the list |
 | `find.go` | search, in one session and in all of them |
-| `static/app.css`, `static/app.js`, `templates/` | all of the front end |
+| `static/house.css`, `static/fonts.css` | the material, shared with cctrace |
+| `static/app.css`, `static/app.js`, `templates/` | the rest of the front end |

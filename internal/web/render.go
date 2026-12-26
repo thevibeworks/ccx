@@ -277,7 +277,11 @@ func (r *renderer) turn(t *turn) {
 
 func (r *renderer) ask(t *turn) {
 	m := t.Ask
-	r.w(`<header class="ask" id="msg-`, sanitizeID(m.UUID), `"><div class="ask-head">`, r.addr(t.Key))
+	class := "ask"
+	if text := firstText(m); len(text) > 220 || strings.Count(strings.TrimSpace(text), "\n") > 2 {
+		class += " long" // a sentence is a heading; a page of instructions is text
+	}
+	r.w(`<header class="`, class, `" id="msg-`, sanitizeID(m.UUID), `"><div class="ask-head">`, r.addr(t.Key))
 	r.w(`<time datetime="`, m.Timestamp.Format(time.RFC3339), `" title="`, m.Timestamp.Local().Format("2006-01-02 15:04:05"), `">`, clock(m.Timestamp), `</time>`)
 	r.w(`<span class="facts">`, r.turnFacts(t), `</span></div>`)
 	if m.Kind == parser.KindCommand {

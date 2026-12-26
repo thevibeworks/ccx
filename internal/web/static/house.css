@@ -32,9 +32,9 @@
 
   /* The tape: height says how much the work touched the world, and the ink
      deepens with it. Said, looked, ran, changed. */
-  --w1: light-dark(oklch(0.74 0.008 250), oklch(0.46 0.010 250));
-  --w2: light-dark(oklch(0.62 0.010 255), oklch(0.57 0.010 250));
-  --w3: light-dark(oklch(0.44 0.012 258), oklch(0.74 0.008 250));
+  --w1: light-dark(oklch(0.66 0.008 250), oklch(0.50 0.010 250));
+  --w2: light-dark(oklch(0.56 0.010 255), oklch(0.60 0.010 250));
+  --w3: light-dark(oklch(0.42 0.012 258), oklch(0.75 0.008 250));
   --w4: var(--ink);
   --h1: 12%; --h2: 28%; --h3: 48%; --h4: 100%;
 
