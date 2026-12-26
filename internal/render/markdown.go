@@ -59,10 +59,14 @@ func renderMarkdownMessage(b *strings.Builder, msg *parser.Message, opts ExportO
 
 	switch msg.Type {
 	case "user":
+		who := "User"
+		if msg.Kind == parser.KindInterjection {
+			who += ", while the agent worked"
+		}
 		if ts != "" {
-			b.WriteString(fmt.Sprintf("## User · %s\n\n", ts))
+			b.WriteString(fmt.Sprintf("## %s · %s\n\n", who, ts))
 		} else {
-			b.WriteString("## User\n\n")
+			b.WriteString("## " + who + "\n\n")
 		}
 	case "assistant":
 		if ts != "" {

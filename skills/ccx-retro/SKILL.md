@@ -32,6 +32,9 @@ matching its own CLI surface.
    - turns where the user pushed back — read the actual `user_text`
      and judge with your own comprehension; there is no correction
      flag, because keyword matching lies
+   - `interjections[]` on a turn: what the human typed while the agent
+     worked, with the `step` it came in; often a correction, and it is
+     not in `user_text`
    - `interrupts` and `denials` (turn/step/stats): the human pressed
      stop or refused a tool call — the sharpest correction signal in
      the log; the denied call's evidence is marked `denied`

@@ -39,6 +39,7 @@ func ParseSession(filePath string) (*Session, error) {
 			parseErrors++
 			continue
 		}
+		_, again := line.links[raw.UUID] // a resumed session can repeat its records
 		line.see(&raw)
 
 		// Extract session metadata from first message that has it
@@ -63,6 +64,11 @@ func ParseSession(filePath string) (*Session, error) {
 			continue
 		}
 
+		if msg := parseInterjection(raw); msg != nil && !again {
+			msg.RawJSON = text
+			messages = append(messages, msg)
+			continue
+		}
 		if raw.Type != "user" && raw.Type != "assistant" {
 			continue
 		}
@@ -87,6 +93,7 @@ func ParseSession(filePath string) (*Session, error) {
 	}
 	collapseResponseUsage(messages)
 
+	hangInterjections(messages, &line)
 	rootMessages := buildMessageTree(messages)
 	stats := computeStats(messages)
 
@@ -112,7 +119,11 @@ func ParseSession(filePath string) (*Session, error) {
 	var startTime, endTime time.Time
 	if len(messages) > 0 {
 		startTime = messages[0].Timestamp
-		endTime = messages[len(messages)-1].Timestamp
+		last := len(messages) - 1
+		for last > 0 && messages[last].Kind == KindInterjection {
+			last-- // it has the time it was typed, before the record above it
+		}
+		endTime = messages[last].Timestamp
 		stats.DurationSeconds = endTime.Sub(startTime).Seconds()
 	}
 
@@ -207,6 +218,26 @@ func parseMessage(raw rawMessage) *Message {
 	msg.Content = parseContent(raw.Message.Content)
 	msg.Kind = classifyMessage(msg, raw)
 
+	return msg
+}
+
+// parseInterjection returns the message of a transcript line that holds what
+// the human typed while the agent worked, and nil for every other line. In a
+// subagent's transcript nobody types: what is queued there comes from agents.
+func parseInterjection(raw rawMessage) *Message {
+	if raw.Type != "attachment" || raw.IsSidechain {
+		return nil
+	}
+	content, ok := MidTurnPrompt(raw.Attachment)
+	if !ok {
+		return nil
+	}
+	raw.Type, raw.Message.Content = "user", content
+	msg := parseMessage(raw)
+	msg.Kind = KindInterjection
+	if len(msg.Shown()) == 0 {
+		return nil // nothing in it but blanks
+	}
 	return msg
 }
 
@@ -400,10 +431,32 @@ func parseContent(content any) []ContentBlock {
 	return blocks
 }
 
+// hangInterjections names the message each interjection follows. The record
+// can hang on another attachment, and those are in no tree.
+func hangInterjections(messages []*Message, line *lineage) {
+	known := make(map[string]bool, len(messages))
+	for _, msg := range messages {
+		known[msg.UUID] = msg.Kind != KindInterjection
+	}
+	for _, msg := range messages {
+		if msg.Kind == KindInterjection {
+			msg.ParentUUID = line.above(msg.UUID, func(uuid string) bool { return known[uuid] })
+		}
+	}
+}
+
+// buildMessageTree hangs every message under its parent. A message whose
+// parent is no message (an attachment, a system line) is a root, and roots
+// stand in the order of the file.
+//
+// An interjection is a leaf. The records that name it as their parent stay
+// roots, as they were when ccx did not know it: linked in, they would leave
+// the results of parallel calls, which hang beside the chain, behind
+// everything that came after, and turns and steps would change.
 func buildMessageTree(messages []*Message) []*Message {
 	byUUID := make(map[string]*Message)
 	for _, msg := range messages {
-		if msg.UUID != "" {
+		if msg.UUID != "" && msg.Kind != KindInterjection {
 			byUUID[msg.UUID] = msg
 		}
 	}
@@ -565,23 +618,24 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 		}
 
 		var raw struct {
-			Type             string     `json:"type"`
-			UUID             string     `json:"uuid"`
-			Parent           string     `json:"parentUuid"`
-			LogicalParent    string     `json:"logicalParentUuid"`
-			Leaf             string     `json:"leafUuid"`
-			Timestamp        string     `json:"timestamp"`
-			IsCompactSummary bool       `json:"isCompactSummary"`
-			IsSidechain      bool       `json:"isSidechain"`
-			IsMeta           bool       `json:"isMeta"`
-			Summary          string     `json:"summary"`
-			Slug             string     `json:"slug"`
-			Version          string     `json:"version"`
-			GitBranch        string     `json:"gitBranch"`
-			CWD              string     `json:"cwd"`
-			AITitle          string     `json:"aiTitle"`
-			CustomTitle      string     `json:"customTitle"`
-			Usage            *usageData `json:"usage"`
+			Type             string          `json:"type"`
+			UUID             string          `json:"uuid"`
+			Parent           string          `json:"parentUuid"`
+			LogicalParent    string          `json:"logicalParentUuid"`
+			Leaf             string          `json:"leafUuid"`
+			Timestamp        string          `json:"timestamp"`
+			IsCompactSummary bool            `json:"isCompactSummary"`
+			IsSidechain      bool            `json:"isSidechain"`
+			IsMeta           bool            `json:"isMeta"`
+			Summary          string          `json:"summary"`
+			Slug             string          `json:"slug"`
+			Version          string          `json:"version"`
+			GitBranch        string          `json:"gitBranch"`
+			CWD              string          `json:"cwd"`
+			AITitle          string          `json:"aiTitle"`
+			CustomTitle      string          `json:"customTitle"`
+			Usage            *usageData      `json:"usage"`
+			Attachment       json.RawMessage `json:"attachment"`
 			Message          struct {
 				ID      string     `json:"id"`
 				Content any        `json:"content"`
@@ -594,6 +648,7 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			continue
 		}
 		titles.see(raw.CustomTitle, raw.AITitle)
+		_, again := branch.links[raw.UUID]
 		branch.see(&rawMessage{Type: raw.Type, UUID: raw.UUID, ParentUUID: raw.Parent, LogicalParentUUID: raw.LogicalParent,
 			IsSidechain: raw.IsSidechain, Summary: raw.Summary, LeafUUID: raw.Leaf})
 
@@ -661,6 +716,10 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			if meta.Model == "" && isModel(raw.Message.Model) {
 				meta.Model = raw.Message.Model
 			}
+		} else if !again && parseInterjection(rawMessage{Type: raw.Type, IsSidechain: raw.IsSidechain, Attachment: raw.Attachment}) != nil {
+			// A cell in the shape, because it is the human; no ask in the
+			// counts, because those are the turns.
+			shape.Ask()
 		}
 		if raw.IsCompactSummary {
 			stats.Continuations++

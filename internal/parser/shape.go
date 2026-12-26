@@ -7,10 +7,10 @@ import (
 )
 
 // A session's shape is its run at a glance: one byte per cell, in order.
-// 'u' is a prompt from the human; '0' to '9' is how much the agent's work
-// there touched the world, from words only to nothing but edits. The web
-// list draws it beside every session, and the same scale is the height of
-// the tape on the session page.
+// 'u' is words from the human, a prompt or what they typed while the agent
+// worked; '0' to '9' is how much the agent's work there touched the world,
+// from words only to nothing but edits. The web list draws it beside every
+// session, and the same scale is the height of the tape on the session page.
 
 // Weight is how much one act of the agent touched the world.
 type Weight byte
@@ -165,7 +165,7 @@ func ShellWeight(cmd string) Weight {
 // ShapeBuilder collects the acts of a session as a scan meets them.
 type ShapeBuilder struct{ acts []byte }
 
-// Ask records a prompt from the human.
+// Ask records words from the human: a prompt, or what they typed mid-turn.
 func (b *ShapeBuilder) Ask() { b.acts = append(b.acts, shapeAsk) }
 
 // Did records an act of the agent.

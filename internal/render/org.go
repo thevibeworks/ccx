@@ -64,7 +64,11 @@ func renderOrgMessage(b *strings.Builder, msg *parser.Message, level int, opts E
 
 	switch msg.Type {
 	case "user":
-		b.WriteString(fmt.Sprintf("%s USER %s\n", stars, ts))
+		who := "USER"
+		if msg.Kind == parser.KindInterjection {
+			who += ", while the agent worked"
+		}
+		b.WriteString(fmt.Sprintf("%s %s %s\n", stars, who, ts))
 	case "assistant":
 		b.WriteString(fmt.Sprintf("%s ASSISTANT %s\n", stars, ts))
 	}
@@ -122,7 +126,7 @@ func renderOrgBlock(b *strings.Builder, block parser.ContentBlock, level int, op
 		}
 
 	case "image":
-		b.WriteString(fmt.Sprintf("[[data:%s;base64,%s]]\n\n", block.MediaType, block.ImageData[:20]+"..."))
+		b.WriteString(fmt.Sprintf("[[data:%s;base64,%s]]\n\n", block.MediaType, truncateIDOrg(block.ImageData, 20)+"..."))
 	}
 }
 

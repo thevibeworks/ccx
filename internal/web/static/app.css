@@ -181,6 +181,7 @@ progress { width: 260px; height: 4px; accent-color: var(--here); }
 .toc li.now > a { background: var(--sheet); color: var(--ink); box-shadow: 0 -1px var(--line), 0 1px var(--line); margin-right: -1px; }
 .toc li:has(li.now) > a > .key { background: var(--you); color: var(--you-ink); }
 .toc ol li.now > a .n { color: var(--here); font-weight: 700; }
+.toc .you a { color: var(--you-text); } .toc .you .key { min-width: 6px; height: 12px; padding: 0; vertical-align: -1px; }
 .toc .superseded > a .t { text-decoration: line-through; color: var(--ink-3); }
 .toc .flag { flex: none; font: 600 11px var(--mono); }
 .toc .flag.bad { color: var(--bad); } .toc .flag.warn { color: var(--you-text); }
@@ -205,6 +206,12 @@ progress { width: 260px; height: 4px; accent-color: var(--here); }
 .ask.long > .md, .ask > .clamp, .ask .pasted { font-size: 15px; line-height: 1.5; font-weight: 450; }
 .ask .cmd { font: 550 15px var(--mono); } .cmd span { color: var(--ink-2); font-weight: 400; }
 
+/* What they said while the agent worked: an orange cell in the margin and no number, because it is no turn. */
+.stepped { position: relative; margin: 12px 0 14px; scroll-margin-top: 14px; }
+.stepped-head { color: var(--you-text); font-size: 12px; margin-bottom: 2px; } .stepped-head time { font-size: 11px; opacity: .8; }
+.stepped .key { min-width: 8px; height: 16px; padding: 0; } .stepped-head > .key { position: absolute; right: calc(100% + 12px); top: 1px; }
+.stepped > .md, .stepped > .clamp { font-size: 15px; line-height: 1.5; font-weight: 550; } .stepped > .clamp { font-weight: 450; }
+
 .superseded { opacity: .62; }
 .pasted { margin: 8px 0; padding-left: 12px; border-left: 1px solid var(--line-2); color: var(--ink-2); }
 .pasted-label { font-size: 12px; color: var(--ink-3); }
@@ -215,8 +222,8 @@ progress { width: 260px; height: 4px; accent-color: var(--here); }
 .say { color: var(--ink-2); }
 .final > .say { color: var(--ink); }
 .turn:not(:has(.final)) .step:last-child > .say { color: var(--ink); }
-.answers .step:not(.final) { display: none; }
-.answers .turn:not(:has(.final)) .step:last-child { display: block; }
+.answers .step:not(.final, .turn:not(:has(.final)) .step:last-child, :has(> .stepped)),
+.answers .step:not(.final, .turn:not(:has(.final)) .step:last-child) > :not(.stepped) { display: none; }
 .stopped { color: var(--you-text); font-size: 13px; margin: 6px 0; } .stopped time { font-size: 11px; opacity: .8; }
 
 /* one line of work; it opens in place */
@@ -345,6 +352,7 @@ dialog { border: 1px solid var(--line); border-radius: 6px; background: var(--ra
   .only-narrow { display: inline-flex; }
   .measure { padding: 16px 16px 40vh; } .turn { margin: 0 -8px 20px; padding: 0 8px 14px; }
   .step > .addr, .ask-head > .key { position: static; display: block; } .ask-head > .key { display: inline-grid; }
+  .stepped-head > .key { position: static; margin-right: 6px; vertical-align: -3px; }
   .ask { margin: 0 0 14px; }
   .crumb, .live-word { display: none; } .bar { padding: 0 10px; gap: 8px; } .barfind { flex-basis: 130px; }
   .found { grid-template-columns: minmax(0,1fr); gap: 14px; } .beside { order: -1; } .beside .refs li:nth-child(n+4) { display: none; } .beside section { margin-bottom: 12px; }

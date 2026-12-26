@@ -192,6 +192,8 @@ func searchRun(r *run, query string, limit int) (hits []hit, total int) {
 					if it.Agent != nil {
 						walk(it.Agent.Steps, at)
 					}
+				case itemInterjection:
+					add("ask", at, it.Msg, it.Msg.Said())
 				case itemNote:
 					add("output", at, it.Msg, texts(it.Msg))
 				}
@@ -213,6 +215,10 @@ func searchRun(r *run, query string, limit int) (hits []hit, total int) {
 			}
 		}
 		for _, m := range t.Preamble {
+			if m.Kind == parser.KindInterjection {
+				add("ask", t.Key, m, m.Said())
+				continue
+			}
 			add("output", t.Key, m, texts(m))
 		}
 		walk(t.Steps, "")

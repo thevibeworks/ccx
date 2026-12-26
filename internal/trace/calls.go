@@ -39,7 +39,8 @@ func (a Address) String() string {
 }
 
 // Select returns the turn at an address. With a step in the address the
-// turn holds only that step; its own rollups stay the whole turn's.
+// turn holds only that step and what the human typed in it; its own rollups
+// stay the whole turn's.
 func (r *TraceResult) Select(a Address) (*Turn, error) {
 	for i := range r.Turns {
 		if r.Turns[i].Index != a.Turn {
@@ -54,6 +55,12 @@ func (r *TraceResult) Select(a Address) (*Turn, error) {
 		}
 		step := turn.Steps[a.Step-1]
 		turn.Steps = []Step{step}
+		turn.Interjections = nil
+		for _, said := range r.Turns[i].Interjections {
+			if said.Step == a.Step {
+				turn.Interjections = append(turn.Interjections, said)
+			}
+		}
 		return &turn, nil
 	}
 	return nil, fmt.Errorf("turn %d not found (session has %d turns; run `ccx trace` for the outline)", a.Turn, len(r.Turns))

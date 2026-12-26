@@ -89,8 +89,12 @@ func renderHTMLMessage(b *strings.Builder, msg *parser.Message, depth int, opts 
 	}
 
 	b.WriteString(fmt.Sprintf("<div class=\"%s\">\n", class))
+	who := strings.ToUpper(msg.Type)
+	if msg.Kind == parser.KindInterjection {
+		who += ", while the agent worked"
+	}
 	b.WriteString(fmt.Sprintf("<div class=\"message-header %s-header\">[%s] %s</div>\n",
-		msg.Type, strings.ToUpper(msg.Type), when.Clock(msg.Timestamp)))
+		msg.Type, who, when.Clock(msg.Timestamp)))
 	b.WriteString("<div class=\"message-content\">\n")
 
 	for _, block := range msg.Shown() {

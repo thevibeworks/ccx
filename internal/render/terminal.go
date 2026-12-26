@@ -127,6 +127,8 @@ func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 	case msg.Kind == parser.KindToolResult && !hasText(msg):
 		// The user's role, not the user's words: each result is headed by
 		// its tool.
+	case msg.Kind == parser.KindInterjection:
+		fmt.Printf("\n%s%s%s[USER, while the agent worked] %s%s\n", indent, colorBold, colorUser, ts, colorReset)
 	case msg.Type == "user":
 		fmt.Printf("\n%s%s%s[USER] %s%s\n", indent, colorBold, colorUser, ts, colorReset)
 	case msg.Type == "assistant":

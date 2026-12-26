@@ -34,7 +34,9 @@ its own CLI surface.
 2. **Pick what matters.** Turns with edits, errors, linked commits,
    high cost, user pushback, or human interventions (`interrupts` —
    the human pressed stop; `denials` — a tool call refused at the
-   permission prompt; both are on turns, steps, and stats). Ignore
+   permission prompt; both are on turns, steps, and stats;
+   `interjections[]` on a turn: what they typed while the agent worked,
+   which is not in `user_text`). Ignore
    command noise (`is_command`).
 3. **Drill only there.** `ccx trace --turn N --json` for full narration,
    mutations, and error attribution; `ccx trace --turn N.M --tools` for

@@ -118,6 +118,8 @@ type Prompt struct {
 	Time time.Time `json:"time"`
 	Line int       `json:"line"`
 	Text string    `json:"text"`
+	// MidTurn: typed while the agent worked, so it started no turn.
+	MidTurn bool `json:"mid_turn,omitempty"`
 }
 
 // SessionDigest is one logical session's evidence for the window.
@@ -259,7 +261,7 @@ func BuildReport(bundle *sessionlog.Bundle, lookup SessionLookup, includeRecords
 		case "user_prompt":
 			if mainThread {
 				d.UserPrompts++
-				prompts[r.SessionID] = append(prompts[r.SessionID], Prompt{Time: r.Timestamp, Line: r.Line, Text: truncate(r.Text, promptTextMax)})
+				prompts[r.SessionID] = append(prompts[r.SessionID], Prompt{Time: r.Timestamp, Line: r.Line, Text: truncate(r.Text, promptTextMax), MidTurn: r.MidTurn})
 			}
 		case "assistant_message":
 			if mainThread {

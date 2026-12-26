@@ -68,6 +68,11 @@ type Turn struct {
 	Superseded       bool `json:"superseded,omitempty"`
 	SupersededByTurn int  `json:"superseded_by_turn,omitempty"`
 
+	// Interjections is what the human typed while the agent worked on
+	// this turn, in the order the agent read it. It opens no turn and no
+	// step, so it moves no address.
+	Interjections []Interjection `json:"interjections,omitempty"`
+
 	// Steps and ToolCounts are always present ([] / {}) — the payload
 	// is read by scripts, and a command-only turn without a steps key
 	// is a KeyError, not a saving.
@@ -107,6 +112,21 @@ type Turn struct {
 	// include overnight gaps; this cannot.
 	ActiveSecs    float64  `json:"active_seconds,omitempty"`
 	LinkedCommits []string `json:"linked_commits,omitempty"`
+}
+
+// Interjection is one message the human typed into a running turn.
+type Interjection struct {
+	MessageID string `json:"message_id"`
+	// Timestamp is when it was typed. The agent read it once the calls it
+	// was waiting for had returned, so it can be earlier than their times.
+	Timestamp time.Time `json:"timestamp,omitzero"`
+	// Step is the step it came in, 0 before the first, and AfterCalls how
+	// many calls that step had made. What the agent did from there on is
+	// what it did knowing these words.
+	Step          int    `json:"step"`
+	AfterCalls    int    `json:"after_calls,omitempty"`
+	Text          string `json:"text"` // bounded like Turn.UserText
+	TextTruncated bool   `json:"text_truncated,omitempty"`
 }
 
 // Step is the agent's say-then-do unit: one narration block (the
@@ -276,6 +296,7 @@ type TraceStats struct {
 	NoStatusCalls    int `json:"calls_without_status,omitempty"`
 	Interrupts       int `json:"interrupts,omitempty"`
 	Denials          int `json:"denials,omitempty"`
+	Interjections    int `json:"interjections,omitempty"`
 	WorkspaceDocs    int `json:"workspace_docs"`
 	KnowledgeEntries int `json:"knowledge_entries"`
 	CommitsLinked    int `json:"commits_linked"`
@@ -361,32 +382,33 @@ type Outline struct {
 const OutlineKind = "ccx.outline.v1"
 
 type OutlineTurn struct {
-	Index             int           `json:"index"`
-	Start             time.Time     `json:"start"`
-	DurationSecs      float64       `json:"duration_seconds,omitempty"`
-	ActiveSecs        float64       `json:"active_seconds,omitempty"`
-	UserText          string        `json:"user_text"`
-	IsCommand         bool          `json:"is_command,omitempty"`
-	CommandName       string        `json:"command_name,omitempty"`
-	Superseded        bool          `json:"superseded,omitempty"`
-	SupersededByTurn  int           `json:"superseded_by_turn,omitempty"`
-	Steps             []OutlineStep `json:"steps"`
-	Edits             int           `json:"edits,omitempty"`
-	Tools             int           `json:"tools,omitempty"`
-	Errors            int           `json:"errors,omitempty"`
-	UnreadCalls       int           `json:"unread_calls,omitempty"`
-	NoStatusCalls     int           `json:"calls_without_status,omitempty"`
-	Interrupts        int           `json:"interrupts,omitempty"`
-	Denials           int           `json:"denials,omitempty"`
-	Agents            int           `json:"agents,omitempty"`
-	InputTokens       int           `json:"input_tokens,omitempty"`
-	OutputTokens      int           `json:"output_tokens,omitempty"`
-	CacheReadTokens   int           `json:"cache_read_tokens,omitempty"`
-	CacheCreateTokens int           `json:"cache_create_tokens,omitempty"`
-	ReasoningTokens   int           `json:"reasoning_tokens,omitempty"`
-	CostUSD           float64       `json:"cost_usd"`
-	AgentsCostUSD     float64       `json:"agents_cost_usd,omitempty"`
-	LinkedCommits     []string      `json:"linked_commits,omitempty"`
+	Index             int            `json:"index"`
+	Start             time.Time      `json:"start"`
+	DurationSecs      float64        `json:"duration_seconds,omitempty"`
+	ActiveSecs        float64        `json:"active_seconds,omitempty"`
+	UserText          string         `json:"user_text"`
+	IsCommand         bool           `json:"is_command,omitempty"`
+	CommandName       string         `json:"command_name,omitempty"`
+	Superseded        bool           `json:"superseded,omitempty"`
+	SupersededByTurn  int            `json:"superseded_by_turn,omitempty"`
+	Interjections     []Interjection `json:"interjections,omitempty"` // text is a headline
+	Steps             []OutlineStep  `json:"steps"`
+	Edits             int            `json:"edits,omitempty"`
+	Tools             int            `json:"tools,omitempty"`
+	Errors            int            `json:"errors,omitempty"`
+	UnreadCalls       int            `json:"unread_calls,omitempty"`
+	NoStatusCalls     int            `json:"calls_without_status,omitempty"`
+	Interrupts        int            `json:"interrupts,omitempty"`
+	Denials           int            `json:"denials,omitempty"`
+	Agents            int            `json:"agents,omitempty"`
+	InputTokens       int            `json:"input_tokens,omitempty"`
+	OutputTokens      int            `json:"output_tokens,omitempty"`
+	CacheReadTokens   int            `json:"cache_read_tokens,omitempty"`
+	CacheCreateTokens int            `json:"cache_create_tokens,omitempty"`
+	ReasoningTokens   int            `json:"reasoning_tokens,omitempty"`
+	CostUSD           float64        `json:"cost_usd"`
+	AgentsCostUSD     float64        `json:"agents_cost_usd,omitempty"`
+	LinkedCommits     []string       `json:"linked_commits,omitempty"`
 }
 
 type OutlineStep struct {

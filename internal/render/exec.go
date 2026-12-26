@@ -30,6 +30,10 @@ var editTools = map[string]bool{
 //
 //	> user prompt (first line, quoted)
 //
+//	While the agent worked:
+//
+//	> what the user typed meanwhile, if anything
+//
 //	**Files touched:** path/a, path/b
 //
 //	agent's final text response
@@ -98,6 +102,8 @@ func ExecMarkdown(session *parser.Session) string {
 
 		if current != nil {
 			current.messages = append(current.messages, msg)
+		} else if msg.Kind == parser.KindInterjection {
+			blocks = append(blocks, turnBlock{anchor: msg}) // after a compaction: in no turn here
 		}
 	}
 	if current != nil {
@@ -111,6 +117,10 @@ func ExecMarkdown(session *parser.Session) string {
 		}
 		if block.anchor.Kind == parser.KindCompactSummary {
 			b.WriteString("---\n\n*— context compaction —*\n\n---\n\n")
+			continue
+		}
+		if block.anchor.Kind == parser.KindInterjection {
+			writeInterjection(&b, block.anchor)
 			continue
 		}
 
@@ -129,6 +139,11 @@ func ExecMarkdown(session *parser.Session) string {
 		if userText != "" {
 			b.WriteString(quoteBlock(userText))
 			b.WriteString("\n")
+		}
+		for _, m := range block.messages {
+			if m.Kind == parser.KindInterjection {
+				writeInterjection(&b, m)
+			}
 		}
 
 		if len(edits) > 0 {
@@ -166,6 +181,10 @@ func ExecMarkdown(session *parser.Session) string {
 	}
 
 	return b.String()
+}
+
+func writeInterjection(b *strings.Builder, m *parser.Message) {
+	b.WriteString("While the agent worked:\n\n" + quoteBlock(humanTurnText(m)) + "\n")
 }
 
 // writeSessionHeaderFacts emits the header meta line: duration,

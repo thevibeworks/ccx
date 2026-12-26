@@ -8,8 +8,9 @@ import (
 	"github.com/thevibeworks/ccx/internal/when"
 )
 
-// exportHuman renders only the human's actual turns: every
-// KindUserPrompt message in wire order, nothing else. Compaction
+// exportHuman renders only the human's words: every KindUserPrompt
+// message in wire order, numbered, and between them, without a number,
+// what they typed while the agent worked. Nothing else. Compaction
 // replays re-emit identical user turns at different lines with the
 // same timestamp, so turns are deduplicated on (timestamp, text).
 //
@@ -38,10 +39,10 @@ func exportHuman(session *parser.Session, opts ExportOptions) (string, error) {
 	}
 	seen := make(map[dedupKey]bool)
 	var turns []turn
-	raw, dropped := 0, 0
+	raw, dropped, midTurn := 0, 0, 0
 
 	for _, m := range flat {
-		if m == nil || m.IsSidechain || m.Kind != parser.KindUserPrompt {
+		if m == nil || m.IsSidechain || m.Kind != parser.KindUserPrompt && m.Kind != parser.KindInterjection {
 			continue
 		}
 		text := humanTurnText(m)
@@ -55,6 +56,9 @@ func exportHuman(session *parser.Session, opts ExportOptions) (string, error) {
 			continue
 		}
 		seen[k] = true
+		if m.Kind == parser.KindInterjection {
+			midTurn++
+		}
 		turns = append(turns, turn{msg: m, text: text})
 	}
 
@@ -66,14 +70,23 @@ func exportHuman(session *parser.Session, opts ExportOptions) (string, error) {
 	if !session.StartTime.IsZero() {
 		md.WriteString("Started: " + when.Stamp(session.StartTime) + "\n")
 	}
-	md.WriteString(fmt.Sprintf("Turns: %d", len(turns)))
+	md.WriteString(fmt.Sprintf("Turns: %d", len(turns)-midTurn))
+	if midTurn > 0 {
+		md.WriteString(fmt.Sprintf(", and %d typed while the agent worked", midTurn))
+	}
 	if dropped > 0 {
 		md.WriteString(fmt.Sprintf(" (%d raw, %d replay duplicates dropped)", raw, dropped))
 	}
 	md.WriteString("\n\n---\n\n")
 
-	for i, t := range turns {
-		md.WriteString(fmt.Sprintf("## %d", i+1))
+	n := 0
+	for _, t := range turns {
+		if t.msg.Kind == parser.KindInterjection {
+			md.WriteString("## While the agent worked")
+		} else {
+			n++
+			md.WriteString(fmt.Sprintf("## %d", n))
+		}
 		if !t.msg.Timestamp.IsZero() {
 			md.WriteString("  ·  " + when.Second(t.msg.Timestamp))
 		}

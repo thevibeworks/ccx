@@ -841,7 +841,8 @@ func (p *scanProgress) done() {
 
 // scanConversationText parses one session (the parser loads sidechain
 // files too) and searches only conversation text: text and thinking
-// blocks of user prompts and assistant messages. Tool results, hook
+// blocks of user prompts, of what the human typed while the agent worked,
+// and of assistant messages. Tool results, hook
 // attachments, command echoes, and meta lines never count — that's
 // what --raw is for. Returns total occurrences, the timestamp of the
 // earliest matching message, and up to maxContentPreviews role-labeled
@@ -860,7 +861,7 @@ func scanConversationText(p sessionParser, path string, m textMatcher, wantHits 
 	var walk func(msgs []*parser.Message)
 	walk = func(msgs []*parser.Message) {
 		for _, msg := range msgs {
-			if msg.Kind == parser.KindUserPrompt || msg.Kind == parser.KindAssistant {
+			if msg.Kind == parser.KindUserPrompt || msg.Kind == parser.KindInterjection || msg.Kind == parser.KindAssistant {
 				role := msg.Type
 				if msg.IsSidechain {
 					role = "agent"
