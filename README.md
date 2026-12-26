@@ -135,7 +135,9 @@ ccx --grok-home /path web
 
 ccx treats all agent data as **read-only**. Writes only to its own directories:
 - `$XDG_CONFIG_HOME/ccx/` — config
-- `$XDG_DATA_HOME/ccx/` — stars database
+- `$XDG_DATA_HOME/ccx/` — stars, insight reports and a parse cache. The
+  cache holds copies of transcripts and is readable by you alone, as the
+  originals are.
 
 ### Who can read `ccx web`
 

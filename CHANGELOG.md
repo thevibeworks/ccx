@@ -12,6 +12,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Requests that change something are refused when they come from another site, and no page of ccx can be framed.
 - A crafted transcript could run script in the session page and in an HTML export. If you open transcripts other people gave you, upgrade first, and export again what you exported from them.
 - Reports under `/insights` run in a sandbox: their scripts work, and cannot reach the sessions. A report that keeps state in the browser's storage loses it there; opened as a file it does not.
+- The parse cache in `$XDG_DATA_HOME/ccx` holds copies of transcripts that every user of the machine could read. It is private now, and so are new insight reports.
 
 ## [0.19.0] - 2026-12-22
 
