@@ -162,8 +162,8 @@ func (l loc) sessionFrame(project string, s *parser.Session) sessionPage {
 	}
 	base := "/api/export/" + url.PathEscape(project) + "/" + url.PathEscape(s.ID) + "?format="
 	for _, e := range [][2]string{
-		{"html", "export.html"}, {"md", "export.md"}, {"org", "export.org"}, {"txt", "export.txt"}, {"json", "export.json"},
-		{"html&brief=1", "export.brief_html"}, {"md&brief=1", "export.brief_md"}, {"org&brief=1", "export.brief_org"},
+		// The other formats and shapes are in ccx export.
+		{"html", "export.html"}, {"md", "export.md"}, {"json", "export.json"},
 	} {
 		sp.Exports = append(sp.Exports, option{Value: e[0], Label: l.T(e[1]), Href: base + e[0]})
 	}

@@ -21,6 +21,7 @@ ccx has a look of its own, and shares it with cctrace. One rule carries it: oran
 
 ### Changed
 - An agent has one line in a session, which opens on its brief, its answer and its steps, with its own working time. It was there twice, with two durations.
+- A session ends with the command that resumes it, and a button that copies it. The menu offers three files, HTML, Markdown and JSON; it had eight. The others are in `ccx export`, and their links still work.
 - An ask with a failed call in it says "1 failed call". It said "failed", also when the ask ended well.
 - Settings are in the menu, not a tab, and show the address the page really has. Insights is a tab once there is a report to open.
 - **A session opens at its title**, and where you stopped when you come back to it, also in another tab and after a restart. A running one opens at its end. It opened at the last ask, in the middle of a page.

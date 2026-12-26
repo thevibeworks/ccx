@@ -546,7 +546,7 @@ if (reading) {
   /* a live session grows in place */
   // The column ends in empty space so that the last turn can sit at the
   // top of the window. The end is where the words end, not the space.
-  const endTop = () => turnsBox.getBoundingClientRect().bottom - reading.getBoundingClientRect().top + reading.scrollTop - reading.clientHeight + 40;
+  const endTop = () => ($('.go-on') || turnsBox).getBoundingClientRect().bottom - reading.getBoundingClientRect().top + reading.scrollTop - reading.clientHeight + 40;
   const atEnd = () => reading.scrollTop > endTop() - 120;
   function toEnd() { reading.scrollTop = Math.max(0, endTop()); }
   const pill = $('#new-turns');

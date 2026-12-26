@@ -28,6 +28,7 @@
 <main id="reading" tabindex="-1"><div class="measure">
 <div class="title"><h1 id="title">{{.Title}}</h1><p class="facts" id="facts">{{range .Facts}}<span{{if .Tip}} title="{{.Tip}}"{{end}}>{{.Value}}</span>{{end}}</p></div>
 <div id="turns">{{.Body}}</div>
+{{if and .Resume (not .Live) (not $p.Export) .HasNav}}<div class="go-on"><p>{{$p.T "session.go_on"}}</p><p class="cmdline"><code>{{.Resume}}</code><button type="button" class="btn" data-copy="{{.Resume}}">{{$p.T "common.copy"}}</button></p></div>{{end}}
 {{if not .HasNav}}<div class="blank"><h1>{{$p.T "session.empty"}}</h1></div>{{end}}
 </div></main>
 <aside id="evidence" aria-label="{{$p.T "details.open"}}" hidden></aside>

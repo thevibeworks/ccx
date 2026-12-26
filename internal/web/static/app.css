@@ -328,6 +328,7 @@ mark { background: var(--here-soft); color: inherit; border-radius: 2px; }
 .lede { color: var(--ink-3); margin: 4px 0 20px; }
 .plain { width: 100%; border-collapse: collapse; font-size: 13px; } .plain th { text-align: left; font-weight: 400; font-size: 12px; color: var(--ink-3); padding: 4px 14px 4px 0; } .plain td { padding: 6px 14px 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; } .plain .r { text-align: right; padding-right: 0; } .plain td.num { font-size: 12px; color: var(--ink-2); }
 .settings section { padding: 14px 0; } .settings h2 { margin-bottom: 6px; }
+.go-on { margin-top: 34px; padding-top: 12px; border-top: 1px solid var(--ink); } .go-on > p:first-child { font-size: 12px; color: var(--ink-3); } .go-on .cmdline { margin-top: 6px; } .go-on code { min-width: 0; overflow-wrap: anywhere; }
 .cmdline { display: flex; align-items: center; gap: 10px; margin-top: 22px; } .cmdline code { font-size: 12px; background: var(--inset); padding: 5px 10px; border-radius: var(--r); }
 .names { columns: 260px; font: 12px/1.8 var(--mono); color: var(--ink-2); }
 .file-row { border-top: 1px solid var(--line); } .file-row > summary { margin: 0; padding: 5px 6px; } .file-row b { font-weight: 500; color: var(--ink); } .file-row .num { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
