@@ -7,6 +7,14 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Fixed
+- **A Codex session that edited files said "0 files edited" (#44).** Codex has one tool now, `exec`, whose input is a JavaScript program that calls the others, and ccx counted the program. It lists the calls the program made: commands, patches, images, MCP calls, searches, from the harness's own records where it kept them (Codex 0.147 and later), else read from the source. One thread went from 191 calls named `exec`, 0 files and 0 errors to 231 calls, 84 files and 9 errors. `ccx trace`, `view`, `export`, `log`, `insight` and the web UI all follow. `tool_calls` of these sessions changes, because it counts the calls and not the programs.
+- **What cannot be read is "unknown", not 0.** `files edited: unknown (3 calls not read)` in text; in JSON `files_edited` is `null` with `files_edited_status: "unknown"`, or a number with `"at_least"`. `tool_errors` has the same for commands whose exit status was not recorded. See `docs/schema.md`.
+- Tool errors of Codex sessions were never counted, in any Codex version: the exit code is in the output's text, and ccx did not look. It reads it.
+- Edits made with `apply_patch` through the shell, in a recorded change list, or as a move were not counted. The commands of older Codex sessions had no summary in the trace.
+- A step without narration has the time of its first call instead of `0001-01-01T00:00:00Z`; a time that is not in the record is left out.
+- `ccx insight` counts the edits and commits of Codex sessions (over three days on one machine: 0 and 0 before, 135 and 13 now) and lists every file of a patch.
+
 ## [0.19.0] - 2026-12-22
 
 ### Changed

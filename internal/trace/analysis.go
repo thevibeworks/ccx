@@ -22,9 +22,11 @@ var mutatingTools = map[string]bool{
 }
 
 var readTools = map[string]bool{
-	"Read": true,
-	"Glob": true,
-	"Grep": true,
+	"Read":       true,
+	"Glob":       true,
+	"Grep":       true,
+	"view_image": true,
+	"ViewImage":  true,
 }
 
 // activeGapCap bounds what one inter-message gap can contribute to
@@ -66,6 +68,8 @@ func Analyze(session *parser.Session) *TraceResult {
 	allTools := make(map[string]struct{})
 	stepCount := 0
 	toolErrors := 0
+	unreadCalls := 0
+	noStatusCalls := 0
 	interrupts := 0
 	denials := 0
 	var mainCost float64
@@ -84,6 +88,8 @@ func Analyze(session *parser.Session) *TraceResult {
 		}
 		stepCount += len(turn.Steps)
 		toolErrors += turn.Errors
+		unreadCalls += turn.UnreadCalls
+		noStatusCalls += turn.NoStatusCalls
 		interrupts += turn.Interrupts
 		denials += turn.Denials
 		mainCost += turn.CostUSD
@@ -116,6 +122,8 @@ func Analyze(session *parser.Session) *TraceResult {
 		FilesRead:         len(allRead),
 		ToolsUsed:         len(allTools),
 		ToolErrors:        toolErrors,
+		UnreadCalls:       unreadCalls,
+		NoStatusCalls:     noStatusCalls,
 		Interrupts:        interrupts,
 		Denials:           denials,
 		InputTokens:       inputTok,
@@ -222,11 +230,7 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 	resumed := false
 	currentStep := func(at time.Time) *Step {
 		if len(steps) == 0 || resumed {
-			step := Step{Index: len(steps) + 1}
-			if resumed {
-				step.Timestamp = at
-			}
-			steps = append(steps, step)
+			steps = append(steps, Step{Index: len(steps) + 1, Timestamp: at})
 			resumed = false
 		}
 		return &steps[len(steps)-1]
@@ -333,7 +337,16 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 				}
 
 				paths := extractPaths(cb.ToolInput)
-				mutatesWorkspace := mutatingTools[cb.ToolName] && len(paths) > 0
+				// An unread call may not have run, or not on these paths.
+				mutatesWorkspace := mutatingTools[cb.ToolName] && len(paths) > 0 && !cb.Unread
+				if cb.Unread {
+					step.UnreadCalls++
+					turn.UnreadCalls++
+				}
+				if cb.NoStatus {
+					step.NoStatusCalls++
+					turn.NoStatusCalls++
+				}
 				for _, path := range paths {
 					if mutatesWorkspace {
 						editSet[path] = struct{}{}
@@ -348,15 +361,17 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 					Timestamp:        msg.Timestamp,
 					Summary:          commandSummary(cb.ToolInput),
 					Paths:            paths,
-					MutationCapable:  mutatingTools[cb.ToolName],
+					MutationCapable:  mutatingTools[cb.ToolName] || cb.Unread,
 					MutatesWorkspace: mutatesWorkspace,
 					Reads:            readTools[cb.ToolName],
 					IsError:          cb.IsError,
+					Unread:           cb.Unread,
+					NoStatus:         cb.NoStatus,
 				}
 				if cb.ToolID != "" {
 					callByToolID[cb.ToolID] = evidence
 				}
-				if !mutatingTools[cb.ToolName] && !cb.IsError {
+				if !mutatingTools[cb.ToolName] && !cb.IsError && !cb.Unread {
 					continue
 				}
 				if mutatesWorkspace {
@@ -616,6 +631,11 @@ func extractPaths(toolInput any) []string {
 				}
 			}
 		}
+		if changes, ok := input["changes"].(map[string]any); ok {
+			for p := range changes {
+				addFromBase(p, workdir)
+			}
+		}
 		if patch, ok := input["patch"].(string); ok {
 			for _, p := range extractPatchPaths(patch) {
 				addFromBase(p, workdir)
@@ -631,6 +651,12 @@ func extractPaths(toolInput any) []string {
 		if cmd, ok := input["command"].(string); ok {
 			for _, p := range extractRedirectPaths(cmd) {
 				addFromBase(p, workdir)
+			}
+			// apply_patch run through the shell carries its patch in the command.
+			if strings.Contains(cmd, "apply_patch") && strings.Contains(cmd, "*** Begin Patch") {
+				for _, p := range extractPatchPaths(cmd) {
+					addFromBase(p, workdir)
+				}
 			}
 		}
 	case string:
@@ -669,7 +695,7 @@ func makeStringSet(values []string) map[string]struct{} {
 	return set
 }
 
-var patchFilePattern = regexp.MustCompile(`(?m)^\*\*\* (?:Add|Update|Delete) File: (.+)$`)
+var patchFilePattern = regexp.MustCompile(`(?m)^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$`)
 
 func extractPatchPaths(patch string) []string {
 	matches := patchFilePattern.FindAllStringSubmatch(patch, -1)
@@ -764,13 +790,15 @@ const evidenceCommandRunes = 200
 // "command" string input (Bash, exec_command, run_terminal_command),
 // so that key is the contract.
 func commandSummary(toolInput any) string {
-	input, ok := toolInput.(map[string]any)
-	if !ok {
-		return ""
-	}
-	cmd, ok := input["command"].(string)
-	if !ok {
-		return ""
+	var cmd string
+	switch input := toolInput.(type) {
+	case map[string]any:
+		cmd, _ = input["command"].(string)
+	case string:
+		if strings.Contains(input, "*** Begin Patch") {
+			return "" // Paths says it better
+		}
+		cmd = input // a script (Codex exec)
 	}
 	cmd = strings.Join(strings.Fields(cmd), " ")
 	runes := []rune(cmd)

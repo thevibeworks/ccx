@@ -40,6 +40,8 @@ func BuildOutline(result *TraceResult, width int) *Outline {
 			SupersededByTurn:  turn.SupersededByTurn,
 			Edits:             len(turn.FilesEdited),
 			Errors:            turn.Errors,
+			UnreadCalls:       turn.UnreadCalls,
+			NoStatusCalls:     turn.NoStatusCalls,
 			Interrupts:        turn.Interrupts,
 			Denials:           turn.Denials,
 			InputTokens:       turn.InputTokens,
@@ -61,13 +63,15 @@ func BuildOutline(result *TraceResult, width int) *Outline {
 		ot.Steps = make([]OutlineStep, 0, len(turn.Steps))
 		for _, step := range turn.Steps {
 			os := OutlineStep{
-				Index:      step.Index,
-				Headline:   headline(step.Narration, width),
-				Edits:      len(step.FilesEdited),
-				Errors:     step.Errors,
-				Interrupts: step.Interrupts,
-				Denials:    step.Denials,
-				Agents:     len(step.Sidechains),
+				Index:         step.Index,
+				Headline:      headline(step.Narration, width),
+				Edits:         len(step.FilesEdited),
+				Errors:        step.Errors,
+				UnreadCalls:   step.UnreadCalls,
+				NoStatusCalls: step.NoStatusCalls,
+				Interrupts:    step.Interrupts,
+				Denials:       step.Denials,
+				Agents:        len(step.Sidechains),
 			}
 			for _, n := range step.ToolCounts {
 				os.Tools += n
@@ -195,11 +199,12 @@ func RenderOutlineText(outline *Outline) string {
 		}
 		humanSeg = " | " + strings.Join(parts, ", ")
 	}
-	fmt.Fprintf(&b, "%s -> %s (times %s) | active %s | %s | %d steps | %d files edited | %d tool errors%s%s\n",
+	fmt.Fprintf(&b, "%s -> %s (times %s) | active %s | %s | %d steps | %s | %s%s%s\n",
 		formatOutlineTime(s.Start), formatOutlineTime(s.End), outlineZone(s.Start),
 		formatActive(outline.Stats.ActiveSecs),
 		turnsSeg, outline.Stats.StepCount,
-		outline.Stats.FilesEdited, outline.Stats.ToolErrors,
+		countText(outline.Stats.FilesEdited, "files edited", outline.Stats.UnreadCalls, "call", "not read"),
+		countText(outline.Stats.ToolErrors, "tool errors", outline.Stats.NoStatusCalls, "command", "without an exit status"),
 		humanSeg,
 		headerCost(outline.Stats.TotalCostUSD, outline.Stats.AgentsCostUSD, outline.Stats.UnpricedTokens, outline.Session.Model))
 	if tok := tokenSplit(outline.Stats.InputTokens, outline.Stats.OutputTokens,
@@ -231,6 +236,20 @@ func RenderOutlineText(outline *Outline) string {
 	return b.String()
 }
 
+// countText renders a count with what is missing from it: "3 files
+// edited", "files edited: unknown (2 calls not read)", "at least 3 files
+// edited (2 calls not read)".
+func countText(n int, what string, missing int, unit, why string) string {
+	gap := fmt.Sprintf("(%s %s)", plural(missing, unit), why)
+	switch countStatus(n, missing) {
+	case CountUnknown:
+		return fmt.Sprintf("%s: unknown %s", what, gap)
+	case CountAtLeast:
+		return fmt.Sprintf("at least %d %s %s", n, what, gap)
+	}
+	return fmt.Sprintf("%d %s", n, what)
+}
+
 func turnBadges(turn OutlineTurn) string {
 	var parts []string
 	if turn.Superseded {
@@ -253,6 +272,9 @@ func turnBadges(turn OutlineTurn) string {
 	}
 	if turn.Errors > 0 {
 		parts = append(parts, fmt.Sprintf("%d errors", turn.Errors))
+	}
+	if turn.UnreadCalls > 0 {
+		parts = append(parts, plural(turn.UnreadCalls, "call")+" not read")
 	}
 	if turn.Interrupts > 0 {
 		parts = append(parts, plural(turn.Interrupts, "interrupt"))
@@ -327,6 +349,9 @@ func stepBadges(step OutlineStep) string {
 	}
 	if step.Errors > 0 {
 		parts = append(parts, fmt.Sprintf("%dx", step.Errors))
+	}
+	if step.UnreadCalls > 0 {
+		parts = append(parts, fmt.Sprintf("%d?", step.UnreadCalls))
 	}
 	if step.Interrupts > 0 {
 		parts = append(parts, fmt.Sprintf("%d!", step.Interrupts))
