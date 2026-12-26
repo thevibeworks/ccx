@@ -3,8 +3,6 @@ package render
 import (
 	"fmt"
 	"html"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
@@ -153,11 +151,6 @@ func renderHTMLBlock(b *strings.Builder, block parser.ContentBlock, opts ExportO
 				html.EscapeString(block.MediaType), html.EscapeString(block.ImageData)))
 		}
 	}
-}
-
-// sortedKeys makes a tool call read the same every time it is printed.
-func sortedKeys(m map[string]any) []string {
-	return slices.Sorted(maps.Keys(m))
 }
 
 func formatToolInput(input any) string {
