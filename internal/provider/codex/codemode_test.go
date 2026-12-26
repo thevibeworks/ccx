@@ -1,0 +1,264 @@
+package codex
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/thevibeworks/ccx/internal/parser"
+)
+
+// rollout builds a rollout one record per second.
+type rollout struct {
+	b strings.Builder
+	n int
+}
+
+func (r *rollout) add(typ string, payload map[string]any) *rollout {
+	line, _ := json.Marshal(map[string]any{"timestamp": r.at(r.n), "type": typ, "payload": payload})
+	r.b.Write(line)
+	r.b.WriteByte('\n')
+	r.n++
+	return r
+}
+
+func (r *rollout) at(sec int) string {
+	return fmt.Sprintf("2026-12-01T10:%02d:%02d.000Z", sec/60, sec%60)
+}
+func (r *rollout) ms(sec int) int64 { return parseTimestamp(r.at(sec)).UnixMilli() }
+
+func newRollout() *rollout {
+	r := &rollout{}
+	r.add("session_meta", map[string]any{"id": "11111111-2222-7333-8444-555555555555", "cwd": "/w", "cli_version": "0.180.0"})
+	return r.item(map[string]any{"type": "UserMessage", "id": "u1", "content": []any{map[string]any{"type": "text", "text": "do it"}}})
+}
+
+func (r *rollout) item(item map[string]any) *rollout {
+	return r.add("event_msg", map[string]any{"type": "item_completed", "item": item})
+}
+
+func (r *rollout) command(id, cmd string, startSec, exit int, output string) *rollout {
+	return r.add("event_msg", map[string]any{"type": "item_completed", "started_at_ms": r.ms(startSec), "item": map[string]any{
+		"type": "CommandExecution", "id": id, "command": []string{"/bin/zsh", "-lc", cmd}, "cwd": "file:///w/a%20b",
+		"source": "unified_exec_startup", "exit_code": exit, "status": map[bool]string{true: "completed", false: "failed"}[exit == 0], "aggregated_output": output,
+	}})
+}
+
+func (r *rollout) exec(id, js string) *rollout {
+	return r.add("response_item", map[string]any{"type": "custom_tool_call", "call_id": id, "name": "exec", "input": js})
+}
+
+func (r *rollout) printed(id, state, text string) *rollout {
+	return r.add("response_item", map[string]any{"type": "custom_tool_call_output", "call_id": id, "output": []any{
+		map[string]any{"type": "input_text", "text": state + "\nWall time 0.1 seconds\nOutput:\n"},
+		map[string]any{"type": "input_text", "text": text},
+	}})
+}
+
+// parse returns the full parse, after checking that the quick parse
+// counts the same calls.
+func (r *rollout) parse(t *testing.T) *parser.Session {
+	t.Helper()
+	home := t.TempDir()
+	path := filepath.Join(home, "sessions", "2026", "12", "01", "rollout-x.jsonl")
+	writeRollout(t, path, r.b.String())
+	b := New(home)
+	full, err := b.ParseSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quick, err := b.quickParseSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quick.Stats.ToolCalls != full.Stats.ToolCalls {
+		t.Errorf("tool calls: quick parse %d, full parse %d", quick.Stats.ToolCalls, full.Stats.ToolCalls)
+	}
+	return full
+}
+
+// lines writes a session's calls and results, one per line.
+func lines(s *parser.Session) string {
+	var b strings.Builder
+	for _, m := range parser.FlattenSessionMessages(s) {
+		for _, c := range m.Content {
+			mark := ""
+			if c.IsError {
+				mark += " error"
+			}
+			if c.Unread {
+				mark += " unread"
+			}
+			if c.NoStatus {
+				mark += " nostatus"
+			}
+			switch c.Type {
+			case "tool_use":
+				what := fmt.Sprint(c.ToolInput)
+				if input, ok := c.ToolInput.(map[string]any); ok {
+					for _, k := range []string{"command", "patch", "path", "chars"} {
+						if s, ok := input[k].(string); ok {
+							what = s
+						}
+					}
+				}
+				fmt.Fprintf(&b, "> %s %s [%s]%s\n", c.ToolName, strings.ReplaceAll(what, "\n", "|"), c.ToolID, mark)
+			case "tool_result":
+				fmt.Fprintf(&b, "< %s [%s]%s\n", strings.ReplaceAll(fmt.Sprint(c.ToolResult), "\n", "|"), c.ToolID, mark)
+			}
+		}
+	}
+	return b.String()
+}
+
+func check(t *testing.T, got, want string) {
+	t.Helper()
+	if want = strings.TrimLeft(want, "\n"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestScriptCallsFromRecords(t *testing.T) {
+	r := newRollout() // 0, 1
+	r.exec("c1", "store('run', `...`); await eval(load('run'))('whatever')")
+	r.command("exec-1", "go test ./...", 2, 1, "FAIL")
+	r.add("event_msg", map[string]any{"type": "item_completed", "item": map[string]any{"type": "FileChange", "id": "exec-2", "status": "completed", "stdout": "Success.",
+		"changes": map[string]any{
+			"/w/b.go": map[string]any{"type": "update", "unified_diff": "@@ -1 +1 @@\n-a\n+b\n", "move_path": "/w/c.go"},
+			"/w/a.go": map[string]any{"type": "add", "content": "x\ny\n"},
+		}}})
+	r.printed("c1", "Script completed", "FAIL")
+	s := r.parse(t)
+	check(t, lines(s), `
+> Bash go test ./... [exec-1]
+> ApplyPatch *** Add File: /w/a.go|+x|+y|*** Update File: /w/b.go|*** Move to: /w/c.go|@@ -1 +1 @@|-a|+b| [exec-2]
+< Exit code 1|FAIL [exec-1] error
+< Success. [exec-2]
+`)
+	if s.Stats.ToolCalls != 2 {
+		t.Errorf("ToolCalls = %d, want the 2 calls the script made", s.Stats.ToolCalls)
+	}
+	for _, m := range parser.FlattenSessionMessages(s) {
+		if m.UUID != "codex-tool-use-3" {
+			continue
+		}
+		if m.Script == nil || !strings.HasPrefix(m.Script.Source, "store(") || m.Script.Output != "FAIL" {
+			t.Errorf("Script = %+v, want the source and what it printed", m.Script)
+		}
+		if cwd := m.Content[0].ToolInput.(map[string]any)["cwd"]; cwd != "/w/a b" {
+			t.Errorf("cwd = %v, want a path, not a URL", cwd)
+		}
+		return
+	}
+	t.Error("the script's message lost its id")
+}
+
+// A long command ends many calls after the script that started it.
+func TestLateRecordGoesToTheScriptThatStartedIt(t *testing.T) {
+	r := newRollout()
+	r.exec("c1", "text(await tools.exec_command({cmd:'sleep 9', yield_time_ms: 1}))") // 2
+	r.printed("c1", "Script completed", `{"session_id":7}`)                           // 3
+	r.exec("c2", "text(await tools.write_stdin({session_id: 7, chars: ''}))")         // 4
+	r.command("exec-1", "sleep 9", 2, 0, "slept")                                     // 5
+	r.printed("c2", "Script completed", "slept")
+	check(t, lines(r.parse(t)), `
+> Bash sleep 9 [exec-1]
+> WriteStdin  [c2#1]
+< slept [exec-1]
+< slept [c2#1]
+`)
+}
+
+// Before 0.147 there are no command records: the source is all there is.
+func TestScriptCallsFromSource(t *testing.T) {
+	r := newRollout()
+	r.exec("c1", "const rs = await Promise.all(['ls','pwd'].map(cmd => tools.exec_command({cmd, workdir:'/w'}))); rs.forEach(r => text(r.output))")
+	r.printed("c1", "Script completed", "a.go\n/w")
+	r.exec("c2", "text(await tools.exec_command({cmd:'false'}))")
+	r.printed("c2", "Script completed", `{"chunk_id":"1","exit_code":1,"output":""}`)
+	check(t, lines(r.parse(t)), `
+> Bash ls [c1#1] nostatus
+> Bash pwd [c1#2] nostatus
+< (the script printed one output for its calls; it is with the last one) [c1#1]
+< a.go|/w [c1#2]
+> Bash false [c2#1]
+< {"chunk_id":"1","exit_code":1,"output":""} [c2#1] error
+`)
+}
+
+func TestScriptsThatCannotBeRead(t *testing.T) {
+	r := newRollout()
+	r.exec("c1", "await eval(load('gone'))('x')")
+	r.printed("c1", "Script completed", "ok")
+	r.exec("c2", "const f = text(1); await tools.exec_command({cmd: `rm ${f}`})")
+	r.printed("c2", "Script completed", "")
+	r.exec("c3", "text(load('x'))")
+	r.printed("c3", "Script completed", "kept text")
+	check(t, lines(r.parse(t)), `
+> exec await eval(load('gone'))('x') [c1] unread
+< ok [c1]
+> Bash map[note:the script computes the rest of this input] [c2#1] unread nostatus
+<  [c2#1]
+> exec text(load('x')) [c3]
+< kept text [c3]
+`)
+}
+
+func TestFailedScripts(t *testing.T) {
+	r := newRollout()
+	r.exec("c1", "await tools.exec_command({cmd:`ls`}")
+	r.printed("c1", "Script failed", "Script error:\nSyntaxError: missing )")
+	r.exec("c2", "await tools.apply_patch('*** Begin Patch\\n*** Update File: a\\n*** End Patch')")
+	r.printed("c2", "Script failed", "Script error:\napply_patch verification failed: no such lines")
+	r.exec("c3", "await tools.exec_command({cmd:'make'}); await tools.exec_command({cmd:'x'}); boom()")
+	r.printed("c3", "Script failed", "Script error:\nReferenceError: boom is not defined")
+	got := lines(r.parse(t))
+	for _, want := range []string{"[c1]\n", "[c1] error\n", "[c2]\n", "[c2] error\n", "[c3] unread\n", "[c3] error\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Bash") || strings.Contains(got, "ApplyPatch") {
+		t.Errorf("a failed script's calls are not known to have run:\n%s", got)
+	}
+}
+
+// Review rollouts hold the records and not the calls.
+func TestRecordWithoutCall(t *testing.T) {
+	r := newRollout()
+	r.command("call_x", "git diff", 2, 0, "diff")
+	check(t, lines(r.parse(t)), `
+> Bash git diff [call_x]
+< diff [call_x]
+`)
+}
+
+func TestDirectCallFailures(t *testing.T) {
+	r := newRollout()
+	call := func(id, name, args, output string) {
+		r.add("response_item", map[string]any{"type": "function_call", "call_id": id, "name": name, "arguments": args})
+		r.add("response_item", map[string]any{"type": "function_call_output", "call_id": id, "output": output})
+	}
+	call("a", "exec_command", `{"cmd":"false","workdir":"/w"}`, "Chunk ID: 1\nWall time: 0.1 seconds\nProcess exited with code 2\nOutput:\nno")
+	call("b", "exec_command", `{"cmd":"cat log"}`, "Chunk ID: 1\nProcess exited with code 0\nOutput:\nProcess exited with code 9")
+	call("c", "shell", `{"command":["bash","-lc","ls x"]}`, `{"output":"nope","metadata":{"exit_code":1,"duration_seconds":0.1}}`)
+	call("d", "shell_command", `{"command":"ls"}`, "Exit code: 1\nWall time: 0.1 seconds\nOutput:\nx")
+	call("e", "write_stdin", `{"session_id":1,"chars":"y"}`, "write_stdin failed: stdin is closed for this session")
+	call("f", "read_mcp", `{}`, "Exit code: 1\nOutput:\nsome tool's own text")
+	check(t, lines(r.parse(t)), `
+> Bash false [a]
+< Chunk ID: 1|Wall time: 0.1 seconds|Process exited with code 2|Output:|no [a] error
+> Bash cat log [b]
+< Chunk ID: 1|Process exited with code 0|Output:|Process exited with code 9 [b]
+> Bash ls x [c]
+< Exit code 1|nope [c] error
+> Bash ls [d]
+< Exit code: 1|Wall time: 0.1 seconds|Output:|x [d] error
+> WriteStdin y [e]
+< write_stdin failed: stdin is closed for this session [e] error
+> read_mcp map[] [f]
+< Exit code: 1|Output:|some tool's own text [f]
+`)
+}

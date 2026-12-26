@@ -39,7 +39,7 @@ type Project struct {
 // struct versions silently, so without this stamp an upgraded binary
 // keeps serving parses produced by the old code until the source
 // session file itself happens to change.
-const CacheFormatVersion = 12 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents
+const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ParentID/Kind
 
 type Session struct {
 	ID           string
@@ -237,6 +237,11 @@ type Message struct {
 	Usage          *MessageUsage       // Token usage + cost, once per API response. nil on the other records of the same response, and when absent.
 	SubAgentResult *SubAgentResultData // Sub-agent summary from toolUseResult. nil for non-agent tool results.
 
+	// Script is set when the tool the model called was a program that
+	// calls other tools (Codex code mode). Content then holds the calls
+	// it made, each as if it had been made on its own.
+	Script *Script
+
 	RawJSON string // Original JSONL line verbatim
 	raw     rawMessage
 }
@@ -251,6 +256,23 @@ type ContentBlock struct {
 	IsError    bool
 	ImageData  string
 	MediaType  string
+
+	// Unread marks a tool_use whose effect on files the record does not
+	// show: a script that reaches its tools through code ccx cannot
+	// follow, or a command whose text it computes. A count of edits that
+	// includes one is a floor, not a total.
+	Unread bool `json:",omitempty"`
+	// NoStatus marks a tool_use that ran a command whose exit status is
+	// not in the record, so whether it failed is unknown.
+	NoStatus bool `json:",omitempty"`
+}
+
+// Script is a program that called tools, and what it printed.
+type Script struct {
+	Tool   string
+	ToolID string
+	Source string
+	Output string
 }
 
 type rawMessage struct {
