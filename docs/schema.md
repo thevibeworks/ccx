@@ -65,6 +65,12 @@ records where it kept them (0.147+; they carry the exit code), else from
 the program's source. A call read from source has the `tool_id`
 `<call id>#<n>`.
 
+The source is read, not run. A call is known when its argument is written
+out as literals and it stands in no branch, loop or function; anything
+the program computes, and any program that uses `eval`, is unread. In a
+program that has records, what a stored helper does beside them (it polls
+a running command) is not listed.
+
 What neither shows is counted as such, and the count that depends on it
 says so. This holds for `stats` in every trace kind:
 

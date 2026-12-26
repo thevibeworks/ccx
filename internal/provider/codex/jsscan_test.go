@@ -5,25 +5,26 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
-// cmds renders what a scan found: "tool:command", with ? for a command
-// the script computes and a trailing ~ for a call in a branch.
-func cmds(scan scriptScan) []string {
+// found renders a scan: "tool:command", ? for an argument that is not
+// known, and a trailing ~ for a call that ran any number of times.
+func found(scan scriptScan) []string {
 	out := []string{}
 	for _, call := range scan.Calls {
 		text := "?"
-		switch args := call.Args.(type) {
-		case string:
-			text = args
-		case map[string]any:
-			if s, ok := args["cmd"].(string); ok {
-				text = s
-			} else if n, ok := args["session_id"].(float64); ok {
-				text = fmt.Sprint(n)
+		if call.Known {
+			switch args := call.Args.(type) {
+			case string:
+				text = args
+			case map[string]any:
+				if text = fmt.Sprint(args["cmd"]); args["cmd"] == nil {
+					text = fmt.Sprint(args["session_id"])
+				}
 			}
 		}
-		if call.Maybe {
+		if call.Loose {
 			text += "~"
 		}
 		out = append(out, call.Tool+":"+text)
@@ -37,121 +38,81 @@ func TestScanScript(t *testing.T) {
 		want      []string
 		opaque    bool
 	}{
+		{name: "another field before the command", src: "const r = await tools.exec_command({workdir: \"/w\", timeout_ms: 1000, 'tty': true, cmd: 'ls'}); text(r.output)", want: []string{"exec_command:ls"}},
 		{
 			name: "every quote inside a template",
-			src:  "const r = await tools.exec_command({cmd: `rg -n \"it's|a\\`b\" src | sed 's/\"/'\"'\"'/g'`, workdir: \"/w\"}); text(r.output)",
+			src:  "await tools.exec_command({cmd: `rg -n \"it's|a\\`b\" src | sed 's/\"/'\"'\"'/g'`, workdir: \"/w\",})",
 			want: []string{"exec_command:rg -n \"it's|a`b\" src | sed 's/\"/'\"'\"'/g'"},
 		},
-		{
-			name: "escapes in quoted strings",
-			src:  `tools.exec_command({"cmd":"printf 'a\tb\n' \"$HOME\" \\d \u0041 \x42 \u{1F600}"})`,
-			want: []string{"exec_command:printf 'a\tb\n' \"$HOME\" \\d A B \U0001F600"},
-		},
-		{
-			name: "String.raw keeps its backslashes",
-			src:  "tools.exec_command({cmd: String.raw`grep '\\d\\n' x`})",
-			want: []string{`exec_command:grep '\d\n' x`},
-		},
-		{
-			name: "a constant, a concatenation and an interpolation",
-			src:  "const dir = '/w/a';\nconst cmd = `cd ${dir} && ` + \"ls\"\nawait tools.exec_command({cmd})",
-			want: []string{"exec_command:cd /w/a && ls"},
-		},
+		{name: "escapes", src: `tools.exec_command({"cmd":"printf 'a\tb\n' \"$HOME\" \\d \
+x"})`, want: []string{"exec_command:printf 'a\tb\n' \"$HOME\" \\d x"}},
 		{
 			name: "several calls in one script",
 			src: "const [a, b] = await Promise.all([\n tools.exec_command({cmd:\"one\"}),\n tools.exec_command({cmd:'two'})\n]);\n" +
-				"await tools.write_stdin({session_id: 41, chars: ''})",
-			want: []string{"exec_command:one", "exec_command:two", "write_stdin:41"},
+				"await tools.write_stdin({session_id: 41, chars: ''}); await tools.clock__curr_time()",
+			want: []string{"exec_command:one", "exec_command:two", "write_stdin:41", "clock__curr_time:?"},
 		},
-		{
-			name: "a list mapped to calls",
-			src:  "const base = {workdir:'/w'};\nconst cs = ['a', 'b'];\nawait Promise.all(cs.map(async (cmd, i) => { return tools.exec_command({...base, cmd}) }))",
-			want: []string{"exec_command:a", "exec_command:b"},
-		},
-		{
-			name: "pairs in a for loop without braces",
-			src:  "for (const [name, cmd] of [['x','ls x'],['y','ls y']]) text(await tools.exec_command({cmd: `${cmd} # ${name}`}))\ntext('done')",
-			want: []string{"exec_command:ls x # x", "exec_command:ls y # y"},
-		},
-		{
-			name: "entries of an object, in the order written",
-			src:  "await Promise.all(Object.entries({z:'1', a:'2'}).map(([k, cmd]) => tools.exec_command({cmd})))",
-			want: []string{"exec_command:1", "exec_command:2"},
-		},
-		{
-			name: "a local helper with a default",
-			src:  "const run = async (cmd, dir = '/w') => { const r = await tools.exec_command({cmd: `cd ${dir}; ${cmd}`}); text(r.output) };\nawait run('ls'); await run('pwd', '/x')",
-			want: []string{"exec_command:cd /w; ls", "exec_command:cd /x; pwd"},
-		},
-		{
-			name: "a patch in a constant",
-			src:  "const patch = \"*** Begin Patch\\n*** Update File: a.go\\n*** End Patch\";\ntext(await tools.apply_patch(patch));",
-			want: []string{"apply_patch:*** Begin Patch\n*** Update File: a.go\n*** End Patch"},
-		},
-		{
-			name: "a computed command is unknown, not guessed",
-			src:  "const r = await tools.exec_command({cmd: 'ls'});\nconst f = r.output.split('\\n')[0];\nawait tools.exec_command({cmd: `cat ${f}`})",
-			want: []string{"exec_command:ls", "exec_command:?"},
-		},
-		{
-			name: "a variable assigned in a branch is unknown",
-			src:  "let cmd = 'a'; if (Math.random() > 0.5) { cmd = 'b' }\nawait tools.exec_command({cmd})",
-			want: []string{"exec_command:?"},
-		},
-		{
-			name: "a counting loop has no known index",
-			src:  "for (let i = 0; i < 3; i++) await tools.exec_command({cmd: `echo ${i}`})",
-			want: []string{"exec_command:?"},
-		},
-		{
-			name: "a call in a branch may not have run",
-			src:  "const r = await tools.exec_command({cmd:'a'});\nif (r.exit_code) await tools.exec_command({cmd:'b'});\nr.session_id && await tools.write_stdin({session_id: 7});\nawait tools.exec_command({cmd:'c'})",
-			want: []string{"exec_command:a", "exec_command:b~", "write_stdin:7~", "exec_command:c"},
-		},
+		{name: "a patch as text", src: "text(await tools.apply_patch(\"*** Begin Patch\\n*** End Patch\"));", want: []string{"apply_patch:*** Begin Patch\n*** End Patch"}},
 		{
 			name: "calls in strings, comments and patterns are not calls",
 			src:  "// tools.exec_command({cmd:'no'})\n/* tools.apply_patch('no') */\ntext(\"tools.exec_command({cmd:'no'})\".match(/tools\\.exec_command\\(\"/))",
 			want: []string{},
 		},
+		{name: "a call inside a template", src: "text(`a ${(await tools.exec_command({cmd:'x'})).output} {`); tools.exec_command({cmd:'y'})", want: []string{"exec_command:x", "exec_command:y"}},
+		{name: "a division is not a pattern", src: "text(a / 2); await tools.exec_command({cmd:'x'}); text(b / 2)", want: []string{"exec_command:x"}},
+
+		// What a program computes is unknown, whatever it would come to.
+		{name: "a constant", src: "const cmd = 'ls'; await tools.exec_command({cmd})", want: []string{"exec_command:?"}},
+		{name: "a patch in a constant", src: "const p = '*** Begin Patch'; await tools.apply_patch(p)", want: []string{"apply_patch:?"}},
+		{name: "one computed field", src: "await tools.exec_command({cmd: 'ls', workdir: dir})", want: []string{"exec_command:?"}},
+		{name: "a spread", src: "await tools.exec_command({cmd: 'ls', ...base})", want: []string{"exec_command:?"}},
+		{name: "an interpolation", src: "await tools.exec_command({cmd: `cat ${f}`}); tools.exec_command({cmd:'b'})", want: []string{"exec_command:?", "exec_command:b"}},
+		{name: "a concatenation", src: "await tools.exec_command({cmd: 'cat ' + f}); tools.apply_patch('a' + b)", want: []string{"exec_command:?", "apply_patch:?"}},
+		{name: "a rare escape", src: `await tools.exec_command({cmd: "\u0041"})`, want: []string{"exec_command:?"}},
+		{name: "String.raw", src: "await tools.exec_command({cmd: String.raw`a`})", want: []string{"exec_command:?"}},
+
+		// How often one of these ran is unknown.
+		{name: "a list mapped to calls", src: "await Promise.all(['a','b'].map(cmd => tools.exec_command({cmd}))); await tools.exec_command({cmd:'c'})", want: []string{"exec_command:?~", "exec_command:c"}},
+		{name: "a loop", src: "for (let i = 0; i < 3; i++) await tools.exec_command({cmd:'a'});\nfor (const c of cs) { tools.exec_command({cmd:c}) }\nawait tools.exec_command({cmd:'b'})", want: []string{"exec_command:a~", "exec_command:?~", "exec_command:b"}},
+		{name: "a helper", src: "const run = async (cmd) => { const r = await tools.exec_command({cmd}); text(r.output) };\nawait run('ls'); await run('pwd')", want: []string{"exec_command:?~"}},
 		{
-			name: "a callback's parameter hides the constant of its name",
-			src:  "const cmd = 'outer'; other.then(cmd => tools.exec_command({cmd}))",
-			want: []string{"exec_command:?"},
+			name: "branches",
+			src:  "if (r.exit_code)\n  await tools.exec_command({cmd:'b'});\nr.session_id && await tools.write_stdin({session_id: 7});\nx ? tools.exec_command({cmd:'c'}) : tools.exec_command({cmd:'d'});\nawait tools.exec_command({cmd:a?.b}); tools.exec_command({cmd:'e'})",
+			want: []string{"exec_command:b~", "write_stdin:7~", "exec_command:c~", "exec_command:d~", "exec_command:?", "exec_command:e"},
 		},
+
+		// Calls may be missing altogether.
 		{name: "tools handed on", src: "const t = tools; await t.exec_command({cmd:'x'})", want: []string{}, opaque: true},
-		{name: "eval of a text it does not know", src: "await eval(load('run'))('ls')", want: []string{}, opaque: true},
-		{name: "cut off in the middle", src: "await tools.exec_command({cmd:`ls -la", want: []string{"exec_command:ls -la"}},
+		{name: "eval", src: "await eval(load('run'))('ls')", want: []string{}, opaque: true},
+		{name: "cut off in the middle", src: "await tools.exec_command({cmd:`ls -la", want: []string{"exec_command:?"}, opaque: true},
+		{name: "a quote the reader took for an opening one", src: "text(s.match(/[/\"]/)); await tools.exec_command({cmd:`x`})", want: []string{}, opaque: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			scan := scanScript(tt.src, map[string]any{})
-			if got := cmds(scan); !reflect.DeepEqual(got, tt.want) || scan.Opaque != tt.opaque {
+			scan := scanScript(tt.src)
+			if got := found(scan); !reflect.DeepEqual(got, tt.want) || scan.Opaque != tt.opaque {
 				t.Errorf("got %q opaque=%v\nwant %q opaque=%v", got, scan.Opaque, tt.want, tt.opaque)
 			}
 		})
 	}
 }
 
-// A session keeps helpers with store() and runs them with eval(load()).
-func TestScanScriptStoredHelpers(t *testing.T) {
-	stored := map[string]any{}
-	scan := scanScript("store('d', '/w');store('run', `async (cmd, ...more) => { const r = await tools.exec_command({cmd, workdir: load('d')}); text(r.output) }`)\n"+
-		"store('all', `async (list) => { for (const c of list) await (${load('run')})(c) }`)", stored)
-	if len(scan.Calls) != 0 || scan.Opaque {
-		t.Fatalf("storing a helper runs nothing: %+v", scan)
+// A transcript is not trusted input: whatever is in it, reading a script
+// ends, and in time that grows with its length.
+func TestScanScriptEndsOnHostileInput(t *testing.T) {
+	for _, src := range []string{"", "`${`${", "({[(", ")]}", "/", "/*", "'\\", "\\u", "for (", "tools", "tools.", "tools.a", "tools.a(", "tools.a({", "tools.a({b", "tools.a({b:", "tools.a({b:'", "tools.a({b:1", "tools.a('x'", "eval(", "${", "}`"} {
+		scanScript(src)
 	}
-	scan = scanScript("await eval(load('run'))(`ls ${load('d')}`); const all = eval(load(\"all\")); await all(['a','b'])", stored)
-	if got, want := cmds(scan), []string{"exec_command:ls /w", "exec_command:a", "exec_command:b"}; !reflect.DeepEqual(got, want) || scan.Opaque {
-		t.Fatalf("got %q opaque=%v, want %q", got, scan.Opaque, want)
+	start := time.Now()
+	for _, unit := range []string{"(", "{", "`${", "}", "tools.a(", "tools.a({b:", "tools.a({b:{", "tools.a({b:1,", "'", "\"", "`", "/", "/[", "/*", "//", "\\", "=>", "a?", "'\\", "x", " ", "\n"} {
+		for _, closing := range []string{"", "'", "`"} {
+			scanScript(strings.Repeat(unit, maxScriptBytes/16/len(unit)) + closing)
+		}
 	}
-	if dir := scan.Calls[0].Args.(map[string]any)["workdir"]; dir != "/w" {
-		t.Fatalf("workdir = %v, want the stored /w", dir)
+	if !scanScript(strings.Repeat(" ", maxScriptBytes+1)).Opaque {
+		t.Error("a script too long to read must be unknown, not empty")
 	}
-}
-
-func TestScanScriptEndsOnBadInput(t *testing.T) {
-	for _, src := range []string{"", "`${`${", "({[(", ")]}", "/", "'\\", "\\u", "const", "for (", "tools", "tools.", "tools[", "x => x => ", "a.map(", strings.Repeat("(", 5000),
-		"const f = () => f(); f()", "for (const x of", "async", "if", "store(", "eval(", "`\\u{", "...", "{...", "function", "function f("} {
-		scanScript(src, map[string]any{})
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("66 scripts of 256 KB took %v", took)
 	}
 }

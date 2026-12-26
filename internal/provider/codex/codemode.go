@@ -105,7 +105,6 @@ type madeCall struct {
 type codeMode struct {
 	scripts  []*script
 	byCall   map[string]*script
-	stored   map[string]any
 	records  []*record
 	recorded map[callKind]bool
 	waits    map[string]string // wait call id -> the cell it waits for
@@ -115,7 +114,6 @@ type codeMode struct {
 func newCodeMode() *codeMode {
 	return &codeMode{
 		byCall:   map[string]*script{},
-		stored:   map[string]any{},
 		recorded: map[callKind]bool{},
 		waits:    map[string]string{},
 	}
@@ -129,7 +127,7 @@ func (c *codeMode) call(payload customToolCallPayload, ts time.Time, message *pa
 		return false
 	}
 	s := &script{callID: payload.CallID, source: source, start: ts, message: message}
-	s.scan = scanScript(source, c.stored)
+	s.scan = scanScript(source)
 	c.scripts = append(c.scripts, s)
 	c.byCall[payload.CallID] = s
 	return true
@@ -157,11 +155,10 @@ func (c *codeMode) direct(payload functionCallPayload) {
 		return
 	}
 	var args struct {
-		Cell any `json:"cell_id"`
+		Cell json.RawMessage `json:"cell_id"`
 	}
-	if json.Unmarshal([]byte(payload.Arguments), &args) == nil && args.Cell != nil {
-		cell, _ := text(args.Cell)
-		c.waits[payload.CallID] = cell
+	if json.Unmarshal([]byte(payload.Arguments), &args) == nil {
+		c.waits[payload.CallID] = strings.Trim(string(args.Cell), `"`) // a string or a number
 	}
 }
 
@@ -254,16 +251,18 @@ func (c *codeMode) made(s *script) []madeCall {
 	failed := s.output.state == scriptFailed
 	unread := s.scan.Opaque
 	atRisk := 0 // writes a failed script may or may not have got to
+	loose := false
 	first := len(calls)
 	for _, call := range s.scan.Calls {
 		kind := kindOfCall(call.Tool)
 		writes := kind == callCommand || kind == callPatch
-		if have[kind] || call.Maybe && (c.recorded[kind] || !writes) {
-			continue // the records say which of them ran; or nothing says it did
+		if have[kind] {
+			continue // the records say which of them ran
 		}
 		if failed {
 			if writes && !c.recorded[kind] {
 				atRisk++
+				loose = loose || call.Loose
 			}
 			continue
 		}
@@ -272,9 +271,9 @@ func (c *codeMode) made(s *script) []madeCall {
 	s.share(calls[first:])
 
 	switch {
-	case s.output.syntaxError, have[callCommand], have[callPatch]:
+	case s.output.syntaxError, have[callCommand], have[callPatch], len(s.records) > 0 && c.recorded[callCommand]:
 		unread = false // nothing of it ran, or the harness wrote down what did
-	case atRisk == 1 && refused.MatchString(s.output.body):
+	case atRisk == 1 && !loose && refused.MatchString(s.output.body):
 		// Its one write is what failed.
 	case atRisk > 0:
 		unread = true
@@ -308,28 +307,24 @@ func (c *codeMode) read(s *script, call scannedCall, n int) madeCall {
 		ToolName: normalizeToolName(call.Tool),
 		ToolID:   s.callID + "#" + strconv.Itoa(n+1), // the record has one id for all of them
 	}
-	args, complete := knownArgs(call.Args)
+	args := call.Args
+	fields, _ := args.(map[string]any)
 	switch kindOfCall(call.Tool) {
 	case callCommand:
-		m, _ := args.(map[string]any)
-		if cmd, _ := m["cmd"].(string); cmd == "" {
-			use.Unread = true
-		}
+		cmd, _ := fields["cmd"].(string)
+		use.Unread = cmd == "" || !call.Known || call.Loose
 		use.NoStatus = true
 	case callPatch:
 		patch, _ := args.(string)
-		if m, ok := args.(map[string]any); ok {
-			patch, _ = m["input"].(string)
+		if fields != nil {
+			patch, _ = fields["input"].(string)
 		}
-		use.Unread = !strings.Contains(patch, "*** ")
+		use.Unread = !strings.Contains(patch, "*** ") || !call.Known || call.Loose
 	}
-	if call.Maybe {
-		use.Unread = true
-	}
-	if m, ok := args.(map[string]any); ok && !complete {
-		m["note"] = "the script computes the rest of this input"
-	} else if !complete {
+	if !call.Known {
 		args = map[string]any{"note": "the script computes this input"}
+	} else if call.Loose && fields != nil {
+		fields["note"] = "in a branch, a loop or a function: it ran any number of times, or never"
 	}
 	use.ToolInput = normalizeToolInput(use.ToolName, args)
 	return madeCall{use: use}
@@ -366,36 +361,6 @@ func (s *script) share(calls []madeCall) {
 }
 
 var printedExitCode = regexp.MustCompile(`"exit_code":\s*(-?\d+)`)
-
-// knownArgs drops what the reader could not work out and says whether
-// anything was dropped.
-func knownArgs(v any) (any, bool) {
-	switch v := v.(type) {
-	case jsUnknown:
-		return nil, false
-	case map[string]any:
-		out, complete := make(map[string]any, len(v)), true
-		for k, item := range v {
-			got, ok := knownArgs(item)
-			if ok {
-				out[k] = got
-			}
-			complete = complete && ok
-		}
-		return out, complete
-	case []any:
-		out := make([]any, len(v))
-		for i := range v {
-			got, ok := knownArgs(v[i])
-			if !ok {
-				return nil, false
-			}
-			out[i] = got
-		}
-		return out, true
-	}
-	return v, true
-}
 
 // place writes the calls the scripts made into the messages that carried
 // the scripts, and returns how many there are.

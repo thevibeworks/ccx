@@ -202,7 +202,7 @@ func TestRecordsWhileAScriptIsParked(t *testing.T) {
 // Before 0.147 there are no command records: the source is all there is.
 func TestScriptCallsFromSource(t *testing.T) {
 	r := newRollout()
-	r.exec("c1", "const rs = await Promise.all(['ls','pwd'].map(cmd => tools.exec_command({cmd, workdir:'/w'}))); rs.forEach(r => text(r.output))")
+	r.exec("c1", "const rs = await Promise.all([tools.exec_command({cmd:'ls', workdir:'/w'}), tools.exec_command({workdir:'/w', cmd:'pwd'})]); rs.forEach(r => text(r.output))")
 	r.printed("c1", "Script completed", "a.go\n/w")
 	r.exec("c2", "text(await tools.exec_command({cmd:'false'}))")
 	r.printed("c2", "Script completed", `{"chunk_id":"1","exit_code":1,"output":""}`)
@@ -227,10 +227,61 @@ func TestScriptsThatCannotBeRead(t *testing.T) {
 	check(t, lines(r.parse(t)), `
 > exec await eval(load('gone'))('x') [c1] unread
 < ok [c1]
-> Bash map[note:the script computes the rest of this input] [c2#1] unread nostatus
+> Bash map[note:the script computes this input] [c2#1] unread nostatus
 <  [c2#1]
 > exec text(load('x')) [c3]
 < kept text [c3]
+`)
+}
+
+// A helper, a loop and a branch say what may have run, not how often. A
+// call that writes no file is listed too, but leaves the edits known.
+func TestCallsThatMayHaveRunAnyNumberOfTimes(t *testing.T) {
+	r := newRollout()
+	r.exec("c1", "const run = async cmd => { await tools.exec_command({cmd}) };\nawait run('ls'); await run('rm x')")
+	r.printed("c1", "Script completed", "ok")
+	r.exec("c2", "if (bad) { await tools.apply_patch('*** Begin Patch\\n*** Delete File: a\\n*** End Patch') }")
+	r.printed("c2", "Script completed", "ok")
+	r.exec("c3", "while (r.session_id) { r = await tools.write_stdin({session_id: 7, chars: 'q'}) }")
+	r.printed("c3", "Script completed", "ok")
+	r.exec("c4", "for (const p of ps) await tools.apply_patch(p)")
+	r.printed("c4", "Script failed", "Script error:\napply_patch verification failed: no such lines")
+	s := r.parse(t)
+	check(t, lines(s), `
+> Bash map[note:the script computes this input] [c1#1] unread nostatus
+< ok [c1#1]
+> ApplyPatch *** Begin Patch|*** Delete File: a|*** End Patch [c2#1] unread
+< ok [c2#1]
+> WriteStdin q [c3#1]
+< ok [c3#1]
+> exec for (const p of ps) await tools.apply_patch(p) [c4] unread
+< Script failed|Wall time 0.1 seconds|Script error:|apply_patch verification failed: no such lines [c4] error
+`)
+	stats := trace.Analyze(s).Stats
+	if stats.FilesEdited != 0 || stats.FilesEditedStatus() != "unknown" || stats.UnreadCalls != 3 {
+		t.Errorf("edits %d %q, unread %d; want an unknown count for 3 calls", stats.FilesEdited, stats.FilesEditedStatus(), stats.UnreadCalls)
+	}
+}
+
+// Records settle what a script did, also one that runs a stored helper.
+// Without one, that it wrote nothing is not known.
+func TestEvalWithAndWithoutRecords(t *testing.T) {
+	r := newRollout()
+	r.exec("c1", "await eval(load('run'))('ls')") // 2
+	r.command("exec-1", "ls", 2, 0, "a.go")
+	r.printed("c1", "Script completed", "a.go")
+	r.exec("c2", "await eval(load('look'))('it up')") // 5
+	r.add("event_msg", map[string]any{"type": "item_completed", "started_at_ms": r.ms(5), "item": map[string]any{"type": "Extension", "id": "ws", "kind": "web.search", "query": "it up"}})
+	r.printed("c2", "Script completed", "found")
+	r.exec("c3", "await eval(load('poll'))()")
+	r.printed("c3", "Script completed", "done")
+	check(t, lines(r.parse(t)), `
+> Bash ls [exec-1]
+< a.go [exec-1]
+> WebSearch map[query:it up] [ws]
+<  [ws]
+> exec await eval(load('poll'))() [c3] unread
+< done [c3]
 `)
 }
 
