@@ -340,6 +340,7 @@ var zhCN = map[string]string{
 	"js.key_filter":       "筛选",
 	"js.key_search":       "搜索全部内容",
 	"js.key_outline":      "显示或隐藏侧栏",
+	"js.left_at":          "上次读到 %s，按 g 回到开头",
 	"js.key_next_turn":    "下一轮",
 	"js.key_prev_turn":    "上一轮",
 	"js.key_next_step":    "下一步",

@@ -19,7 +19,7 @@ let toastTimer;
 function toast(msg) {
   const n = $('#toast'); if (!n) return;
   n.textContent = msg; n.classList.add('on');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => n.classList.remove('on'), 1600);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => n.classList.remove('on'), Math.max(1600, msg.length * 70));
 }
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); }
@@ -595,10 +595,10 @@ if (reading) {
     land(all[Math.max(0, Math.min(all.length - 1, next))]);
   };
   const works = () => { const n = at && at.closest('.turn'); return n ? $$('.turn > .step > details', n) : []; };
-  bind('j', 'key_next_turn', step('.turn', 1));
-  bind('k', 'key_prev_turn', step('.turn', -1));
-  bind('J', 'key_next_step', step('.turn > .step', 1));
-  bind('K', 'key_prev_step', step('.turn > .step', -1));
+  bind('j', 'key_next_step', step('.turn > .step', 1));
+  bind('k', 'key_prev_step', step('.turn > .step', -1));
+  bind('J', 'key_next_turn', step('.turn', 1));
+  bind('K', 'key_prev_turn', step('.turn', -1));
   bind('Enter', 'key_open_step', () => { const d = at && $(':scope > .work', at); if (!d) return false; d.open = !d.open; });
   bind('o z', 'key_open_turn', () => { const w = works(), on = w.some(d => !d.open); w.forEach(d => { d.open = on; }); });
   bind('t', 'key_thinking', () => { const n = $$('details.think', turnsBox), on = n.some(d => !d.open); n.forEach(d => { d.open = on; }); if (!n.length) toast(t('no_thinking')); });
@@ -617,8 +617,17 @@ if (reading) {
   bind('[', 'key_outline', () => { acts.outline(); drawTape(); });
   keys.Escape = () => { if (words) { clearFind(); return; } if (!evidence.hidden) acts.details(); };
 
-  /* the first position: the link's, then the last one read, then the
-     newest ask of a finished run or the end of a live one */
+  /* Where the reader stopped, by address, so it holds when the session
+     has grown. The tab keeps the exact place for a reload. */
+  const places = () => { try { return JSON.parse(store.get('ccx-places')) || {}; } catch { return {}; } };
+  if (page) addEventListener('pagehide', () => {
+    const all = places(), n = at || place(); delete all[page.id];
+    if (n && reading.scrollTop > 240) all[page.id] = n.dataset.key;
+    store.set('ccx-places', JSON.stringify(Object.fromEntries(Object.entries(all).slice(-200))));
+  });
+
+  /* the first position: the link's, then the last one read, then the end of
+     a live run or the beginning of a finished one */
   (async function begin() {
     if (page && page.openWork) $$('.work', turnsBox).slice(-20).forEach(open);
     const hash = decodeURIComponent(location.hash.slice(1));
@@ -628,9 +637,9 @@ if (reading) {
     if (words) { goHit(0); return; }
     let saved = null; try { saved = page && sessionStorage.getItem(key); } catch { /* blocked */ }
     if (saved != null) { reading.scrollTop = +saved; paint(place()); return; }
-    const turns = $$('.turn', turnsBox);
     if (page && page.live) { toEnd(); paint(place()); return; }
-    if (page && turns.length > 1) { land(turns[turns.length - 1]); return; }
+    const left = page && places()[page.id];
+    if (left && await goTo((left.includes('.') ? 'step-' : 'turn-') + left, left)) { toast(t('left_at', left)); return; }
     paint(place());
   })();
   addEventListener('hashchange', () => goTo(decodeURIComponent(location.hash.slice(1))));

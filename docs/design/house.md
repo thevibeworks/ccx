@@ -24,8 +24,8 @@ person is the one thing on the page with a color.
 
 Two more colors carry meaning. **Blue** is the reader: where you are, what you
 focus, what you can follow. **Red** is a failure, below the line. That is all.
-Data that needs categories has five quiet inks (`--d-*`), none near orange or
-red.
+Data that needs categories has five quiet inks (`--d-*`): three greys for what
+a tool sets up, two greens for the work. None is near orange, red or blue.
 
 The first rule is a check on the product as much as a style. When cctrace
 painted "user messages" orange, 28% of a context window lit up, and nearly

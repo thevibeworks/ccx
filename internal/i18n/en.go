@@ -340,6 +340,7 @@ var en = map[string]string{
 	"js.key_filter":       "Filter",
 	"js.key_search":       "Search everything",
 	"js.key_outline":      "Show or hide the side column",
+	"js.left_at":          "You stopped at %s. g goes to the start.",
 	"js.key_next_turn":    "Next turn",
 	"js.key_prev_turn":    "Previous turn",
 	"js.key_next_step":    "Next step",

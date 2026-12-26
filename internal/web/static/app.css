@@ -351,13 +351,22 @@ dialog { border: 1px solid var(--line); border-radius: 6px; background: var(--ra
   .filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .filters #filter { flex: 1 0 150px; }
   .list { padding: 0 12px 40px; }
 }
-@media (max-width: 760px) { .c-shape { display: none; } .row, .row.in-place { grid-template-columns: 52px minmax(0,1fr) 36px 60px 22px; } .c-ws { display: none; } }
+@media (max-width: 760px) {
+  /* A row is two lines: what it was, then when, its shape and where. */
+  .row, .row.in-place { grid-template: "what cost" auto "meta cost" auto / minmax(0,1fr) auto; column-gap: 12px; row-gap: 2px; padding: 8px 0 7px; }
+  .row time, .row .c-shape, .row .c-ws { grid-row: 2; }
+  .what { grid-area: what; } .row .c-cost { grid-area: cost; align-self: start; padding-top: 2px; }
+  .row time { grid-column: 1; padding-left: 0; } .row .c-shape { grid-column: 1; margin-left: 58px; width: 120px; } .row .c-ws { grid-column: 1; margin-left: 192px; }
+  .c-asks, .star, .row-head { display: none !important; }
+  .row-head.shared + .group > .group-head { margin-top: 0; padding-top: 8px; height: auto; }
+  .filters select[data-go] ~ select[data-go] { display: none; } /* grouping and order: a wide screen's */
+  .group-head { padding-inline: 0; }
+}
 @media (max-width: 620px) {
   .tabs { margin-left: 0; } .tabs a { padding: 0 6px; font-size: 13px; }
   body:not(.reader) .barfind { display: none; } body:not(.reader) .menu-wrap { margin-left: auto; }
   .reader .bar { height: auto; flex-wrap: wrap; padding: 6px 10px; --bar: 78px; } .reader .crumbs { flex: 1 1 60%; order: 1; } .reader .mark { order: 0; } .reader .menu-wrap { order: 2; } .reader #read-seg { order: 3; } .reader .barfind { order: 4; flex: 1 1 80px; margin: 0; } .reader [data-act="details"].btn:not(.icon) { order: 5; }
   .reader .side, #evidence { top: 80px; }
-  .row, .row.in-place { grid-template-columns: 54px minmax(0,1fr) 52px; column-gap: 8px; min-height: 40px; } .c-ws, .c-asks, .c-shape, .star, .row-head { display: none !important; }
   .ask-head .facts { gap: 0 8px; } .ask-head { flex-wrap: wrap; }
   .place { display: block; }
 }

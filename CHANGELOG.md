@@ -20,6 +20,9 @@ ccx has a look of its own, and shares it with cctrace. One rule carries it: oran
 - `--turn` takes a step address, `3.4`, the one the web UI and citations use.
 
 ### Changed
+- **A session opens at its title**, and where you stopped when you come back to it, also in another tab and after a restart. A running one opens at its end. It opened at the last ask, in the middle of a page.
+- `j` and `k` go to the next and the previous step, `J` and `K` to the next and the previous ask, as in cctrace. They were the other way round.
+- On a phone a session has two lines: its title and cost, then the time, its shape and the project. The shape and the project were missing, the first day had no name, and three menus read "An", "By" and "New".
 - **No folder is a dead end.** `sessions`, `trace`, `view`, `export` and `related` without a session take this folder, else the nearest folder above that has sessions, else all of them, and say which. Three of them stopped with "no sessions found". `ccx view` and `ccx export` no longer ask which one; they take the latest, like `ccx trace`.
 - **The outline of `ccx trace` says what happened in words**, `(3 calls, 2 edits, 1 failed)` for `[3t 2e 1x]`, and gives every step the address `--turn` takes, `1.3`. The tokens of a turn are in `--turn N` and in the JSON, which is unchanged.
 - A project has one name in every list, the name of its folder. `ccx projects` shows that folder, not the one with the transcripts.

@@ -38,13 +38,14 @@
   --w4: var(--ink);
   --h1: 12%; --h2: 28%; --h3: 48%; --h4: 100%;
 
-  /* Categories, for data that has them. Same lightness and strength, so
-     none shouts, and none is orange or red. */
+  /* Categories, for data that has them: three inks for what a tool sets up,
+     two greens for the work. None shouts, and none is orange, red or the
+     reader's blue. */
   --d-slate:  light-dark(oklch(0.40 0.020 258), oklch(0.80 0.015 250));
-  --d-steel:  light-dark(oklch(0.70 0.030 245), oklch(0.53 0.030 250));
-  --d-blue:   light-dark(oklch(0.62 0.110 255), oklch(0.68 0.110 255));
-  --d-teal:   light-dark(oklch(0.62 0.085 185), oklch(0.68 0.085 185));
-  --d-plum:   light-dark(oklch(0.58 0.110 325), oklch(0.68 0.110 325));
+  --d-steel:  light-dark(oklch(0.62 0.022 248), oklch(0.60 0.022 250));
+  --d-mist:   light-dark(oklch(0.80 0.016 245), oklch(0.43 0.018 250));
+  --d-pine:   light-dark(oklch(0.46 0.060 180), oklch(0.56 0.065 180));
+  --d-teal:   light-dark(oklch(0.66 0.075 180), oklch(0.74 0.075 180));
 
   /* Atkinson Hyperlegible, drawn by the Braille Institute so that no two
      characters are mistaken for each other. The mono is for addresses,
