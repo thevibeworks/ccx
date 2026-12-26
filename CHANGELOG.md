@@ -23,6 +23,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Fixed
 - **Pasted text no longer drags its tags along.** Claude Code now closes a paste with `</pasted_content id="...">`, so the outline, the heads of turns and the exports began with `<pasted_content id="178d">`. One function now says what the human said, and every view, trace, search and export asks it: tags go, the pasted text stays, also when a tag never closes, and lines the harness put into the same message (`<system-reminder>`) are left out. The session page still shows them, folded.
 - **A session is named after the conversation as it stands** (#46): the user's title, then the last generated one, then the first prompt that was not edited or taken back. A session that begins with `/clear` is named after what came next. Titles in the older `summary` form are used only when they are about this conversation; files that hold nothing but titles of other conversations are no longer listed.
+- **`ccx view --at` shows the message it lands on in full** (#39): its thinking, its call and its result. It printed `[thinking collapsed...]` for the very text a search had cited. The messages around it stay short.
+- The arguments of a tool call come in the same order in every export and in `ccx view`. They changed places from run to run.
 
 ## [0.19.0] - 2026-12-22
 

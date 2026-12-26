@@ -28,6 +28,9 @@ type TerminalOptions struct {
 	FlatMode     bool
 	Color        bool
 	Theme        string
+	// Target is the id of the message somebody came to see: nothing in it
+	// is collapsed or cut.
+	Target string
 }
 
 const (
@@ -89,12 +92,13 @@ func Terminal(session *parser.Session, opts TerminalOptions) error {
 func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 	indent := strings.Repeat("  ", depth)
 
+	whole := opts.Target != "" && msg.UUID == opts.Target
 	if msg.IsCompacted {
-		printCompacted(msg, indent)
+		printCompacted(msg, indent, whole)
 		return
 	}
 
-	if msg.IsSidechain && !opts.ShowAgents {
+	if msg.IsSidechain && !opts.ShowAgents && !whole {
 		return
 	}
 
@@ -108,7 +112,7 @@ func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 	}
 
 	for _, block := range msg.Shown() {
-		printContentBlock(block, indent, opts)
+		printContentBlock(block, indent, opts, whole)
 	}
 
 	if !opts.FlatMode {
@@ -125,7 +129,7 @@ func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 	}
 }
 
-func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOptions) {
+func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOptions, whole bool) {
 	switch block.Type {
 	case "text":
 		if block.Text != "" {
@@ -136,7 +140,7 @@ func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOp
 		}
 
 	case "thinking":
-		if opts.ShowThinking && block.Text != "" {
+		if (opts.ShowThinking || whole) && block.Text != "" {
 			fmt.Printf("\n%s%s[THINKING]%s\n", indent, colorThink, colorReset)
 			text := wrapText(sanitizeContent(block.Text), 80-len(indent))
 			for _, line := range strings.Split(text, "\n") {
@@ -149,7 +153,7 @@ func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOp
 	case "tool_use":
 		fmt.Printf("\n%s%s[TOOL: %s]%s\n", indent, colorTool, block.ToolName, colorReset)
 		if block.ToolInput != nil {
-			printToolInput(block.ToolInput, indent+"  ")
+			printToolInput(block.ToolInput, indent+"  ", whole)
 		}
 
 	case "tool_result":
@@ -161,7 +165,7 @@ func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOp
 		}
 		fmt.Printf("%s%s%s%s\n", indent, color, label, colorReset)
 		if block.ToolResult != nil {
-			printToolResult(block.ToolResult, indent+"  ")
+			printToolResult(block.ToolResult, indent+"  ", whole)
 		}
 
 	case "image":
@@ -169,12 +173,12 @@ func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOp
 	}
 }
 
-func printCompacted(msg *parser.Message, indent string) {
+func printCompacted(msg *parser.Message, indent string, whole bool) {
 	fmt.Printf("\n%s%s═══ [COMPACTED] ═══%s\n", indent, colorCompact, colorReset)
 	for _, block := range msg.Content {
 		if block.Type == "text" && block.Text != "" {
 			summary := sanitizeContent(block.Text)
-			if len(summary) > 200 {
+			if !whole && len(summary) > 200 {
 				summary = summary[:197] + "..."
 			}
 			fmt.Printf("%s%s%s%s\n", indent, colorDim, summary, colorReset)
@@ -183,33 +187,40 @@ func printCompacted(msg *parser.Message, indent string) {
 	fmt.Printf("%s%s═══════════════════%s\n", indent, colorCompact, colorReset)
 }
 
-func printToolInput(input any, indent string) {
+func printToolInput(input any, indent string, whole bool) {
 	switch v := input.(type) {
 	case map[string]any:
-		for key, val := range v {
-			if key == "content" || key == "input" {
+		for _, key := range sortedKeys(v) {
+			val := v[key]
+			if !whole && (key == "content" || key == "input") {
 				continue
 			}
 			valStr := sanitizeContent(fmt.Sprintf("%v", val))
-			if len(valStr) > 60 {
+			if !whole && len(valStr) > 60 {
 				valStr = valStr[:57] + "..."
 			}
 			fmt.Printf("%s%s: %s\n", indent, key, valStr)
 		}
 	case string:
 		v = sanitizeContent(v)
-		if len(v) > 100 {
+		if !whole && len(v) > 100 {
 			v = v[:97] + "..."
 		}
 		fmt.Printf("%s%s\n", indent, v)
 	}
 }
 
-func printToolResult(result any, indent string) {
+func printToolResult(result any, indent string, whole bool) {
 	switch v := result.(type) {
 	case string:
 		lines := strings.Split(sanitizeContent(v), "\n")
 		maxLines := 10
+		if whole {
+			for _, line := range lines {
+				fmt.Printf("%s%s%s%s\n", indent, colorDim, line, colorReset)
+			}
+			return
+		}
 		if len(lines) > maxLines {
 			for _, line := range lines[:maxLines] {
 				if len(line) > 80 {

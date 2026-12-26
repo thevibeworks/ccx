@@ -60,3 +60,19 @@ func TestPromptReadsTheSameEverywhere(t *testing.T) {
 		t.Errorf("the session is named after a prompt nobody went on with:\n%s", out)
 	}
 }
+
+// A citation can land on thinking (#39). The message somebody came to see
+// is open; the ones around it are not.
+func TestViewAtOpensTheTarget(t *testing.T) {
+	promptStore(t)
+	out := ccx(t, "view", promptSession, "--all", "--at", "c0000003")
+	if !strings.Contains(out, "weigh the first thing") || strings.Contains(out, "weigh the second thing") || !strings.Contains(out, "[thinking collapsed...]") {
+		t.Errorf("want the first thinking open and the second collapsed:\n%s", out)
+	}
+	if out := ccx(t, "view", promptSession, "--all", "--at", "c0000003", "--brief"); !strings.Contains(out, "weigh the first thing") {
+		t.Errorf("--brief lost the target:\n%s", out)
+	}
+	if out := ccx(t, "view", promptSession, "--all", "--at", "c0000005"); !strings.Contains(out, "the whole content") {
+		t.Errorf("the target's call is cut:\n%s", out)
+	}
+}
