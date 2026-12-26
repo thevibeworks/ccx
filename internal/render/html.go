@@ -77,6 +77,9 @@ func renderHTMLMessage(b *strings.Builder, msg *parser.Message, depth int, opts 
 			}
 		}
 		b.WriteString("</div>\n</div>\n")
+		for _, child := range msg.Children {
+			renderHTMLMessage(b, child, depth+1, opts)
+		}
 		return
 	}
 

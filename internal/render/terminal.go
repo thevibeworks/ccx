@@ -85,7 +85,11 @@ func Terminal(session *parser.Session, opts TerminalOptions) error {
 
 	resultTools = map[string]string{}
 	callsCut = false
-	for _, msg := range session.RootMessages {
+	messages := session.RootMessages
+	if opts.FlatMode { // no indentation, not no children
+		messages = parser.FlattenSessionMessages(session)
+	}
+	for _, msg := range messages {
 		printMessage(msg, 0, opts)
 	}
 	if callsCut {
@@ -109,6 +113,7 @@ func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 	whole := opts.Target != "" && msg.UUID == opts.Target
 	if msg.IsCompacted {
 		printCompacted(msg, indent, whole)
+		printChildren(msg, depth, opts)
 		return
 	}
 
@@ -136,17 +141,22 @@ func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 		printContentBlock(block, indent, opts, whole)
 	}
 
-	if !opts.FlatMode {
-		for _, child := range msg.Children {
-			// Sequential messages are siblings on the parentUuid chain,
-			// not nesting; indent only when descending into a different
-			// agent's branch (main -> sidechain, agent -> other agent).
-			childDepth := depth
-			if child.IsSidechain != msg.IsSidechain || child.AgentID != msg.AgentID {
-				childDepth = depth + 1
-			}
-			printMessage(child, childDepth, opts)
+	printChildren(msg, depth, opts)
+}
+
+func printChildren(msg *parser.Message, depth int, opts TerminalOptions) {
+	if opts.FlatMode {
+		return // each is printed by itself
+	}
+	for _, child := range msg.Children {
+		// Sequential messages are siblings on the parentUuid chain,
+		// not nesting; indent only when descending into a different
+		// agent's branch (main -> sidechain, agent -> other agent).
+		childDepth := depth
+		if child.IsSidechain != msg.IsSidechain || child.AgentID != msg.AgentID {
+			childDepth = depth + 1
 		}
+		printMessage(child, childDepth, opts)
 	}
 }
 

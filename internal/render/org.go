@@ -56,6 +56,9 @@ func renderOrgMessage(b *strings.Builder, msg *parser.Message, level int, opts E
 				b.WriteString("\n\n")
 			}
 		}
+		for _, child := range msg.Children {
+			renderOrgMessage(b, child, level+1, opts)
+		}
 		return
 	}
 

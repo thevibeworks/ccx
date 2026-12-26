@@ -46,6 +46,9 @@ func renderMarkdownMessage(b *strings.Builder, msg *parser.Message, opts ExportO
 			}
 		}
 		b.WriteString("---\n\n")
+		for _, child := range msg.Children {
+			renderMarkdownMessage(b, child, opts)
+		}
 		return
 	}
 
