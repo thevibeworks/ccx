@@ -221,7 +221,7 @@ if (search) {
     const n = el('article', 'result');
     let html = '<div class="result-head"><a href="' + escHTML(r.url) + '">' + lit(r.summary || t('untitled'), words) + '</a><small>' + escHTML(r.project || '') + '</small><span class="n">' + escHTML(r.time || '') + '</span></div>';
     const base = r.url.split('?')[0];
-    for (const h of r.hits || []) html += '<a class="hit" href="' + escHTML(base + '?turn=' + encodeURIComponent(h.turn) + '&find=' + encodeURIComponent(words) + (h.message_id ? '#msg-' + h.message_id : '')) + '"><span class="n">' + escHTML(/^c/.test(h.turn) ? '' : h.turn) + '</span><em>' + escHTML(t('hit_' + h.kind)) + '</em>' + lit(h.text, words) + '</a>';
+    for (const h of r.hits || []) html += '<a class="hit" href="' + escHTML(base + '?turn=' + encodeURIComponent(h.turn) + '&find=' + encodeURIComponent(words) + (h.message_id ? '#msg-' + h.message_id : '')) + '"><span class="n">' + escHTML(/^c/.test(h.turn) ? '' : h.turn) + '</span><em' + (h.kind === 'ask' ? ' class="you"' : '') + '>' + escHTML(t('hit_' + h.kind)) + '</em>' + lit(h.text, words) + '</a>';
     if (r.hits && r.hit_count > r.hits.length) html += '<a class="hit" href="' + escHTML(base + '?find=' + encodeURIComponent(words)) + '">' + escHTML(t('more_hits', r.hit_count - r.hits.length)) + '</a>';
     n.innerHTML = html;
     return n;
@@ -471,7 +471,7 @@ if (reading) {
     shown().forEach((h, i) => {
       const a = el('a', 'hit'); a.href = '#' + (h.message_id ? 'msg-' + h.message_id : 'turn-' + h.turn);
       const p = h.text.toLowerCase().indexOf(words);
-      a.append(el('span', 'n', /^c/.test(h.turn) ? '' : h.turn), el('em', '', t('hit_' + h.kind)));
+      a.append(el('span', 'n', /^c/.test(h.turn) ? '' : h.turn), el('em', h.kind === 'ask' ? 'you' : '', t('hit_' + h.kind)));
       if (p >= 0) a.append(h.text.slice(0, p), el('mark', '', h.text.slice(p, p + words.length)), h.text.slice(p + words.length)); else a.append(h.text);
       a.onclick = e => { e.preventDefault(); e.stopPropagation(); goHit(i); };
       hitsBox.append(a);

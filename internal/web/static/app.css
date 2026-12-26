@@ -293,7 +293,7 @@ mark { background: var(--here-soft); color: inherit; border-radius: 2px; }
 #hits .kinds { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 6px 8px; }
 #hits .kinds button { border: 1px solid var(--line); border-radius: var(--r); background: none; padding: 0 8px; font-size: 11px; height: 20px; color: var(--ink-2); cursor: pointer; } #hits .kinds [aria-pressed="true"] { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
 .hit { display: block; padding: 5px 6px; border-radius: 6px; font-size: 12px; color: var(--ink-2); line-height: 1.45; } .hit:hover { background: var(--inset); text-decoration: none; } .hit.now { background: var(--sheet); box-shadow: inset 3px 0 0 var(--here); }
-.hit .n { font-size: 11px; color: var(--ink-3); margin-right: 6px; } .hit em { font-style: normal; color: var(--ink-3); font-size: 11px; margin-right: 6px; }
+.hit .n { font-size: 11px; color: var(--ink-3); margin-right: 6px; } .hit em { font-style: normal; color: var(--ink-3); font-size: 11px; margin-right: 6px; } .hit em.you { color: var(--you-text); }
 #new-turns { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); height: 30px; padding: 0 14px; border: 0; border-radius: var(--r); background: var(--ink); color: var(--sheet); font-size: 12px; cursor: pointer; box-shadow: var(--shadow); }
 
 /* --- Plain pages --- */
