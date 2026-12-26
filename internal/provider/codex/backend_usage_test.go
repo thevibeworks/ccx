@@ -121,6 +121,7 @@ func TestDistributeCodexDelta_EvenSplitAcrossUntagged(t *testing.T) {
 		CacheReadTokens: 200,
 		ReasoningTokens: 400,
 	}
+	parser.PriceRequest(&delta, "gpt-5", 1200)
 	distributeCodexDelta(messages, delta)
 
 	if m1.Usage == nil || m2.Usage == nil {
@@ -137,10 +138,9 @@ func TestDistributeCodexDelta_EvenSplitAcrossUntagged(t *testing.T) {
 		t.Errorf("ReasoningTokens split = %d/%d, want 200/200", m1.Usage.ReasoningTokens, m2.Usage.ReasoningTokens)
 	}
 
-	// Cost is computed (non-zero) because both have a known model
-	if m1.Usage.CostUSD == 0 || m2.Usage.CostUSD == 0 {
-		t.Errorf("expected non-zero CostUSD for both (model gpt-5), got %v / %v",
-			m1.Usage.CostUSD, m2.Usage.CostUSD)
+	// So is the cost, and with it whether there was a price
+	if delta.CostUSD == 0 || m1.Usage.CostUSD+m2.Usage.CostUSD != delta.CostUSD || !m1.Usage.Priced || !m2.Usage.Priced {
+		t.Errorf("CostUSD split = %v/%v, want the halves of %v", m1.Usage.CostUSD, m2.Usage.CostUSD, delta.CostUSD)
 	}
 }
 

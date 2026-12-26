@@ -13,6 +13,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/catalog"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/redact"
 	"github.com/thevibeworks/ccx/internal/render"
 	"github.com/thevibeworks/ccx/internal/trace"
 )
@@ -101,6 +102,9 @@ func runTrace(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("parse: %w", err)
 	}
 
+	// Before the analysis, which shortens what it keeps: half a key would
+	// match no rule.
+	fullSession = redactor().Session(fullSession, redact.Parts{})
 	result := trace.Analyze(fullSession)
 
 	repoDir, resolvedFrom, gitRootWarnings := findGitRootForSession(fullSession)
@@ -123,6 +127,9 @@ func runTrace(cmd *cobra.Command, args []string) error {
 				Message: err.Error(),
 			})
 			fmt.Fprintf(os.Stderr, "warning: git correlation failed: %v\n", err)
+		}
+		for i := range result.Git.Commits {
+			result.Git.Commits[i].Subject = redactor().Text(result.Git.Commits[i].Subject)
 		}
 		// Workspace docs are analyst context, only worth carrying in
 		// the full bundle.
@@ -168,6 +175,8 @@ func runTrace(cmd *cobra.Command, args []string) error {
 // emitTrace is the one way out: whatever trace prints, text or JSON, to
 // the terminal or a file, passes here.
 func emitTrace(output []byte) error {
+	defer noteRedacted(redact.Marks(string(output)))
+
 	if traceOutput != "" {
 		dir := filepath.Dir(traceOutput)
 		if dir != "." && dir != "" {

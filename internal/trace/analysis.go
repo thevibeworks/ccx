@@ -50,7 +50,7 @@ func Analyze(session *parser.Session) *TraceResult {
 		FilePath:    session.FilePath,
 		Provider:    session.Provider,
 		ProjectName: session.ProjectName,
-		Summary:     session.Summary,
+		Summary:     session.Label(),
 		Model:       session.Model,
 		Start:       session.StartTime,
 		End:         session.EndTime,
@@ -251,7 +251,11 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 		turn.CommandName = anchor.CommandName
 	}
 
-	turn.UserText, turn.UserTextTruncated = cleanBoundedText(firstText(anchor), maxUserTextRunes)
+	said := anchor.Said()
+	if anchor.IsCommand {
+		said = firstText(anchor) // condensed below, with what the command printed
+	}
+	turn.UserText, turn.UserTextTruncated = cleanBoundedText(said, maxUserTextRunes)
 
 	editSet := make(map[string]struct{})
 	readSet := make(map[string]struct{})

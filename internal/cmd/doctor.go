@@ -22,7 +22,11 @@ Also checks that the record is whole: Claude Code's transcript
 retention (cleanupPeriodDays; the default deletes after 30 days), and
 whether every session named in prompt history still has a transcript
 on disk. A month that fell out of the store is listed with its prompt
-and session counts.`,
+and session counts.
+
+And that its costs are honest: ccx carries the vendors' list prices, a
+model that came out later has none, and doctor names it with its share
+of the tokens.`,
 	RunE: runDoctor,
 }
 
@@ -52,6 +56,9 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 			totalSessions += len(p.Sessions)
 		}
 		fmt.Printf("[OK] Projects: %d found (%d sessions)\n", len(projects), totalSessions)
+		priced, unpriced := reportPrices(projects)
+		fmt.Printf("[OK] %s\n", priced)
+		warnings = append(warnings, unpriced...)
 	}
 
 	claudeHome := config.ClaudeHome()

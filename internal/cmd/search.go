@@ -21,6 +21,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/redact"
 	"github.com/thevibeworks/ccx/internal/when"
 )
 
@@ -411,13 +412,15 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	out := redact.NewMeter(os.Stdout)
+	defer func() { noteRedacted(out.Counts) }()
 	if searchJSON {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(results)
 	}
 
-	return printSearchResults(results, searchContent)
+	return printSearchResults(out, results, searchContent)
 }
 
 // sortSearchResults orders results. "hits": match kind (Priority),
@@ -471,8 +474,8 @@ func searchWorkers(content bool) int {
 	return n
 }
 
-func printSearchResults(results []searchResult, withFirst bool) error {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+func printSearchResults(out io.Writer, results []searchResult, withFirst bool) error {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	// LAST = last activity (session end time): the same timestamp
 	// --after/--before filter on and results sort by, so a filtered
 	// row never displays a date outside the requested window. FIRST =
@@ -651,7 +654,7 @@ func (ss sessionSearcher) match(s *parser.Session, projDisplay string) *searchRe
 			Project:  projDisplay,
 			Session:  truncateID(s.ID, 8),
 			Path:     s.FilePath,
-			Summary:  sessionSummaryPreview(s.Summary, 64),
+			Summary:  sessionSummaryPreview(redactor().Text(s.Label()), 64),
 			Time:     formatAge(s.EndTime),
 			Priority: 0,
 			lastTime: s.EndTime,
@@ -659,13 +662,13 @@ func (ss sessionSearcher) match(s *parser.Session, projDisplay string) *searchRe
 	}
 
 	var res *searchResult
-	if ss.m.matches(s.Summary) {
+	if ss.m.matches(s.GetSummary()) {
 		res = &searchResult{
 			Type:     "session",
 			Project:  projDisplay,
 			Session:  truncateID(s.ID, 8),
 			Path:     s.FilePath,
-			Summary:  sessionSummaryPreview(s.Summary, 64),
+			Summary:  sessionSummaryPreview(redactor().Text(s.Label()), 64),
 			Time:     formatAge(s.EndTime),
 			Priority: 2,
 			lastTime: s.EndTime,
@@ -714,7 +717,7 @@ func (ss sessionSearcher) match(s *parser.Session, projDisplay string) *searchRe
 		hits[i].Path = s.FilePath
 	}
 
-	summary := fmt.Sprintf("%d hits · %s", n, sessionSummaryPreview(s.Summary, 48))
+	summary := fmt.Sprintf("%d hits · %s", n, sessionSummaryPreview(redactor().Text(s.Label()), 48))
 	if len(previews) > 0 {
 		summary = fmt.Sprintf("%d hits · [%s] %s", n, previews[0].Role, truncateDisplay(previews[0].Text, 56))
 	}
@@ -766,12 +769,14 @@ func printSearchHits(hits []searchHit) error {
 		fmt.Println("No hits found.")
 		return nil
 	}
+	out := redact.NewMeter(os.Stdout)
+	defer func() { noteRedacted(out.Counts) }()
 	if searchJSON {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(hits)
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "TIME\tSESSION\tROLE\tMESSAGE\tQUOTE")
 	for _, h := range hits {
 		t := "-"
@@ -861,7 +866,7 @@ func scanConversationText(p sessionParser, path string, m textMatcher, wantHits 
 				}
 				msgHits := 0
 				quote := ""
-				for _, b := range msg.Content {
+				for _, b := range msg.Shown() {
 					if b.Type != "text" && b.Type != "thinking" {
 						continue
 					}
@@ -927,7 +932,7 @@ func matchSnippet(text string, idx, qlen int) string {
 	for end < len(text) && !utf8.RuneStart(text[end]) {
 		end++
 	}
-	out := cleanDisplayText(text[start:end])
+	out := cleanDisplayText(redactor().Window(text, start, end, "", ""))
 	if start > 0 {
 		out = "..." + out
 	}

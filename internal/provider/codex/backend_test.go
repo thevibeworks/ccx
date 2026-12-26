@@ -3,6 +3,7 @@ package codex
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/thevibeworks/ccx/internal/parser"
@@ -583,7 +584,9 @@ func TestQuickParseSessionPricesTokenCountTotalsAndFlagsUnknownModels(t *testing
 {"timestamp":"2026-08-20T13:00:01Z","type":"turn_context","payload":{"cwd":"/tmp/work/priced","model":"`+model+`"}}
 {"timestamp":"2026-08-20T13:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"price me"}}
 {"timestamp":"2026-08-20T13:00:03Z","type":"event_msg","payload":{"type":"agent_message","message":"ok"}}
-{"timestamp":"2026-08-20T13:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000000,"cached_input_tokens":600000,"output_tokens":100000,"reasoning_output_tokens":20000,"total_tokens":1100000}}}}
+{"timestamp":"2026-08-20T13:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200000,"cached_input_tokens":100000,"output_tokens":10000,"reasoning_output_tokens":2000,"total_tokens":210000},"last_token_usage":{"input_tokens":200000}}}}
+{"timestamp":"2026-08-20T13:00:05Z","type":"event_msg","payload":{"type":"agent_message","message":"more"}}
+{"timestamp":"2026-08-20T13:00:06Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":600000,"cached_input_tokens":400000,"output_tokens":20000,"reasoning_output_tokens":4000,"total_tokens":620000},"last_token_usage":{"input_tokens":400000}}}}
 `)
 	}
 	rollout("rollout-20260820T130000-thread-sol.jsonl", "gpt-5.6-sol")
@@ -605,15 +608,23 @@ func TestQuickParseSessionPricesTokenCountTotalsAndFlagsUnknownModels(t *testing
 	if sol == nil {
 		t.Fatalf("no gpt-5.6-sol session among %d", len(projects[0].Sessions))
 	}
-	// 400k uncached input @ $4 + 600k cached @ $0.40 + 100k output @ $20 = 1.6 + 0.24 + 2.0
-	if got := sol.Stats.CostUSD; got < 3.83 || got > 3.85 {
-		t.Fatalf("sol CostUSD = %v, want ~3.84", got)
+	// The first request: 100k input @ $5 + 100k cached @ $0.50 + 10k output @ $30 = 0.50 + 0.05 + 0.30.
+	// The second is longer than 272k: 100k @ $10 + 300k @ $1 + 10k @ $45 = 1.00 + 0.30 + 0.45.
+	if got := sol.Stats.CostUSD; got < 2.599 || got > 2.601 {
+		t.Fatalf("sol CostUSD = %v, want 2.60", got)
+	}
+	full, err := backend.ParseSession(sol.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := full.Stats.CostUSD - sol.Stats.CostUSD; diff < -1e-9 || diff > 1e-9 || !reflect.DeepEqual(full.Models, sol.Models) {
+		t.Fatalf("the session page says %v (%+v), the list %v (%+v)", full.Stats.CostUSD, full.Models, sol.Stats.CostUSD, sol.Models)
 	}
 	if sol.Stats.CostStatus() != "priced" || sol.Stats.UnpricedTokens != 0 {
 		t.Fatalf("sol status = %q unpriced = %d", sol.Stats.CostStatus(), sol.Stats.UnpricedTokens)
 	}
 	unk := byModel["gpt-99-future"]
-	if unk == nil || unk.Stats.CostUSD != 0 || unk.Stats.CostStatus() != "unpriced" || unk.Stats.UnpricedTokens != 1100000 {
+	if unk == nil || unk.Stats.CostUSD != 0 || unk.Stats.CostStatus() != "unpriced" || unk.Stats.UnpricedTokens != 620000 {
 		t.Fatalf("unknown-model session must be unpriced, not free: %+v", unk.Stats)
 	}
 }

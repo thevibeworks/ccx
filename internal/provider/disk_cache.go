@@ -101,6 +101,9 @@ func (d *diskCache) get(sourcePath string, mtime time.Time, size int64) (*parser
 		_ = os.Remove(cp)
 		return nil, false
 	}
+	if entry.Session != nil && !entry.Session.Models.Current() {
+		return nil, false // its costs were worked out with other prices
+	}
 	return entry.Session, true
 }
 

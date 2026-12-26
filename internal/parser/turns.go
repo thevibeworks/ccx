@@ -1,7 +1,6 @@
 package parser
 
 import (
-	"strings"
 	"time"
 )
 
@@ -63,11 +62,12 @@ func (e *Exchange) Duration() time.Duration {
 }
 
 // TotalTokens returns the sum of all token categories for the exchange.
+// Reasoning is part of the output and not counted again.
 func (e *Exchange) TotalTokens() int {
 	if e == nil {
 		return 0
 	}
-	return e.InputTokens + e.OutputTokens + e.CacheReadTokens + e.CacheCreateTokens + e.ReasoningTokens
+	return e.InputTokens + e.OutputTokens + e.CacheReadTokens + e.CacheCreateTokens
 }
 
 // CountSteps returns how many steps of a given kind live in this
@@ -355,23 +355,8 @@ func exchangeSnippet(msg *Message) string {
 	if msg == nil {
 		return ""
 	}
-	if msg.IsCommand && msg.CommandName != "" {
-		if msg.CommandArgs != "" {
-			return "/" + msg.CommandName + " " + msg.CommandArgs
-		}
-		return "/" + msg.CommandName
-	}
-	for _, block := range msg.Content {
-		if block.Type == "text" && block.Text != "" {
-			text := strings.TrimSpace(block.Text)
-			if text == "" {
-				continue
-			}
-			if idx := strings.Index(text, "\n"); idx > 0 {
-				text = text[:idx]
-			}
-			return text
-		}
+	if said := msg.Said(); said != "" {
+		return firstLine(said)
 	}
 	return "(no text)"
 }

@@ -184,6 +184,8 @@ var en = map[string]string{
 	"fact.failed_other":      "%s failed",
 	"fact.denied_one":        "denied",
 	"fact.denied_other":      "%s denied",
+	"fact.redacted_one":      "1 credential redacted",
+	"fact.redacted_other":    "%s credentials redacted",
 	"fact.stopped":           "stopped by you",
 	"fact.file_edited_one":   "1 file edited",
 	"fact.file_edited_other": "%s files edited",

@@ -65,7 +65,7 @@ func exportMessageMd(b *strings.Builder, msg *parser.Message) {
 		b.WriteString(fmt.Sprintf("### %s (%s)\n\n", msg.Type, when.Clock(msg.Timestamp)))
 	}
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		switch block.Type {
 		case "text":
 			b.WriteString(block.Text + "\n\n")
@@ -121,7 +121,7 @@ func exportMessageOrg(b *strings.Builder, msg *parser.Message) {
 		b.WriteString(fmt.Sprintf("** %s [%s]\n", msg.Type, when.Clock(msg.Timestamp)))
 	}
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		switch block.Type {
 		case "text":
 			b.WriteString(block.Text + "\n")
@@ -145,7 +145,7 @@ func exportMessageOrg(b *strings.Builder, msg *parser.Message) {
 // Format: YYYY-MM-DD-first-words-of-summary.txt
 func generateExportFilename(s *parser.Session) string {
 	date := when.Day(s.StartTime)
-	summary := strings.ToLower(s.Summary)
+	summary := strings.ToLower(s.Label())
 	// Remove special characters, keep only alphanumeric and spaces
 	var clean strings.Builder
 	for _, r := range summary {
@@ -190,7 +190,7 @@ func exportMessageTxt(b *strings.Builder, msg *parser.Message) {
 	case parser.KindCompactSummary:
 		b.WriteString("══════════════════ Conversation compacted ═════════════════\n\n")
 	case parser.KindUserPrompt:
-		b.WriteString(fmt.Sprintf("> %s\n\n", getFirstTextContent(msg)))
+		b.WriteString(fmt.Sprintf("> %s\n\n", msg.Said()))
 	case parser.KindCommand:
 		b.WriteString(fmt.Sprintf("> %s %s\n\n", msg.CommandName, msg.CommandArgs))
 	case parser.KindMeta:

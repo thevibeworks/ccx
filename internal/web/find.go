@@ -158,9 +158,6 @@ func searchRun(r *run, query string, limit int) (hits []hit, total int) {
 				parts = append(parts, b.Text)
 			}
 		}
-		if m.Kind == parser.KindCommand {
-			parts = append(parts, m.CommandName+" "+m.CommandArgs)
-		}
 		return strings.Join(parts, "\n")
 	}
 	var walk func(steps []*step, key string)
@@ -203,7 +200,12 @@ func searchRun(r *run, query string, limit int) (hits []hit, total int) {
 	}
 	for _, t := range r.Turns {
 		if t.Ask != nil {
-			add("ask", t.Key, t.Ask, texts(t.Ask))
+			add("ask", t.Key, t.Ask, t.Ask.Said())
+			for _, part := range parser.SplitPrompt(texts(t.Ask)) {
+				if part.Kind == parser.PromptReminder {
+					add("output", t.Key, t.Ask, part.Text)
+				}
+			}
 		}
 		for _, m := range []*parser.Message{t.Compact, t.Tail} {
 			if m != nil {

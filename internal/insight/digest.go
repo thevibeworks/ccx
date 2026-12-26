@@ -332,7 +332,7 @@ func BuildReport(bundle *sessionlog.Bundle, lookup SessionLookup, includeRecords
 			continue
 		}
 		d.Model = s.Model
-		d.Summary = s.Summary
+		d.Summary = s.Label()
 		used := s.Stats.AllIn() // a session and its subagents are one session here
 		d.Tokens = used.TotalTokens()
 		d.CostUSD = used.CostUSD

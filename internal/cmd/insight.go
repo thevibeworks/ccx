@@ -14,6 +14,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/insight"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/redact"
 	"github.com/thevibeworks/ccx/internal/sessionlog"
 )
 
@@ -120,6 +121,7 @@ func runInsight(cmd *cobra.Command, args []string) error {
 		ProjectName:   projectName,
 		IncludeRaw:    false,
 		Now:           time.Now().In(loc),
+		Redact:        redactor(),
 	})
 	if err != nil {
 		return err
@@ -132,12 +134,15 @@ func runInsight(cmd *cobra.Command, args []string) error {
 	report.Command = insightCommand(cmd, args)
 
 	if insightJSON {
-		enc := json.NewEncoder(os.Stdout)
+		out := redact.NewMeter(os.Stdout)
+		defer func() { noteRedacted(out.Counts) }()
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(report)
 	}
 
 	page := insight.RenderHTML(report)
+	defer noteRedacted(redact.Marks(string(page)))
 	outputPath := insightOutput
 	if outputPath == "" {
 		name := fmt.Sprintf("%s-%s.html", time.Now().In(loc).Format("2006-01-02"), scopeName)
@@ -172,6 +177,7 @@ func sessionAccounting(providerFilter string) insight.SessionLookup {
 	}
 	byID := make(map[string]*parser.Session, len(sessions))
 	for _, s := range sessions {
+		s.Summary = redactor().Text(s.Summary)
 		byID[s.ID] = s
 	}
 	return func(id string) *parser.Session { return byID[id] }

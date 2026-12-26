@@ -65,8 +65,13 @@ ccx
 ├── skills                        # Manage bundled agent skills
 │   └── install --scope user|project  # Install skills matching this binary
 ├── config                        # Show / init config
-└── doctor                        # Check setup, transcript retention, and months where history has prompts but no transcript
+└── doctor                        # Check setup, transcript retention, months where history has prompts but no transcript, and models without a price
 ```
+
+`trace`, `export`, `log`, `insight`, `search`, `sessions` and `related`
+replace credentials with `[redacted:<kind>]` and say so on stderr. The
+value is still in the transcript: tell the user where, and do not reach
+for `--no-redact` to repeat it.
 
 ## Quick Start
 

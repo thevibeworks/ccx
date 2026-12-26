@@ -48,7 +48,7 @@ func ExecMarkdown(session *parser.Session) string {
 
 	// Header: id + summary + session totals
 	b.WriteString(fmt.Sprintf("# Session %s\n\n", session.ID))
-	if s := strings.TrimSpace(session.Summary); s != "" && s != "(no summary)" {
+	if s := strings.TrimSpace(session.Label()); s != "" {
 		b.WriteString("> " + s + "\n\n")
 	}
 	writeSessionHeaderFacts(&b, session)
@@ -114,7 +114,7 @@ func ExecMarkdown(session *parser.Session) string {
 			continue
 		}
 
-		userText := firstTextBlock(block.anchor)
+		userText := block.anchor.Said()
 		edits := extractEditedFiles(block.messages)
 		summary := lastAssistantText(block.messages)
 

@@ -2,10 +2,12 @@ package web
 
 import (
 	"io"
+	"slices"
 
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/i18n"
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/redact"
 )
 
 // ExportOptions says what goes into an exported page. What is left out is
@@ -31,6 +33,9 @@ func exportHTML(w io.Writer, l loc, project string, s *parser.Session, opts Expo
 	sp.Live = false
 	l.fillSession(&sp, run, renderer{loc: l, run: run, inline: true, answers: opts.Answers})
 	sp.AnswersOnly = opts.Answers
+	if counts := redact.Marks(string(sp.Body)); len(counts) > 0 {
+		sp.Facts = append(sp.Facts, fact{Value: l.n("fact.redacted", counts.Total()), Tip: counts.String()})
+	}
 	p := page{loc: l, Title: sp.Title + " - ccx", Class: "reader export", Export: true, Data: sp}
 	if opts.Theme == "light" || opts.Theme == "dark" {
 		p.Theme = opts.Theme
@@ -39,29 +44,32 @@ func exportHTML(w io.Writer, l loc, project string, s *parser.Session, opts Expo
 }
 
 // leaveOut drops the thinking, or what the subagents did, from the steps.
-// A subagent keeps its line: that it ran is part of the session.
+// A subagent keeps its line: that it ran is part of the session. What the
+// harness told the agent goes in any case.
 func (r *run) leaveOut(thinking, agents bool) {
 	strip := func(steps []*step) {
 		for _, st := range steps {
-			kept := st.Items[:0:0]
-			for _, it := range st.Items {
-				if it.Kind != itemThinking {
-					kept = append(kept, it)
-				}
-			}
-			st.Items = kept
+			st.Items = slices.DeleteFunc(st.Items, func(it item) bool {
+				return it.Kind == itemThinking && thinking || it.Kind == itemNote && harnessNote(it.Msg)
+			})
 		}
 	}
 	for _, a := range r.Agents {
 		if agents && len(a.Steps) > 0 {
 			a.Steps, a.LeftOut = nil, true
-		} else if thinking {
-			strip(a.Steps)
 		}
+		strip(a.Steps)
 	}
-	if thinking {
-		for _, t := range r.Turns {
-			strip(t.Steps)
-		}
+	for _, t := range r.Turns {
+		t.Preamble = slices.DeleteFunc(t.Preamble, harnessNote)
+		strip(t.Steps)
 	}
+}
+
+// harnessNote is text the client put into the conversation for the agent:
+// instructions, reminders, account details. On the reader's own page it is
+// folded away; a file is for passing on, and it says things about the
+// person that they did not say.
+func harnessNote(m *parser.Message) bool {
+	return m.Kind == parser.KindMeta || m.Kind == parser.KindSystem
 }

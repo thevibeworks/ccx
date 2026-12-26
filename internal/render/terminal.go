@@ -29,6 +29,9 @@ type TerminalOptions struct {
 	FlatMode     bool
 	Color        bool
 	Theme        string
+	// Target is the id of the message somebody came to see: nothing in it
+	// is collapsed or cut.
+	Target string
 }
 
 const (
@@ -103,12 +106,13 @@ var (
 func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 	indent := strings.Repeat("  ", depth)
 
+	whole := opts.Target != "" && msg.UUID == opts.Target
 	if msg.IsCompacted {
-		printCompacted(msg, indent)
+		printCompacted(msg, indent, whole)
 		return
 	}
 
-	if msg.IsSidechain && !opts.ShowAgents {
+	if msg.IsSidechain && !opts.ShowAgents && !whole {
 		return
 	}
 
@@ -124,12 +128,12 @@ func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 		fmt.Printf("\n%s%s%s[ASSISTANT] %s%s\n", indent, colorBold, colorAssist, ts, colorReset)
 	}
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		if block.Type == "tool_result" {
-			printToolResult(block, indent, ts)
+			printToolResult(block, indent, ts, whole)
 			continue
 		}
-		printContentBlock(block, indent, opts)
+		printContentBlock(block, indent, opts, whole)
 	}
 
 	if !opts.FlatMode {
@@ -146,7 +150,7 @@ func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 	}
 }
 
-func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOptions) {
+func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOptions, whole bool) {
 	switch block.Type {
 	case "text":
 		if block.Text != "" {
@@ -157,7 +161,7 @@ func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOp
 		}
 
 	case "thinking":
-		if opts.ShowThinking && block.Text != "" {
+		if (opts.ShowThinking || whole) && block.Text != "" {
 			fmt.Printf("\n%s%s[THINKING]%s\n", indent, colorThink, colorReset)
 			text := wrapText(sanitizeContent(block.Text), 80-len(indent))
 			for _, line := range strings.Split(text, "\n") {
@@ -171,7 +175,7 @@ func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOp
 		resultTools[block.ToolID] = block.ToolName
 		fmt.Printf("\n%s%s[TOOL: %s]%s\n", indent, colorTool, block.ToolName, colorReset)
 		if block.ToolInput != nil {
-			printToolInput(block.ToolInput, indent+"  ")
+			printToolInput(block.ToolInput, indent+"  ", whole)
 		}
 
 	case "image":
@@ -179,12 +183,12 @@ func printContentBlock(block parser.ContentBlock, indent string, opts TerminalOp
 	}
 }
 
-func printCompacted(msg *parser.Message, indent string) {
+func printCompacted(msg *parser.Message, indent string, whole bool) {
 	fmt.Printf("\n%s%s═══ [COMPACTED] ═══%s\n", indent, colorCompact, colorReset)
 	for _, block := range msg.Content {
 		if block.Type == "text" && block.Text != "" {
 			summary := sanitizeContent(block.Text)
-			if len(summary) > 200 {
+			if !whole && len(summary) > 200 {
 				summary = summary[:197] + "..."
 			}
 			fmt.Printf("%s%s%s%s\n", indent, colorDim, summary, colorReset)
@@ -202,13 +206,13 @@ const (
 	errorOutputLines = 10
 )
 
-func printToolInput(input any, indent string) {
+func printToolInput(input any, indent string, whole bool) {
 	fields, ok := input.(map[string]any)
 	if !ok {
 		if text, isText := input.(string); isText {
-			printLines(text, indent, inputLines, "")
+			printLines(text, indent, inputLines, "", whole)
 		} else {
-			printLines(compactJSON(input), indent, inputLines, "")
+			printLines(compactJSON(input), indent, inputLines, "", whole)
 		}
 		return
 	}
@@ -219,14 +223,14 @@ func printToolInput(input any, indent string) {
 		}
 		if text = strings.TrimRight(text, "\n"); strings.Contains(text, "\n") {
 			fmt.Printf("%s%s:\n", indent, key)
-			printLines(text, indent+"  ", inputLines, "")
+			printLines(text, indent+"  ", inputLines, "", whole)
 		} else {
-			printLines(key+": "+text, indent, inputLines, "")
+			printLines(key+": "+text, indent, inputLines, "", whole)
 		}
 	}
 }
 
-func printToolResult(block parser.ContentBlock, indent, ts string) {
+func printToolResult(block parser.ContentBlock, indent, ts string, whole bool) {
 	tool := block.ToolName
 	if tool == "" {
 		tool = resultTools[block.ToolID]
@@ -240,13 +244,13 @@ func printToolResult(block parser.ContentBlock, indent, ts string) {
 	}
 	fmt.Printf("\n%s%s[%s] %s%s\n", indent, color, label, ts, colorReset)
 	if text := strings.Trim(ResultText(block.ToolResult), "\n"); text != "" {
-		printLines(text, indent+"  ", lines, colorDim)
+		printLines(text, indent+"  ", lines, colorDim, whole)
 	}
 }
 
 // printLines prints the first lines of a text, each cut to a width, and
-// says how many it left out.
-func printLines(text, indent string, limit int, color string) {
+// says how many it left out; whole prints all of it.
+func printLines(text, indent string, limit int, color string, whole bool) {
 	reset := ""
 	if color != "" {
 		reset = colorReset
@@ -256,18 +260,18 @@ func printLines(text, indent string, limit int, color string) {
 		lines = breakLines(lines, callLineWidth) // input: a long command is read to its end
 	}
 	left := len(lines) - limit
-	if left > 0 {
+	if left > 0 && !whole {
 		lines = lines[:limit]
 		callsCut = true
 	}
 	for _, line := range lines {
-		if r := []rune(line); len(r) > callLineWidth {
+		if r := []rune(line); len(r) > callLineWidth && !whole {
 			line = string(r[:callLineWidth-3]) + "..."
 			callsCut = true
 		}
 		fmt.Printf("%s%s%s%s\n", indent, color, line, reset)
 	}
-	if left > 0 {
+	if left > 0 && !whole {
 		fmt.Printf("%s%s... (%d more lines)%s\n", indent, colorDim, left, colorReset)
 	}
 }

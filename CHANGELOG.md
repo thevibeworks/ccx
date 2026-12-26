@@ -57,6 +57,26 @@ A security release for `ccx web` and exported pages: please update.
 - Reports under `/insights` run in a sandbox: their scripts work, and cannot reach the sessions. A report that keeps state in the browser's storage loses it there; opened as a file it does not.
 - The parse cache in `$XDG_DATA_HOME/ccx` holds copies of transcripts that every user of the machine could read. It is private now, and so are new insight reports.
 
+### Changed
+- **Credentials are redacted in derived output** (#45): `ccx trace` in every form, `export` in every format, `log` with `--raw` too, `insight`, `search` and its `--hits`, `sessions` and `related` print `[redacted:<kind>]` in place of authorization headers, API keys, issued tokens (`sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `npm_`, `AKIA`, `xoxb-`, `AIza`), JWTs, private key blocks, passwords in URLs, and values under a name like `API_KEY=` or `"password":`. It happens before text is shortened, so no half of a key is left. How many were replaced goes to stderr. `--no-redact` gives the text as it was. Hashes, UUIDs and message ids are left alone. `ccx view` and the web pages show a transcript as it is; files downloaded from them are redacted, and the HTML, Markdown, Org and text ones say how many values are missing (`&redact=0` keeps them).
+- The settings page and `/api/settings` hide keys in the config files they show, as the list of environment values already did.
+- `trace`, `insight`, `related` and `search` call a session by its title when it has one, as the list does, and `search` finds it by that title. `summary` in their JSON was the first prompt; the prompt itself is in `turns[]` and `prompts[]` as before. A session nobody named has an empty `summary` in `ccx.outline.v1`, not `(no summary)`.
+- In `ccx.log.v1`, the text of a `user_prompt` is what the human said and that of a `command` is `/name args`. Both carried the tags of the transcript; `raw_json` still does.
+- **Costs are different, mostly lower.** A model was priced as the family it belongs to: Opus 5.5 and 5.6 as Opus 5, Fable 5.1 and 5.2 as Fable 5, Sonnet 5.5 and 5.6 as Sonnet 5, and every GPT-5.x before 5.6 at one rate that was never published. Each model now has its own row, taken from the vendor's pricing page, and a model without a row is unknown. On a store that has used all of them, the Claude total is 19% lower.
+- `ccx doctor` names the models it has no price for, with their share of the tokens. For Claude and GPT models newer than your ccx it reads the price list [cctrace](https://github.com/thevibeworks/cctrace) keeps, when there is one, and says so. ccx still makes no network requests.
+
+### Added
+- Prices for Fable 5.1 and 5.2, Opus 5.5 and 5.6, Sonnet 5.5 and 5.6, Haiku 5.5, the GPT-6 family, GPT-5.5, and the GPT-5.x models Codex has used.
+
+### Fixed
+- **Long requests are billed as such**: Haiku 5.5 over 100,000 input tokens and GPT models over 272,000 cost more for the whole request. Codex sessions are priced request by request for this, in the list as on the page.
+- A new price reaches old sessions. Costs were kept in the cache until the transcript changed.
+- Reasoning tokens of Codex sessions were counted twice in the tokens of a turn in Markdown and Org exports, and in `unpriced_tokens`.
+- **Pasted text no longer drags its tags along.** Claude Code now closes a paste with `</pasted_content id="...">`, so the outline, the heads of turns and the exports began with `<pasted_content id="178d">`. One function now says what the human said, and every view, trace, search and export asks it: tags go, the pasted text stays, also when a tag never closes, and lines the harness put into the same message (`<system-reminder>`) are left out. The session page still shows them, folded.
+- **A session is named after the conversation as it stands** (#46): the user's title, then the last generated one, then the first prompt that was not edited or taken back. A session that begins with `/clear` is named after what came next. Titles in the older `summary` form are used only when they are about this conversation; files that hold nothing but titles of other conversations are no longer listed.
+- **`ccx view --at` shows the message it lands on in full** (#39): its thinking, its call and its result. It printed `[thinking collapsed...]` for the very text a search had cited. The messages around it stay short.
+- The arguments of a tool call come in the same order in every export and in `ccx view`. They changed places from run to run.
+
 ## [0.19.0] - 2026-12-22
 
 ### Changed

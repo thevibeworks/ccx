@@ -108,7 +108,8 @@ func DiscoverProjectSessions(projectPath string) ([]*Session, error) {
 	}
 	list := func(s *Session) *Session {
 		if hasDir[s.ID] {
-			s.Stats.Agents = cachedAgentUsage(s.FilePath)
+			used, models := cachedAgentUsage(s.FilePath)
+			s.Stats.Agents, s.Models = used, s.Models.With(models)
 		}
 		return s
 	}
@@ -183,6 +184,7 @@ func quickParseListableSession(sessionPath, fileName, projectPath string) *Sessi
 		CWD:         meta.CWD,
 		Model:       meta.Model,
 		Shape:       meta.Shape,
+		Models:      meta.Models,
 	}
 }
 

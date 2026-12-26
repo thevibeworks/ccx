@@ -11,6 +11,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/redact"
 	"github.com/thevibeworks/ccx/internal/render"
 	"github.com/thevibeworks/ccx/internal/web"
 )
@@ -150,10 +151,14 @@ func runExport(cmd *cobra.Command, args []string) error {
 	if fullSession.Title == "" {
 		fullSession.Title = session.Title
 	}
+	fullSession = redactor().Session(fullSession, redact.Parts{Results: true})
 	content, err := exportContent(fullSession, session.ProjectName, opts)
 	if err != nil {
 		return fmt.Errorf("failed to render: %w", err)
 	}
+	counts := redact.Marks(content)
+	content = render.WithRedactionNote(content, format, counts)
+	defer noteRedacted(counts)
 
 	if output == "-" {
 		fmt.Print(content)

@@ -39,7 +39,7 @@ type Project struct {
 // struct versions silently, so without this stamp an upgraded binary
 // keeps serving parses produced by the old code until the source
 // session file itself happens to change.
-const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ReviewOf, Session.Shape
+const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ReviewOf, Session.Shape, the first prompt is the one on the living branch, tags of pasted text and harness lines are read in one place, Session.Models
 
 type Session struct {
 	ID           string
@@ -62,8 +62,9 @@ type Session struct {
 	Version   string
 	GitBranch string
 	CWD       string
-	Model     string // Primary model used (from first assistant message)
-	Shape     string // The run at a glance (see ShapeBuilder); empty when not measured
+	Model     string    // Primary model used (from first assistant message)
+	Models    ModelUses // Every model used, subagents included, with the price it was given
+	Shape     string    // The run at a glance (see ShapeBuilder); empty when not measured
 }
 
 // SessionFile is a transcript found by its name alone, unread.
@@ -218,12 +219,13 @@ type MessageUsage struct {
 	Priced              bool    // false when the model had no pricing row (CostUSD is then "unknown", not 0)
 }
 
-// Total returns the sum of all token categories.
+// Total returns the sum of all token categories. Reasoning is part of the
+// output and not counted again.
 func (u *MessageUsage) Total() int {
 	if u == nil {
 		return 0
 	}
-	return u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheCreateTokens + u.ReasoningTokens
+	return u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheCreateTokens
 }
 
 type Message struct {

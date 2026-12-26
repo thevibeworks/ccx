@@ -291,7 +291,7 @@ func (r *renderer) shown(steps []*step) []*step {
 func (r *renderer) ask(t *turn) {
 	m := t.Ask
 	class := "ask"
-	if text := firstText(m); len(text) > 220 || strings.Count(strings.TrimSpace(text), "\n") > 2 {
+	if text := parser.HumanText(firstText(m)); len(text) > 220 || strings.Count(text, "\n") > 2 {
 		class += " long" // a sentence is a heading; a page of instructions is text
 	}
 	r.w(`<header class="`, class, `" id="msg-`, sanitizeID(m.UUID), `"><div class="ask-head">`, r.addr(t.Key))
@@ -362,32 +362,25 @@ func (r *renderer) turnFacts(t *turn) string {
 	return strings.Join(parts, "")
 }
 
-var askWrapper = regexp.MustCompile(`(?s)<(pasted_content|system-reminder)(?:\s[^>]*)?>(.*?)</(?:pasted_content|system-reminder)>`)
-
-// askText separates what the human typed from what they pasted and from
+// askText sets what the human typed apart from what they pasted and from
 // what the harness added to the same message.
 func (r *renderer) askText(text string) {
-	text = stripANSI(text)
-	at := 0
-	plain := func(s string) {
-		if strings.TrimSpace(s) != "" {
-			r.clamped("md", renderMarkdown(strings.Trim(s, "\n")), strings.Count(s, "\n"), len(s))
+	for _, part := range parser.SplitPrompt(stripANSI(text)) {
+		lines := strings.Count(part.Text, "\n") + 1
+		switch part.Kind {
+		case parser.PromptReminder:
+			if r.inline {
+				continue // a file for others: see harnessNote
+			}
+			r.fold("note", r.T("note.reminder"), oneLine(clip(part.Text, 120)), len(part.Text), `<pre>`+esc(part.Text)+`</pre>`, false)
+		case parser.PromptPasted:
+			r.w(`<div class="pasted"><span class="pasted-label">`, esc(r.n("ask.pasted", lines)), `</span>`)
+			r.clamped("md", renderMarkdown(part.Text), lines, len(part.Text))
+			r.w(`</div>`)
+		default:
+			r.clamped("md", renderMarkdown(part.Text), lines-1, len(part.Text))
 		}
 	}
-	for _, g := range askWrapper.FindAllStringSubmatchIndex(text, -1) {
-		plain(text[at:g[0]])
-		at = g[1]
-		body := strings.Trim(text[g[4]:g[5]], "\n")
-		if text[g[2]:g[3]] == "system-reminder" {
-			r.fold("note", r.T("note.reminder"), oneLine(clip(body, 120)), len(body), `<pre>`+esc(body)+`</pre>`, false)
-			continue
-		}
-		lines := strings.Count(body, "\n") + 1
-		r.w(`<div class="pasted"><span class="pasted-label">`, esc(r.n("ask.pasted", lines)), `</span>`)
-		r.clamped("md", renderMarkdown(body), lines, len(body))
-		r.w(`</div>`)
-	}
-	plain(text[at:])
 }
 
 // clamped folds long blocks behind "Show all" without removing a byte.
@@ -719,17 +712,7 @@ func (r *renderer) outline() {
 }
 
 func (r *renderer) askTitle(m *parser.Message) string {
-	if m.Kind == parser.KindCommand {
-		return clip(oneLine(m.CommandName+" "+m.CommandArgs), 160)
-	}
-	text := askWrapper.ReplaceAllStringFunc(firstText(m), func(s string) string {
-		g := askWrapper.FindStringSubmatch(s)
-		if g[1] == "system-reminder" {
-			return " "
-		}
-		return " " + g[2] + " "
-	})
-	if text = clip(oneLine(stripANSI(text)), 160); text != "" {
+	if text := clip(oneLine(stripANSI(m.Said())), 160); text != "" {
 		return text
 	}
 	for _, b := range m.Content {

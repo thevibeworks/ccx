@@ -33,7 +33,8 @@ If SESSION is omitted, shows an interactive picker.
 --at MESSAGE_ID walks from a citation to its context: the message
 with that id (a search --hits message_id, a trace step message_id;
 prefixes work) plus --context N messages before and after it,
-flattened. The target is always shown, even under --brief.
+flattened. The target is always shown in full, its thinking and its
+tool calls included, even under --brief; its neighbors are not.
 
 Examples:
   ccx view e38536                     Whole session
@@ -117,12 +118,14 @@ func runView(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to parse session: %w", err)
 	}
 
+	target := ""
 	if viewAt != "" {
 		window, index, total, err := render.WindowSession(fullSession, viewAt, viewContext, viewContext)
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "message %d of %d in %s · %d before / %d after\n", index, total, truncateID(fullSession.ID, 8), viewContext, viewContext)
+		target = parser.FlattenSessionMessages(fullSession)[index-1].UUID
 		if viewBrief {
 			window = briefKeeping(window, viewAt)
 		}
@@ -140,6 +143,7 @@ func runView(cmd *cobra.Command, args []string) error {
 		ShowThinking: viewShowThinking,
 		ShowAgents:   viewShowAgents,
 		FlatMode:     viewFlat,
+		Target:       target,
 		Color:        color,
 		Theme:        config.Theme(),
 	}
@@ -225,7 +229,7 @@ func selectSession(backend provider.Backend, all bool) (*parser.Session, error) 
 	}
 
 	for i, s := range allSessions[:limit] {
-		summary := sessionSummaryPreview(s.Summary, 64)
+		summary := sessionSummaryPreview(s.Label(), 64)
 		tag := providerTag(s.Provider)
 		project := truncateDisplay(cleanDisplayText(s.ProjectName), 24)
 		fmt.Printf("  %d. %s [%s] %s\n", i+1, tag, project, summary)

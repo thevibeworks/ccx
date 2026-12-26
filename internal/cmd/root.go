@@ -165,5 +165,6 @@ func initConfig() {
 	// Persistent discovery-metadata cache: without it every project or
 	// session listing re-scans the full corpus of session files. Loaded
 	// lazily on first discovery; safe to point at a missing file.
+	parser.SetPriceCatalog(config.PriceCatalogPath())
 	parser.InitMetaCache(filepath.Join(config.DataDir(), "meta-cache.gob"))
 }

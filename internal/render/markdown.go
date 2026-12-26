@@ -69,7 +69,7 @@ func renderMarkdownMessage(b *strings.Builder, msg *parser.Message, opts ExportO
 		}
 	}
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		renderMarkdownBlock(b, block, msg.Type, opts)
 	}
 
