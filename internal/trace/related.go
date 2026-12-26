@@ -134,7 +134,7 @@ func ProfileSession(s *parser.Session) *SessionProfile {
 	}
 	p.ID = s.ID
 	p.Provider = s.Provider
-	p.Summary = s.Summary
+	p.Summary = s.Label()
 	p.Start = s.StartTime
 	p.End = s.EndTime
 

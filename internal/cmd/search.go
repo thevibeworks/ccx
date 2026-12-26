@@ -653,7 +653,7 @@ func (ss sessionSearcher) match(s *parser.Session, projDisplay string) *searchRe
 			Project:  projDisplay,
 			Session:  truncateID(s.ID, 8),
 			Path:     s.FilePath,
-			Summary:  sessionSummaryPreview(redactor().Text(s.Summary), 64),
+			Summary:  sessionSummaryPreview(redactor().Text(s.Label()), 64),
 			Time:     formatAge(s.EndTime),
 			Priority: 0,
 			lastTime: s.EndTime,
@@ -661,13 +661,13 @@ func (ss sessionSearcher) match(s *parser.Session, projDisplay string) *searchRe
 	}
 
 	var res *searchResult
-	if ss.m.matches(s.Summary) {
+	if ss.m.matches(s.GetSummary()) {
 		res = &searchResult{
 			Type:     "session",
 			Project:  projDisplay,
 			Session:  truncateID(s.ID, 8),
 			Path:     s.FilePath,
-			Summary:  sessionSummaryPreview(redactor().Text(s.Summary), 64),
+			Summary:  sessionSummaryPreview(redactor().Text(s.Label()), 64),
 			Time:     formatAge(s.EndTime),
 			Priority: 2,
 			lastTime: s.EndTime,
@@ -716,7 +716,7 @@ func (ss sessionSearcher) match(s *parser.Session, projDisplay string) *searchRe
 		hits[i].Path = s.FilePath
 	}
 
-	summary := fmt.Sprintf("%d hits · %s", n, sessionSummaryPreview(redactor().Text(s.Summary), 48))
+	summary := fmt.Sprintf("%d hits · %s", n, sessionSummaryPreview(redactor().Text(s.Label()), 48))
 	if len(previews) > 0 {
 		summary = fmt.Sprintf("%d hits · [%s] %s", n, previews[0].Role, truncateDisplay(previews[0].Text, 56))
 	}
@@ -865,7 +865,7 @@ func scanConversationText(p sessionParser, path string, m textMatcher, wantHits 
 				}
 				msgHits := 0
 				quote := ""
-				for _, b := range msg.Content {
+				for _, b := range msg.Shown() {
 					if b.Type != "text" && b.Type != "thinking" {
 						continue
 					}

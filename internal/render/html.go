@@ -89,7 +89,7 @@ func renderHTMLMessage(b *strings.Builder, msg *parser.Message, depth int, opts 
 		msg.Type, strings.ToUpper(msg.Type), msg.Timestamp.Format("15:04:05")))
 	b.WriteString("<div class=\"message-content\">\n")
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		renderHTMLBlock(b, block, opts)
 	}
 

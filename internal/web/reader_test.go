@@ -22,7 +22,7 @@ const evil = `</script><img src=x onerror=alert(1)>`
 
 var readerLines = []string{
 	`{"type":"user","uuid":"m0","isMeta":true,"timestamp":"2026-03-01T09:59:59Z","message":{"content":"Caveat: note before the first ask"}}`,
-	`{"type":"user","uuid":"u1","timestamp":"2026-03-01T10:00:00Z","cwd":"/work/app","message":{"content":[{"type":"text","text":"Fix the login ` + evil + `\n<pasted_content id=\"p\">\npasted log line\n</pasted_content>"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}}`,
+	`{"type":"user","uuid":"u1","timestamp":"2026-03-01T10:00:00Z","cwd":"/work/app","message":{"content":[{"type":"text","text":"Fix the login ` + evil + `\n<pasted_content id=\"p\">\npasted log line\n</pasted_content id=\"p\">\n<system-reminder>\nREMINDER_WORDS\n</system-reminder>"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}}`,
 	`{"type":"assistant","uuid":"th","timestamp":"2026-03-01T10:00:01Z","message":{"id":"r1","model":"claude-opus-4-8","content":[{"type":"thinking","thinking":"weighing the options"}]}}`,
 	`{"type":"assistant","uuid":"a1","timestamp":"2026-03-01T10:00:02Z","message":{"id":"r1","model":"claude-opus-4-8","content":[{"type":"text","text":"Looking at **the code** first. ` + evil + `"}]}}`,
 	`{"type":"assistant","uuid":"a1b","timestamp":"2026-03-01T10:00:03Z","message":{"id":"r1","model":"claude-opus-4-8","content":[{"type":"tool_use","id":"t_read","name":"Read","input":{"file_path":"/work/app/login.go"}}],"usage":{"input_tokens":1000,"output_tokens":500}}}`,
@@ -232,6 +232,12 @@ func TestSessionPage_ReadsAsAConversation(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?s)class="step final" id="step-1\.4".*?<ul><li>one</li><li>two</li></ul>`).MatchString(body) {
 		t.Error("the final answer should be marked and rendered in full")
+	}
+	if strings.Contains(body, "pasted_content") {
+		t.Error("the tag around a paste is not something the human said")
+	}
+	if outline := regexp.MustCompile(`(?s)<ol class="toc">.*?</nav>`).FindString(body); !strings.Contains(outline, "Fix the login") || strings.Contains(outline, "REMINDER_WORDS") {
+		t.Error("the outline repeats a line of the harness")
 	}
 	// What a call returned is fetched when the reader opens it.
 	for _, lazy := range []string{"package login", "TestLogin", "AGENT_A_WORDS", "weighing the options"} {

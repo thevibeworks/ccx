@@ -65,7 +65,7 @@ func renderOrgMessage(b *strings.Builder, msg *parser.Message, level int, opts E
 		b.WriteString(fmt.Sprintf("%s ASSISTANT %s\n", stars, ts))
 	}
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		renderOrgBlock(b, block, level, opts)
 	}
 

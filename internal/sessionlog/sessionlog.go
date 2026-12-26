@@ -692,10 +692,17 @@ func normalizeClaudeRecord(raw rawLine, red redact.Redactor) Record {
 				record.Kind = "tool_denied"
 			}
 		default:
-			if kind, ok := parser.ClassifyUserText(userTextForClassify(content)); ok {
-				record.Kind = string(kind)
-			} else {
+			text := userTextForClassify(content)
+			kind, ok := parser.ClassifyUserText(text)
+			switch {
+			case !ok:
 				record.Kind = "user_prompt"
+				record.Text = excerpt(parser.HumanText(contentPreview(content)), 1000, red)
+			case kind == parser.KindCommand:
+				record.Kind = string(kind)
+				record.Text = excerpt(parser.CommandLine(text), 1000, red)
+			default:
+				record.Kind = string(kind)
 			}
 		}
 	case "assistant":

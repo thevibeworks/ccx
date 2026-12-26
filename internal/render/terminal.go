@@ -107,7 +107,7 @@ func printMessage(msg *parser.Message, depth int, opts TerminalOptions) {
 		fmt.Printf("\n%s%s%s[ASSISTANT] %s%s\n", indent, colorBold, colorAssist, ts, colorReset)
 	}
 
-	for _, block := range msg.Content {
+	for _, block := range msg.Shown() {
 		printContentBlock(block, indent, opts)
 	}
 

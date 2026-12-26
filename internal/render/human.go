@@ -87,24 +87,21 @@ func exportHuman(session *parser.Session, opts ExportOptions) (string, error) {
 	return md.String(), nil
 }
 
-// humanTurnText joins a user message's text blocks verbatim. Image
-// blocks become a placeholder so image-only turns still show up as
-// turns instead of vanishing.
+// humanTurnText is what the human said, in full. Images become a
+// placeholder so image-only turns still show up as turns instead of
+// vanishing.
 func humanTurnText(m *parser.Message) string {
-	var parts []string
+	if said := m.Said(); said != "" {
+		return said
+	}
 	images := 0
 	for _, block := range m.Content {
-		switch block.Type {
-		case "text":
-			if strings.TrimSpace(block.Text) != "" {
-				parts = append(parts, block.Text)
-			}
-		case "image":
+		if block.Type == "image" {
 			images++
 		}
 	}
-	if len(parts) == 0 && images > 0 {
+	if images > 0 {
 		return fmt.Sprintf("[%d image(s)]", images)
 	}
-	return strings.TrimSpace(strings.Join(parts, "\n\n"))
+	return ""
 }

@@ -1,7 +1,6 @@
 package parser
 
 import (
-	"strings"
 	"time"
 )
 
@@ -355,23 +354,8 @@ func exchangeSnippet(msg *Message) string {
 	if msg == nil {
 		return ""
 	}
-	if msg.IsCommand && msg.CommandName != "" {
-		if msg.CommandArgs != "" {
-			return "/" + msg.CommandName + " " + msg.CommandArgs
-		}
-		return "/" + msg.CommandName
-	}
-	for _, block := range msg.Content {
-		if block.Type == "text" && block.Text != "" {
-			text := strings.TrimSpace(block.Text)
-			if text == "" {
-				continue
-			}
-			if idx := strings.Index(text, "\n"); idx > 0 {
-				text = text[:idx]
-			}
-			return text
-		}
+	if said := msg.Said(); said != "" {
+		return firstLine(said)
 	}
 	return "(no text)"
 }

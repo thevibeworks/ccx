@@ -231,7 +231,7 @@ func selectSession(backend provider.Backend, all bool) (*parser.Session, error) 
 	}
 
 	for i, s := range allSessions[:limit] {
-		summary := sessionSummaryPreview(s.Summary, 64)
+		summary := sessionSummaryPreview(s.Label(), 64)
 		tag := providerTag(s.Provider)
 		project := truncateDisplay(cleanDisplayText(s.ProjectName), 24)
 		fmt.Printf("  %d. %s [%s] %s\n", i+1, tag, project, summary)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -18,8 +17,8 @@ func ParseSession(filePath string) (*Session, error) {
 	defer file.Close()
 
 	var messages []*Message
-	var summaryFromFile string
 	var titles sessionTitles
+	var line lineage
 	var sessionSlug, sessionVersion, sessionBranch, sessionCWD string
 	logicalParents := make(map[string]string) // compact_boundary UUID -> logical parent UUID
 	scanner := bufio.NewScanner(file)
@@ -30,16 +29,17 @@ func ParseSession(filePath string) (*Session, error) {
 	parseErrors := 0
 	for scanner.Scan() {
 		lineNum++
-		line := scanner.Text()
-		if strings.TrimSpace(line) == "" {
+		text := scanner.Text()
+		if strings.TrimSpace(text) == "" {
 			continue
 		}
 
 		var raw rawMessage
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		if err := json.Unmarshal([]byte(text), &raw); err != nil {
 			parseErrors++
 			continue
 		}
+		line.see(&raw)
 
 		// Extract session metadata from first message that has it
 		if sessionSlug == "" && raw.Slug != "" {
@@ -63,22 +63,18 @@ func ParseSession(filePath string) (*Session, error) {
 			continue
 		}
 
-		if raw.Type == "summary" && summaryFromFile == "" {
-			if s := strings.TrimSpace(raw.Summary); s != "" {
-				summaryFromFile = s
-			}
-			continue
-		}
-
 		if raw.Type != "user" && raw.Type != "assistant" {
 			continue
 		}
 
 		msg := parseMessage(raw)
 		if msg != nil {
-			msg.RawJSON = line
+			msg.RawJSON = text
 			msg.SubAgentResult = parseToolUseResult(raw.ToolUseResult)
 			messages = append(messages, msg)
+			if raw.Type == "user" && !raw.IsMeta && !raw.IsCompactSummary && !raw.IsSidechain {
+				line.ask(raw.UUID, extractTextFromContent(raw.Message.Content))
+			}
 		}
 	}
 
@@ -118,9 +114,9 @@ func ParseSession(filePath string) (*Session, error) {
 		stats.DurationSeconds = endTime.Sub(startTime).Seconds()
 	}
 
-	summary := summaryFromFile
+	summary := line.first()
 	if summary == "" {
-		summary = extractSummary(messages)
+		summary = "(no summary)"
 	}
 
 	// Load sub-agent sidechain files. Claude Code stores sub-agent
@@ -152,7 +148,7 @@ func ParseSession(filePath string) (*Session, error) {
 		RootMessages: rootMessages,
 		Stats:        stats,
 		Slug:         sessionSlug,
-		Title:        titles.best(),
+		Title:        titles.best(line.title()),
 		Version:      sessionVersion,
 		GitBranch:    sessionBranch,
 		CWD:          sessionCWD,
@@ -274,6 +270,12 @@ func classifyMessage(msg *Message, raw rawMessage) MessageKind {
 // user-role line exactly as the full parser does.
 func ClassifyUserText(text string) (MessageKind, bool) {
 	t := strings.TrimSpace(text)
+	if strings.HasPrefix(t, "<system-reminder>") {
+		// The harness's lines can come first. What follows them decides.
+		if t = HumanText(t); t == "" {
+			return KindMeta, true
+		}
+	}
 	switch {
 	case strings.HasPrefix(t, "<command-"):
 		return KindCommand, true
@@ -446,63 +448,18 @@ func computeStats(messages []*Message) SessionStats {
 	return stats
 }
 
-func extractSummary(messages []*Message) string {
-	// Look for actual user prompts only. Skip XML-wrapped harness
-	// content (<command-name>, <local-command-stdout>, ...) — the same
-	// rule quickParseSession applies, so list and full-parse summaries
-	// agree.
-	for _, msg := range messages {
-		if msg.Kind != KindUserPrompt {
-			continue
-		}
-		for _, block := range msg.Content {
-			if block.Type != "text" || block.Text == "" {
-				continue
-			}
-			if line := promptHeadline(block.Text); line != "" {
-				return line
-			}
-		}
-	}
-	command, worked := "", false
-	for _, msg := range messages {
-		worked = worked || msg.Kind == KindAssistant
-		if command == "" && msg.Kind == KindCommand {
-			command = strings.TrimSpace(msg.CommandName + " " + msg.CommandArgs)
-		}
-	}
-	if worked && command != "" {
-		return firstLine(command)
-	}
-	return "(no summary)"
-}
-
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
 	return strings.TrimSpace(line)
 }
 
-// commandHeadline reads "/name args" out of a slash command record.
-func commandHeadline(text string) string {
+// CommandLine reads "/name args" out of a slash command record.
+func CommandLine(text string) string {
 	name := extractCommandName(text)
 	if name == "" {
 		return ""
 	}
-	return firstLine(name + " " + extractCommandArgs(text))
-}
-
-// pastedTag is the wrapper Claude Code puts around pasted text. The tag
-// is markup; what it wraps is what the human sent.
-var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>`)
-
-// promptHeadline returns the first line a human wrote, or "" when the
-// text is a harness wrapper and nobody wrote it.
-func promptHeadline(text string) string {
-	text = strings.TrimSpace(pastedTag.ReplaceAllString(text, ""))
-	if text == "" || strings.HasPrefix(text, "<") {
-		return ""
-	}
-	return firstLine(text)
+	return strings.TrimSpace(name + " " + extractCommandArgs(text))
 }
 
 func parseToolUseResult(raw json.RawMessage) *SubAgentResultData {
@@ -555,7 +512,7 @@ type SessionMeta struct {
 
 // sessionTitles collects the titles a session records about itself.
 // Claude Code rewrites the generated title as the work moves on, so the
-// last one describes the session; a title the user set beats both.
+// last one describes the session; a title the user set beats it.
 type sessionTitles struct{ custom, generated string }
 
 func (t *sessionTitles) see(custom, generated string) {
@@ -567,11 +524,15 @@ func (t *sessionTitles) see(custom, generated string) {
 	}
 }
 
-func (t *sessionTitles) best() string {
+// best falls back on older, the title in the form Claude Code used before.
+func (t *sessionTitles) best(older string) string {
 	if t.custom != "" {
 		return t.custom
 	}
-	return t.generated
+	if t.generated != "" {
+		return t.generated
+	}
+	return older
 }
 
 func quickParseSession(filePath string) (summary string, startTime, endTime time.Time, stats SessionStats, meta SessionMeta) {
@@ -586,10 +547,9 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 	scanner.Buffer(buf, 10*1024*1024)
 
 	var firstTime, lastTime time.Time
-	foundSummary := false
 	var usageByResponse responseUsage
 	var titles sessionTitles
-	command, worked := "", false // a session opened by /command is named after it
+	var branch lineage
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -599,6 +559,10 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 
 		var raw struct {
 			Type             string     `json:"type"`
+			UUID             string     `json:"uuid"`
+			Parent           string     `json:"parentUuid"`
+			LogicalParent    string     `json:"logicalParentUuid"`
+			Leaf             string     `json:"leafUuid"`
 			Timestamp        string     `json:"timestamp"`
 			IsCompactSummary bool       `json:"isCompactSummary"`
 			IsSidechain      bool       `json:"isSidechain"`
@@ -623,6 +587,8 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			continue
 		}
 		titles.see(raw.CustomTitle, raw.AITitle)
+		branch.see(&rawMessage{Type: raw.Type, UUID: raw.UUID, ParentUUID: raw.Parent, LogicalParentUUID: raw.LogicalParent,
+			IsSidechain: raw.IsSidechain, Summary: raw.Summary, LeafUUID: raw.Leaf})
 
 		// Usage is one figure per API response, and the last record of
 		// a response carries the final one (see collapseResponseUsage).
@@ -679,7 +645,6 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			}
 		} else if raw.Type == "assistant" {
 			stats.MessageCount++
-			worked = true
 			if meta.Model == "" && isModel(raw.Message.Model) {
 				meta.Model = raw.Message.Model
 			}
@@ -694,31 +659,17 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			stats.ToolCalls += countToolCalls(raw.Message.Content)
 		}
 
-		if raw.Type == "summary" && raw.Summary != "" {
-			summary = raw.Summary
-			foundSummary = true
-			continue
-		}
-
-		if !foundSummary && raw.Type == "user" && !raw.IsCompactSummary && !raw.IsMeta {
-			text := extractTextFromContent(raw.Message.Content)
-			if line := promptHeadline(text); line != "" {
-				summary = line
-				foundSummary = true
-			} else if command == "" {
-				command = commandHeadline(text)
-			}
+		if raw.Type == "user" && !raw.IsCompactSummary && !raw.IsMeta && !raw.IsSidechain {
+			branch.ask(raw.UUID, extractTextFromContent(raw.Message.Content))
 		}
 	}
 
-	if summary == "" && worked {
-		summary = command
-	}
+	summary = branch.first()
 	if summary == "" {
 		summary = "(no summary)"
 	}
 	usageByResponse.addTo(&stats)
-	meta.Title = titles.best()
+	meta.Title = titles.best(branch.title())
 
 	return summary, firstTime, lastTime, stats, meta
 }
