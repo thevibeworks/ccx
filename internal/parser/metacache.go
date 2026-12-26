@@ -114,7 +114,7 @@ func FlushMetaCache() {
 		return
 	}
 	tmp := c.path + ".tmp"
-	f, err := os.Create(tmp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // it holds first prompts
 	if err != nil {
 		return
 	}

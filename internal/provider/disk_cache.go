@@ -56,9 +56,13 @@ func init() {
 // dir. Returns an error if dir can't be created or probed — callers
 // should treat that as "no disk cache, fall through to memory only".
 func newDiskCache(dir string) (*diskCache, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	// Claude Code keeps transcripts readable by their owner alone, and
+	// this is a copy of them. The directory closes what older versions
+	// left open in it.
+	_ = os.Chmod(dir, 0o700)
 	return &diskCache{dir: dir}, nil
 }
 
@@ -113,7 +117,7 @@ func (d *diskCache) put(sourcePath string, sess *parser.Session, mtime time.Time
 
 	cp := d.cachePathFor(sourcePath)
 	tmp := cp + ".tmp"
-	f, err := os.Create(tmp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return
 	}

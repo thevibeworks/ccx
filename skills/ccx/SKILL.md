@@ -52,6 +52,7 @@ ccx
 │   └── --json                    # tempo, months[], commands, rewinds, resends, workspaces
 ├── web                           # Start web UI
 │   └── --port --host --no-open
+│   └── --allow-host NAME         # behind a tunnel/proxy: the name it is reached by (else 403)
 │   └── --project [path] --session ID --latest  # Deep-link into a view
 ├── fork <session-id>             # Fork session to current project
 │   └── --to /path                # Fork to specific directory

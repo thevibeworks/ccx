@@ -15,3 +15,5 @@ services:
       - CODEX_HOME=/data/.codex
       - XDG_CONFIG_HOME=/data/.config
       - XDG_DATA_HOME=/data/.local/share
+      # Host names a tunnel or a reverse proxy reaches ccx by, with commas.
+      - CCX_ALLOW_HOSTS=${CCX_ALLOW_HOSTS:-}

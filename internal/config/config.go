@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/viper"
 )
@@ -85,6 +86,15 @@ func CodeTheme() string {
 
 func DefaultExportFormat() string {
 	return viper.GetString("export.default_format")
+}
+
+// AllowHosts lists the names "ccx web" answers to besides local ones:
+// allow_hosts in the config, or CCX_ALLOW_HOSTS with commas between.
+func AllowHosts() []string {
+	if list, ok := viper.Get("allow_hosts").(string); ok {
+		return strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' })
+	}
+	return viper.GetStringSlice("allow_hosts")
 }
 
 func DataDir() string {

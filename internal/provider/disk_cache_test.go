@@ -61,6 +61,29 @@ func realSession(t *testing.T) *parser.Session {
 	return session
 }
 
+// Claude Code writes transcripts for their owner's eyes only; the copy in
+// ccx's cache must not be easier to read, nor stay so after an upgrade.
+func TestDiskCache_IsPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "session-cache")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dc, err := newDiskCache(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc.put("/fake/source.jsonl", &parser.Session{ID: "s"}, time.Now(), 1)
+	for path, want := range map[string]os.FileMode{dir: 0o700, dc.cachePathFor("/fake/source.jsonl"): 0o600} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s has mode %o, want %o", filepath.Base(path), got, want)
+		}
+	}
+}
+
 func TestDiskCache_RoundTripsRealSession(t *testing.T) {
 	// Prove gob can serialize a real parsed Session and deserialize
 	// it with the same shape. Without this test the disk cache could
