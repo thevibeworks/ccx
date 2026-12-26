@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 // DefaultHeadlineWidth caps outline headlines, in runes. `ccx trace
@@ -40,6 +42,8 @@ func BuildOutline(result *TraceResult, width int) *Outline {
 			SupersededByTurn:  turn.SupersededByTurn,
 			Edits:             len(turn.FilesEdited),
 			Errors:            turn.Errors,
+			UnreadCalls:       turn.UnreadCalls,
+			NoStatusCalls:     turn.NoStatusCalls,
 			Interrupts:        turn.Interrupts,
 			Denials:           turn.Denials,
 			InputTokens:       turn.InputTokens,
@@ -61,13 +65,15 @@ func BuildOutline(result *TraceResult, width int) *Outline {
 		ot.Steps = make([]OutlineStep, 0, len(turn.Steps))
 		for _, step := range turn.Steps {
 			os := OutlineStep{
-				Index:      step.Index,
-				Headline:   headline(step.Narration, width),
-				Edits:      len(step.FilesEdited),
-				Errors:     step.Errors,
-				Interrupts: step.Interrupts,
-				Denials:    step.Denials,
-				Agents:     len(step.Sidechains),
+				Index:         step.Index,
+				Headline:      headline(step.Narration, width),
+				Edits:         len(step.FilesEdited),
+				Errors:        step.Errors,
+				UnreadCalls:   step.UnreadCalls,
+				NoStatusCalls: step.NoStatusCalls,
+				Interrupts:    step.Interrupts,
+				Denials:       step.Denials,
+				Agents:        len(step.Sidechains),
 			}
 			for _, n := range step.ToolCounts {
 				os.Tools += n
@@ -166,15 +172,11 @@ func RenderOutlineText(outline *Outline) string {
 	var b strings.Builder
 
 	s := outline.Session
-	id := s.ID
-	if len(id) > 8 {
-		id = id[:8]
-	}
 	project := s.ProjectName
 	if project == "" && s.CWD != "" {
 		project = filepath.Base(s.CWD)
 	}
-	fmt.Fprintf(&b, "session %s | %s | %s | %s\n", id, s.Provider, project, s.Model)
+	fmt.Fprintf(&b, "session %s | %s | %s | %s\n", shortID(s.ID), s.Provider, project, s.Model)
 	turnsSeg := fmt.Sprintf("%d turns", outline.Stats.TurnCount)
 	if outline.Stats.SupersededTurns > 0 {
 		turnsSeg = fmt.Sprintf("%d turns (+%d superseded)", outline.Stats.TurnCount, outline.Stats.SupersededTurns)
@@ -195,11 +197,12 @@ func RenderOutlineText(outline *Outline) string {
 		}
 		humanSeg = " | " + strings.Join(parts, ", ")
 	}
-	fmt.Fprintf(&b, "%s -> %s (times %s) | active %s | %s | %d steps | %d files edited | %d tool errors%s%s\n",
-		formatOutlineTime(s.Start), formatOutlineTime(s.End), outlineZone(s.Start),
+	fmt.Fprintf(&b, "%s -> %s (times %s) | active %s | %s | %d steps | %s | %s%s%s\n",
+		when.Minute(s.Start), when.Minute(s.End), when.Zone(s.Start),
 		formatActive(outline.Stats.ActiveSecs),
 		turnsSeg, outline.Stats.StepCount,
-		outline.Stats.FilesEdited, outline.Stats.ToolErrors,
+		countText(outline.Stats.FilesEdited, "files edited", outline.Stats.UnreadCalls, "call", "not read"),
+		countText(outline.Stats.ToolErrors, "tool errors", outline.Stats.NoStatusCalls, "command", "without an exit status"),
 		humanSeg,
 		headerCost(outline.Stats.TotalCostUSD, outline.Stats.AgentsCostUSD, outline.Stats.UnpricedTokens, outline.Session.Model))
 	if tok := tokenSplit(outline.Stats.InputTokens, outline.Stats.OutputTokens,
@@ -208,16 +211,14 @@ func RenderOutlineText(outline *Outline) string {
 		fmt.Fprintf(&b, "tokens: %s\n", tok)
 	}
 	for _, w := range outline.Warnings {
-		fmt.Fprintf(&b, "warning: %s: %s\n", w.Kind, w.Message)
+		if !aboutCommits(w) {
+			fmt.Fprintf(&b, "warning: %s: %s\n", w.Kind, w.Message)
+		}
 	}
 	b.WriteString("\n")
 
 	for _, turn := range outline.Turns {
-		fmt.Fprintf(&b, "#%d %s%s%s\n",
-			turn.Index,
-			formatOutlineTime(turn.Start),
-			turnBadges(turn),
-			commitBadge(turn.LinkedCommits))
+		b.WriteString(turnLine(turn))
 		if turn.UserText != "" {
 			fmt.Fprintf(&b, "  u: %s\n", turn.UserText)
 		}
@@ -228,7 +229,152 @@ func RenderOutlineText(outline *Outline) string {
 			fmt.Fprintf(&b, "  %2d. %s%s\n", step.Index, step.Headline, stepBadges(step))
 		}
 	}
+	b.WriteString(noCommits(outline.Warnings))
 	return b.String()
+}
+
+func turnLine(turn OutlineTurn) string {
+	return fmt.Sprintf("#%d %s%s%s\n", turn.Index, when.Minute(turn.Start), turnBadges(turn), commitBadge(turn.LinkedCommits))
+}
+
+// aboutCommits: the warning explains why no turn shows a commit. In text
+// it goes where the reader misses them, after the turns; at the top it
+// reads as something wrong with the trace. JSON keeps it in warnings.
+func aboutCommits(w TraceWarning) bool {
+	switch w.Kind {
+	case "session_git_root_missing", "git_root_missing", "git_correlation_failed", "git_time_window_missing", "git_no_commits":
+		return true
+	}
+	return false
+}
+
+func noCommits(warnings []TraceWarning) string {
+	for _, w := range warnings {
+		if !aboutCommits(w) {
+			continue
+		}
+		hint := ""
+		if strings.HasSuffix(w.Kind, "git_root_missing") {
+			hint = " (--repo DIR names the repository)"
+		}
+		return "\ncommits: none linked, " + w.Message + hint + "\n"
+	}
+	return ""
+}
+
+// RenderTurnText is the drill-down from the outline: one turn, or one
+// step of it, with everything that was said and a line for every call.
+// Inputs and outputs whole are CallsReport's.
+func RenderTurnText(result *TraceResult, a Address) (string, error) {
+	turn, err := result.Select(a)
+	if err != nil {
+		return "", err
+	}
+	one := *result
+	one.Turns = []Turn{*turn}
+	outline := BuildOutline(&one, 0)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "session %s | %s | times %s\n\n", shortID(result.Session.ID), result.Session.Model, when.Zone(turn.Start))
+	b.WriteString(turnLine(outline.Turns[0]))
+	if turn.UserText != "" {
+		fmt.Fprintf(&b, "u: %s\n", turn.UserText)
+	}
+	for i, step := range turn.Steps {
+		fmt.Fprintf(&b, "\n%d.%d %s%s\n", turn.Index, step.Index, clockOrBlank(step.Timestamp), stepBadges(outline.Turns[0].Steps[i]))
+		if step.Narration == "" {
+			b.WriteString("(no narration)\n")
+		} else {
+			b.WriteString(step.Narration + "\n")
+		}
+		for _, c := range step.Calls {
+			b.WriteString(callLine(c))
+		}
+		for _, sc := range step.Sidechains {
+			fmt.Fprintf(&b, "  agent %s %s: %d calls. %s\n", sc.AgentID, sc.AgentType, sc.ToolCalls, headline(sc.Summary, DefaultHeadlineWidth))
+		}
+	}
+	if len(turn.FilesEdited) > 0 && a.Step == 0 {
+		b.WriteString("\nfiles edited:\n")
+		for _, f := range turn.FilesEdited {
+			b.WriteString("  " + f + "\n")
+		}
+	}
+	if turn.UnreadCalls > 0 {
+		fmt.Fprintf(&b, "\n%s not read: there may be more edits than listed\n", plural(turn.UnreadCalls, "call"))
+	}
+	if len(turn.LinkedCommits) == 0 {
+		b.WriteString(noCommits(result.Warnings))
+	}
+	return b.String(), nil
+}
+
+func clockOrBlank(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return when.Clock(t)
+}
+
+// callLine is a call on one line: what it is, what it ran or touched.
+func callLine(c *Call) string {
+	what := commandSummary(c.Use.ToolInput)
+	if what == "" {
+		what = strings.Join(extractPaths(c.Use.ToolInput), ", ")
+	}
+	if what == "" {
+		what = firstArgument(c.Use.ToolInput)
+	}
+	mark := ""
+	switch {
+	case c.Denied:
+		mark = "  [denied]"
+	case c.Result != nil && c.Result.IsError:
+		mark = "  [failed]"
+	case c.Use.Unread:
+		mark = "  [not read]"
+	case c.Result == nil:
+		mark = "  [no result]"
+	}
+	return strings.TrimRight(fmt.Sprintf("  %-10s %s", c.Use.ToolName, what), " ") + mark + "\n"
+}
+
+// firstArgument is the first text argument by name, for tools that are
+// neither a command nor about a file.
+func firstArgument(input any) string {
+	m, _ := input.(map[string]any)
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+			return k + "=" + headline(stripANSI(s), DefaultHeadlineWidth)
+		}
+	}
+	return ""
+}
+
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+// countText renders a count with what is missing from it: "3 files
+// edited", "files edited: unknown (2 calls not read)", "at least 3 files
+// edited (2 calls not read)".
+func countText(n int, what string, missing int, unit, why string) string {
+	gap := fmt.Sprintf("(%s %s)", plural(missing, unit), why)
+	switch countStatus(n, missing) {
+	case CountUnknown:
+		return fmt.Sprintf("%s: unknown %s", what, gap)
+	case CountAtLeast:
+		return fmt.Sprintf("at least %d %s %s", n, what, gap)
+	}
+	return fmt.Sprintf("%d %s", n, what)
 }
 
 func turnBadges(turn OutlineTurn) string {
@@ -253,6 +399,9 @@ func turnBadges(turn OutlineTurn) string {
 	}
 	if turn.Errors > 0 {
 		parts = append(parts, fmt.Sprintf("%d errors", turn.Errors))
+	}
+	if turn.UnreadCalls > 0 {
+		parts = append(parts, plural(turn.UnreadCalls, "call")+" not read")
 	}
 	if turn.Interrupts > 0 {
 		parts = append(parts, plural(turn.Interrupts, "interrupt"))
@@ -328,6 +477,9 @@ func stepBadges(step OutlineStep) string {
 	if step.Errors > 0 {
 		parts = append(parts, fmt.Sprintf("%dx", step.Errors))
 	}
+	if step.UnreadCalls > 0 {
+		parts = append(parts, fmt.Sprintf("%d?", step.UnreadCalls))
+	}
 	if step.Interrupts > 0 {
 		parts = append(parts, fmt.Sprintf("%d!", step.Interrupts))
 	}
@@ -355,36 +507,6 @@ func commitBadge(shas []string) string {
 		return ""
 	}
 	return " -> commit " + strings.Join(shas, ",")
-}
-
-func formatOutlineTime(t time.Time) string {
-	if t.IsZero() {
-		return "?"
-	}
-	return t.Local().Format("2006-01-02 15:04")
-}
-
-// outlineZone names the timezone rendered times are in, as a UTC
-// offset (evaluated at the session's date, so DST resolves correctly).
-func outlineZone(t time.Time) string {
-	if t.IsZero() {
-		t = time.Now()
-	}
-	_, offset := t.Local().Zone()
-	if offset == 0 {
-		return "UTC"
-	}
-	sign := "+"
-	if offset < 0 {
-		sign = "-"
-		offset = -offset
-	}
-	h := offset / 3600
-	m := (offset % 3600) / 60
-	if m == 0 {
-		return fmt.Sprintf("UTC%s%d", sign, h)
-	}
-	return fmt.Sprintf("UTC%s%d:%02d", sign, h, m)
 }
 
 // formatActive renders a duration in seconds compactly: 45s, 12m, 4h07m.

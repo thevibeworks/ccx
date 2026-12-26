@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -57,6 +58,19 @@ type sessionMetaPayload struct {
 	AgentNickname *string       `json:"agent_nickname"`
 	AgentRole     *string       `json:"agent_role"`
 	Git           *gitInfoValue `json:"git"`
+
+	ParentThreadID string          `json:"parent_thread_id"`
+	ThreadSource   string          `json:"thread_source"`
+	Source         json.RawMessage `json:"source"` // "cli", or {"subagent":{"other":"guardian"}}
+}
+
+// reviewOf is the thread a Guardian run reviewed, "" for anything else.
+// The link is in the record; a run without it stays on its own.
+func (m sessionMetaPayload) reviewOf() string {
+	if m.ThreadSource == "guardian_review" || strings.Contains(string(m.Source), `"guardian"`) {
+		return m.ParentThreadID
+	}
+	return ""
 }
 
 type gitInfoValue struct {
@@ -252,7 +266,7 @@ func (b *Backend) DiscoverProjects() ([]*parser.Project, error) {
 	projectsByKey := make(map[string]*parser.Project)
 	for _, session := range sessions {
 		encodedName, displayName, projectPath := projectInfoForCWD(session.CWD)
-		session.ProjectName = encodedName
+		session.ProjectName = projectName(session.CWD)
 
 		project := projectsByKey[encodedName]
 		if project == nil {
@@ -305,7 +319,7 @@ func (b *Backend) ListSessions(query catalog.SessionQuery) ([]*parser.Session, e
 	projectsByKey := make(map[string]*parser.Project)
 	for _, session := range sessions {
 		encodedName, displayName, projectPath := projectInfoForCWD(session.CWD)
-		session.ProjectName = encodedName
+		session.ProjectName = projectName(session.CWD)
 		session.Provider = ProviderID
 
 		project := projectsByKey[encodedName]
@@ -334,48 +348,62 @@ func (b *Backend) FindProject(name string) (*parser.Project, error) {
 		return nil, err
 	}
 
-	query := strings.ToLower(strings.TrimSpace(name))
+	if found := catalog.FindProjects(projects, name); len(found) > 0 {
+		return found[0], nil
+	}
+	return nil, nil
+}
+
+func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, error) {
+	projects, err := b.DiscoverProjects()
+	if err != nil {
+		return nil, err
+	}
+	if projectName != "" {
+		projects = catalog.FindProjects(projects, projectName)
+	}
 	for _, project := range projects {
-		if strings.ToLower(project.Name) == query || strings.ToLower(project.EncodedName) == query {
-			return project, nil
-		}
-		if strings.Contains(strings.ToLower(project.Name), query) || strings.Contains(strings.ToLower(project.Path), query) {
-			return project, nil
+		for _, session := range project.Sessions {
+			if matchSession(session, sessionID) {
+				session.Provider = ProviderID
+				return session, nil
+			}
 		}
 	}
 
 	return nil, nil
 }
 
-func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, error) {
-	if projectName != "" {
-		project, err := b.FindProject(projectName)
-		if err != nil || project == nil {
-			return nil, err
-		}
-		for _, session := range project.Sessions {
-			if matchSession(session, sessionID) {
-				session.Provider = ProviderID
-				return session, nil
-			}
-		}
-		return nil, nil
-	}
+// rolloutName is rollout-<local time>-<session id>.jsonl, with .zst
+// added when Codex has packed it.
+var rolloutName = regexp.MustCompile(`^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([0-9a-f-]{36})\.jsonl(\.zst)?$`)
 
-	projects, err := b.DiscoverProjects()
-	if err != nil {
-		return nil, err
-	}
-	for _, project := range projects {
-		for _, session := range project.Sessions {
-			if matchSession(session, sessionID) {
-				session.Provider = ProviderID
-				return session, nil
+// FindSessionFiles finds rollouts by the id in their name, one per id: a
+// rollout in sessions/ before its archived copy, a readable one before a
+// packed one.
+func (b *Backend) FindSessionFiles(prefix string) []parser.SessionFile {
+	var found []parser.SessionFile
+	at := map[string]int{}
+	for _, root := range []string{b.sessionsDir, b.archivedDir} {
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil // what cannot be listed is not found here
 			}
-		}
+			m := rolloutName.FindStringSubmatch(d.Name())
+			if d.IsDir() || m == nil || !strings.HasPrefix(m[1], prefix) {
+				return nil
+			}
+			file := parser.SessionFile{ID: m[1], Path: path, Compressed: m[2] != ""}
+			if i, seen := at[file.ID]; !seen {
+				at[file.ID] = len(found)
+				found = append(found, file)
+			} else if found[i].Compressed && !file.Compressed {
+				found[i] = file
+			}
+			return nil
+		})
 	}
-
-	return nil, nil
+	return found
 }
 
 func (b *Backend) ParseSession(filePath string) (*parser.Session, error) {
@@ -549,6 +577,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	defer file.Close()
 
 	sessionID := strings.TrimSuffix(filepath.Base(filePath), ".jsonl")
+	reviewOf := ""
 	threadName := "" // from in-file thread_name_updated events only (cacheable)
 	summary := ""
 	meta := parser.SessionMeta{}
@@ -562,6 +591,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	completedMessageCount := 0
 	completedUserPrompts := 0
 	completedSummary := ""
+	code := newCodeMode()
 
 	// Messages come as events, as completed items, or as both; the figures
 	// below prefer the items, so the shape is kept for each and picked then.
@@ -583,7 +613,9 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBufferBytes)
 
+	lineNum := 0
 	for scanner.Scan() {
+		lineNum++
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
@@ -594,7 +626,8 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			continue
 		}
 
-		recordTimestampBounds(rollout.Timestamp, &firstTime, &lastTime)
+		ts := parseTimestamp(rollout.Timestamp)
+		recordTimestampValue(ts, &firstTime, &lastTime)
 
 		switch rollout.Type {
 		case "session_meta":
@@ -603,7 +636,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 				continue
 			}
 			if payload.ID != "" {
-				sessionID = payload.ID
+				sessionID, reviewOf = payload.ID, payload.reviewOf()
 			}
 			if meta.CWD == "" && payload.CWD != "" {
 				meta.CWD = payload.CWD
@@ -645,6 +678,10 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 				shape.Did(parser.Said)
 
 			case "item_completed":
+				if rec := decodeRecord(rollout.Payload, ts); rec != nil {
+					code.record(rec, lineNum, nil)
+					continue
+				}
 				message, ok := DecodeCompletedTurnMessage(rollout.Payload)
 				if !ok || (message.ID != "" && seenCompletedMessageIDs[message.ID]) {
 					continue
@@ -739,16 +776,35 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 				var payload functionCallPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
 					countToolCall(payload.CallID, payload.Name, parseJSONString(payload.Arguments))
+					code.direct(payload)
 				} else {
 					stats.ToolCalls++
 				}
 
+			case "function_call_output":
+				var payload functionCallOutputPayload
+				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
+					code.directReturned(payload.CallID, payload.Output, ts)
+				}
+
 			case "custom_tool_call":
 				var payload customToolCallPayload
-				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
+				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
+					stats.ToolCalls++
+				} else if !code.call(payload, ts, nil) {
 					countToolCall(payload.CallID, payload.Name, payload.Input)
 				} else {
-					stats.ToolCalls++
+					// Its calls are counted when they are known; in the shape a
+					// script is one act, as heavy as the heaviest of them.
+					w := parser.ToolWeight(payload.Name, payload.Input)
+					shape.Did(w)
+					itemShape.Did(w)
+				}
+
+			case "custom_tool_call_output":
+				var payload customToolCallOutputPayload
+				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
+					code.returned(payload.CallID, payload.Output, ts, lineNum, nil)
 				}
 
 			case "web_search_call":
@@ -767,6 +823,8 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
+	code.link(func(id string) bool { return seenToolCallIDs[id] })
+	stats.ToolCalls += code.place()
 	if completedMessageCount > 0 {
 		stats.MessageCount = completedMessageCount
 		stats.UserPrompts = completedUserPrompts
@@ -803,11 +861,11 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 		}
 	}
 
-	projectName, _, _ := projectInfoForCWD(meta.CWD)
 	return &parser.Session{
 		ID:          sessionID,
 		FilePath:    filePath,
-		ProjectName: projectName,
+		ProjectName: projectName(meta.CWD),
+		ReviewOf:    reviewOf,
 		Summary:     chooseSummary(threadName, summary),
 		StartTime:   firstTime,
 		EndTime:     lastTime,
@@ -832,6 +890,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	defer file.Close()
 
 	sessionID := strings.TrimSuffix(filepath.Base(filePath), ".jsonl")
+	reviewOf := ""
 	threadName := strings.TrimSpace(threadNames[sessionID])
 	sessionVersion := ""
 	sessionBranch := ""
@@ -846,6 +905,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	pendingTools := make(map[string]pendingToolCall)
 	handledCallIDs := make(map[string]bool)
 	completedCallIDs := make(map[string]bool)
+	code := newCodeMode()
 	// Tracks the running token totals seen in the most recent
 	// token_count event AND the index into messages beyond which we
 	// haven't yet attributed. On each token_count, we distribute the
@@ -903,7 +963,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 				continue
 			}
 			if payload.ID != "" {
-				sessionID = payload.ID
+				sessionID, reviewOf = payload.ID, payload.reviewOf()
 				if threadName == "" {
 					threadName = strings.TrimSpace(threadNames[payload.ID])
 				}
@@ -990,10 +1050,18 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					parser.KindAssistant,
 					ts,
 					currentModel,
-					parser.ContentBlock{Type: "text", Text: payload.Message},
+					agentBlocks(SplitThinking(payload.Message))...,
 				))
 
 			case "item_completed":
+				if rec := decodeRecord(rollout.Payload, ts); rec != nil {
+					// Holds the call's result if it came after its script
+					// returned; dropped below if not.
+					late := newMessage(fmt.Sprintf("codex-tool-result-%d", lineNum), "user", parser.KindToolResult, ts, currentModel)
+					messages = append(messages, late)
+					code.record(rec, lineNum, late)
+					break
+				}
 				if !useCompletedTurnMessages {
 					continue
 				}
@@ -1034,7 +1102,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 						parser.KindAssistant,
 						ts,
 						currentModel,
-						parser.ContentBlock{Type: "text", Text: message.Text},
+						agentBlocks(message.Thinking, message.Text)...,
 					))
 				}
 
@@ -1389,8 +1457,9 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					continue
 				}
 				stats.ToolCalls++
+				code.direct(payload)
 				toolName := normalizeToolName(payload.Name)
-				toolInput := parseJSONString(payload.Arguments)
+				toolInput := normalizeToolInput(toolName, parseJSONString(payload.Arguments))
 				pendingTools[payload.CallID] = pendingToolCall{
 					Name:  toolName,
 					Input: toolInput,
@@ -1410,19 +1479,21 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 					continue
 				}
+				code.directReturned(payload.CallID, payload.Output, ts)
 				if completedCallIDs[payload.CallID] {
 					delete(pendingTools, payload.CallID)
 					continue
 				}
 				tool := pendingTools[payload.CallID]
+				output := toolOutput(payload.Output)
 				messages = append(messages, newToolResultMessage(
 					lineNum,
 					ts,
 					currentModel,
 					fallbackToolName(tool.Name),
 					payload.CallID,
-					parseEmbeddedJSON(payload.Output),
-					false,
+					output,
+					callFailed(tool.Name, parseEmbeddedJSON(payload.Output)),
 				))
 				delete(pendingTools, payload.CallID)
 				completedCallIDs[payload.CallID] = true
@@ -1432,41 +1503,44 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 					continue
 				}
-				stats.ToolCalls++
 				toolName := normalizeToolName(payload.Name)
 				toolInput := parseEmbeddedJSON(payload.Input)
+				use := newToolUseMessage(lineNum, ts, currentModel, toolName, payload.CallID, toolInput)
+				messages = append(messages, use)
+				if code.call(payload, ts, use) {
+					break
+				}
+				stats.ToolCalls++
 				handledCallIDs[payload.CallID] = true
 				pendingTools[payload.CallID] = pendingToolCall{
 					Name:  toolName,
 					Input: toolInput,
 				}
-				messages = append(messages, newToolUseMessage(
-					lineNum,
-					ts,
-					currentModel,
-					toolName,
-					payload.CallID,
-					toolInput,
-				))
 
 			case "custom_tool_call_output":
 				var payload customToolCallOutputPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 					continue
 				}
+				result := newMessage(fmt.Sprintf("codex-tool-result-%d", lineNum), "user", parser.KindToolResult, ts, currentModel)
+				if code.returned(payload.CallID, payload.Output, ts, lineNum, result) {
+					messages = append(messages, result)
+					break
+				}
 				if completedCallIDs[payload.CallID] {
 					delete(pendingTools, payload.CallID)
 					continue
 				}
 				tool := pendingTools[payload.CallID]
+				output := toolOutput(payload.Output)
 				messages = append(messages, newToolResultMessage(
 					lineNum,
 					ts,
 					currentModel,
 					fallbackToolName(tool.Name),
 					payload.CallID,
-					parseEmbeddedJSON(payload.Output),
-					false,
+					output,
+					callFailed(tool.Name, parseEmbeddedJSON(payload.Output)),
 				))
 				delete(pendingTools, payload.CallID)
 				completedCallIDs[payload.CallID] = true
@@ -1566,6 +1640,10 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	}
 	stats.CostUSD, stats.UnpricedTokens = sumMessageCosts(messages)
 
+	direct := code.link(func(id string) bool { return handledCallIDs[id] })
+	stats.ToolCalls += code.place()
+	messages = settleResults(messages, direct, code.alone)
+
 	if firstTime.IsZero() || lastTime.IsZero() {
 		if info, err := os.Stat(filePath); err == nil {
 			if firstTime.IsZero() {
@@ -1578,11 +1656,11 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	}
 	stats.DurationSeconds = durationSeconds(firstTime, lastTime)
 
-	projectName, _, _ := projectInfoForCWD(sessionCWD)
 	return &parser.Session{
 		ID:           sessionID,
 		FilePath:     filePath,
-		ProjectName:  projectName,
+		ProjectName:  projectName(sessionCWD),
+		ReviewOf:     reviewOf,
 		Summary:      chooseSummary(threadName, firstUserSummary),
 		StartTime:    firstTime,
 		EndTime:      lastTime,
@@ -1595,6 +1673,53 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 	}, nil
 }
 
+// agentBlocks is an agent message's content. Thinking alone leaves no
+// text block, so it opens no step: a step is what the agent said and
+// then did, for every provider.
+func agentBlocks(thinking, said string) []parser.ContentBlock {
+	if thinking == "" {
+		return []parser.ContentBlock{{Type: "text", Text: said}}
+	}
+	blocks := []parser.ContentBlock{{Type: "thinking", Text: thinking}}
+	if said != "" {
+		blocks = append(blocks, parser.ContentBlock{Type: "text", Text: said})
+	}
+	return blocks
+}
+
+// settleResults drops the result messages nothing was put in, marks the
+// calls whose record says they failed, and gives a record without a call
+// one of its own.
+func settleResults(messages []*parser.Message, records map[string]*record, alone []*record) []*parser.Message {
+	calls := make(map[*parser.Message]*record, len(alone))
+	for _, rec := range alone {
+		calls[rec.message] = rec
+	}
+	kept := make([]*parser.Message, 0, len(messages)+len(alone))
+	for _, m := range messages {
+		if rec := calls[m]; rec != nil {
+			call := rec.call()
+			use := newMessage(fmt.Sprintf("codex-tool-use-%d", rec.line), "assistant", parser.KindAssistant, rec.start, m.Model, call.use)
+			use.RawJSON = m.RawJSON
+			m.Content = []parser.ContentBlock{*call.result}
+			kept = append(kept, use, m)
+			continue
+		}
+		if m.Kind == parser.KindToolResult {
+			if len(m.Content) == 0 {
+				continue
+			}
+			for i := range m.Content {
+				if rec := records[m.Content[i].ToolID]; rec != nil && rec.failed {
+					m.Content[i].IsError = true
+				}
+			}
+		}
+		kept = append(kept, m)
+	}
+	return kept
+}
+
 func chooseSummary(threadName, firstUser string) string {
 	if name := strings.TrimSpace(threadName); name != "" {
 		return name
@@ -1603,6 +1728,17 @@ func chooseSummary(threadName, firstUser string) string {
 		return preview
 	}
 	return "(no summary)"
+}
+
+// projectName is what a person calls the place a session ran in: the
+// directory. The encoded path stays the project's EncodedName, the key
+// in links and one of the forms a project argument takes.
+func projectName(cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return unknownProjectEncodedName
+	}
+	return filepath.Base(filepath.Clean(cwd))
 }
 
 func projectInfoForCWD(cwd string) (encodedName, displayName, path string) {
@@ -1642,10 +1778,6 @@ func shouldReplaceSession(existing, candidate *parser.Session) bool {
 
 func isArchivedSession(path string) bool {
 	return strings.Contains(filepath.Clean(path), string(filepath.Separator)+archivedSessionsSubdir+string(filepath.Separator))
-}
-
-func recordTimestampBounds(value string, first, last *time.Time) {
-	recordTimestampValue(parseTimestamp(value), first, last)
 }
 
 func recordTimestampValue(ts time.Time, first, last *time.Time) {
@@ -1817,6 +1949,26 @@ func parseEmbeddedJSON(value any) any {
 	return value
 }
 
+// toolOutput is a tool's output as text where it is text: content blocks
+// joined, and {"output":...,"metadata":{"exit_code":N}} opened.
+func toolOutput(value any) any {
+	if blocks, ok := value.([]any); ok {
+		return outputText(blocks)
+	}
+	parsed := parseEmbeddedJSON(value)
+	if m, ok := parsed.(map[string]any); ok {
+		out, isText := m["output"].(string)
+		meta, isShell := m["metadata"].(map[string]any)
+		if isText && isShell {
+			if code, ok := meta["exit_code"].(float64); ok && code != 0 {
+				return fmt.Sprintf("Exit code %d\n%s", int(code), out)
+			}
+			return out
+		}
+	}
+	return parsed
+}
+
 func normalizeToolName(name string) string {
 	switch strings.TrimSpace(name) {
 	case "":
@@ -1829,6 +1981,8 @@ func normalizeToolName(name string) string {
 		return "WriteStdin"
 	case "update_plan":
 		return "UpdatePlan"
+	case "web__run":
+		return "WebSearch"
 	default:
 		return name
 	}

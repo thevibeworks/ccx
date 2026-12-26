@@ -15,6 +15,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
 	"github.com/thevibeworks/ccx/internal/trace"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 var relatedCmd = &cobra.Command{
@@ -164,7 +165,7 @@ func printRelated(anchor *parser.Session, related []trace.RelatedSession, total 
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			r.Strength, truncateID(r.SessionID, 8), providerTag(r.Provider), strings.Join(kinds, ","),
-			formatRelatedTime(r.Start), truncateDisplay(cleanDisplayText(relationEvidenceLine(r)), 96))
+			when.Stamp(r.Start), truncateDisplay(cleanDisplayText(relationEvidenceLine(r)), 96))
 	}
 	return w.Flush()
 }
@@ -233,5 +234,5 @@ func formatRelatedTime(t time.Time) string {
 	if t.IsZero() {
 		return "-"
 	}
-	return t.Local().Format("2006-01-02 15:04")
+	return when.Minute(t)
 }

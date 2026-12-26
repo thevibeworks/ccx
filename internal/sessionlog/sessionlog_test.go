@@ -560,3 +560,43 @@ func TestCollectContextKeepsNeighborsFromTheSameTranscript(t *testing.T) {
 		t.Fatalf("records = %v, want %s", got, want)
 	}
 }
+
+// A code-mode script is not one tool call named exec: the log lists the
+// calls it made, from the harness's records, on the script's line.
+func TestCollectCodexScriptsListTheCallsTheyMade(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".codex")
+	dir := filepath.Join(home, "sessions", "2026", "12")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeLines(t, filepath.Join(dir, "rollout-script.jsonl"),
+		`{"timestamp":"2026-12-01T10:00:00Z","type":"session_meta","payload":{"id":"cx","cwd":"/w"}}`,
+		`{"timestamp":"2026-12-01T10:00:01Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"await eval(load('all'))()"}}`,
+		`{"timestamp":"2026-12-01T10:00:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"id":"exec-1","type":"FileChange","status":"completed","changes":{"/w/a.go":{"type":"add","content":"x"},"/w/b.go":{"type":"delete","content":"y"}}}}}`,
+		`{"timestamp":"2026-12-01T10:00:03Z","type":"event_msg","payload":{"type":"item_completed","started_at_ms":1796119202000,"item":{"id":"exec-2","type":"CommandExecution","command":["/bin/zsh","-lc","git commit -m x"],"cwd":"file:///w","exit_code":0,"status":"completed"}}}`,
+		`{"timestamp":"2026-12-01T10:00:04Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"Script completed\nWall time 1 seconds\nOutput:\n"}}`,
+		`{"timestamp":"2026-12-01T10:00:05Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"c2","name":"exec","input":"await eval(load('gone'))()"}}`,
+	)
+	bundle, err := Collect([]Source{{Provider: "codex", Home: home}}, Options{Start: mustParseTime(t, "2026-12-01T00:00:00Z"), End: mustParseTime(t, "2026-12-02T00:00:00Z")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []Record
+	for _, r := range bundle.Records {
+		if r.Kind == "tool_call" {
+			calls = append(calls, r)
+		}
+	}
+	if len(calls) != 3 || bundle.Metrics.ToolCalls != 3 {
+		t.Fatalf("tool calls = %d (metrics %d), want 3: %+v", len(calls), bundle.Metrics.ToolCalls, calls)
+	}
+	if c := calls[0]; c.Line != 2 || c.Tool != "apply_patch" || c.Path != "/w/a.go" || len(c.Paths) != 2 {
+		t.Errorf("patch = %+v", c)
+	}
+	if c := calls[1]; c.Line != 2 || c.Tool != "exec_command" || c.Text != "exec_command: git commit -m x" {
+		t.Errorf("command = %+v", c)
+	}
+	if c := calls[2]; c.Tool != "exec" || !c.Unread {
+		t.Errorf("a script nobody can read must say so: %+v", c)
+	}
+}

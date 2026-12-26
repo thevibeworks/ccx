@@ -161,8 +161,12 @@ type Record struct {
 	// Edit, exec_command, ...) and the workspace path it targeted when
 	// the call named one. Text carries "Tool: argument" so a consumer
 	// sees what ran without --raw.
-	Tool    string          `json:"tool,omitempty"`
-	Path    string          `json:"path,omitempty"`
+	Tool string `json:"tool,omitempty"`
+	Path string `json:"path,omitempty"`
+	// Paths is set next to Path when one call names several files.
+	Paths []string `json:"paths,omitempty"`
+	// Unread: what this call did to files is not in the transcript.
+	Unread  bool            `json:"unread,omitempty"`
 	Text    string          `json:"text,omitempty"`
 	RawJSON json.RawMessage `json:"raw_json,omitempty"`
 }
@@ -506,6 +510,7 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBufferBytes)
 	lineNo := 0
+	scripts := codex.NewScriptLog()
 	for scanner.Scan() {
 		lineNo++
 		line := strings.TrimSpace(scanner.Text())
@@ -522,6 +527,9 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 		}
 		recordSessionBounds(scan, timestamp)
 		updateFileMetadata(scan, source.Provider, raw)
+		if source.Provider == "codex" {
+			scripts.Line(lineNo, raw.Payload, timestamp)
+		}
 
 		if timestamp.Before(opts.Start) || !timestamp.Before(opts.End) {
 			continue
@@ -559,7 +567,11 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 	if len(scan.Records) == 0 {
 		return nil, nil
 	}
-	if source.Provider == "codex" && demoteLegacyCodexMessages(scan.Records) {
+	unwrapped := false
+	if source.Provider == "codex" {
+		scan.Records, unwrapped = unwrapScripts(scan.Records, scripts.Calls())
+	}
+	if source.Provider == "codex" && (demoteLegacyCodexMessages(scan.Records) || unwrapped) {
 		// Kinds and preview were tallied while streaming; redo them
 		// against the demoted kinds so metrics count the conversation
 		// once and the preview is a visible prompt, not an envelope.
@@ -584,6 +596,42 @@ func scanFile(source Source, filePath string, opts Options) (*fileScan, error) {
 		}
 	}
 	return scan, nil
+}
+
+// unwrapScripts puts the calls a code-mode script made in the place of
+// the one exec call that carried it, each a tool_call record of its own.
+func unwrapScripts(records []Record, calls map[int][]codex.ScriptCall) ([]Record, bool) {
+	if len(calls) == 0 {
+		return records, false
+	}
+	out := make([]Record, 0, len(records))
+	for _, r := range records {
+		made := calls[r.Line]
+		if len(made) == 0 {
+			out = append(out, r)
+			continue
+		}
+		for _, call := range made {
+			one := r
+			one.Kind = "tool_call"
+			one.CallID = call.ID
+			one.Tool = call.Tool
+			one.Unread = call.Unread
+			one.Path, one.Paths = "", nil
+			if len(call.Paths) > 0 {
+				one.Path = call.Paths[0]
+			}
+			if len(call.Paths) > 1 {
+				one.Paths = call.Paths
+			}
+			one.Text = call.Tool
+			if call.Text != "" {
+				one.Text = truncateText(cleanText(call.Tool+": "+call.Text), 1000)
+			}
+			out = append(out, one)
+		}
+	}
+	return out, true
 }
 
 func recordTimestamp(raw rawLine) time.Time {
@@ -775,6 +823,10 @@ func normalizeCodexRecord(raw rawLine) Record {
 					record.Kind = "user_prompt"
 				}
 				record.Text = truncateText(cleanText(message.Text), 1000)
+				if message.Text == "" && message.Thinking != "" {
+					record.Kind = "reasoning"
+					record.Text = truncateText(cleanText(message.Thinking), 1000)
+				}
 				break
 			}
 		}
@@ -800,7 +852,12 @@ func normalizeCodexEvent(record *Record, payload map[string]any, payloadType str
 	case "agent_message":
 		record.Kind = "assistant_message"
 		record.Role = "assistant"
-		record.Text = truncateText(cleanText(stringField(payload, "message")), 1000)
+		thinking, said := codex.SplitThinking(stringField(payload, "message"))
+		record.Text = truncateText(cleanText(said), 1000)
+		if said == "" && thinking != "" {
+			record.Kind = "reasoning"
+			record.Text = truncateText(cleanText(thinking), 1000)
+		}
 	case "agent_reasoning":
 		record.Kind = "reasoning"
 		record.Text = truncateText(cleanText(stringField(payload, "text")), 1000)
@@ -874,6 +931,14 @@ func normalizeCodexResponseItem(record *Record, payload map[string]any, payloadT
 		name, path, preview := codexToolCallPreview(payload, payloadType)
 		record.Tool = name
 		record.Path = path
+		if name == "apply_patch" {
+			if paths := codex.PatchPaths(stringField(payload, "input")); len(paths) > 0 {
+				record.Path = paths[0]
+				if len(paths) > 1 {
+					record.Paths = paths
+				}
+			}
+		}
 		record.Text = truncateText(cleanText(preview), 1000)
 	case "function_call_output", "custom_tool_call_output":
 		record.Kind = "tool_result"

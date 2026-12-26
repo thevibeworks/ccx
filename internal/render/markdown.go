@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 func truncateIDMD(id string, n int) string {
@@ -19,7 +20,7 @@ func exportMarkdown(session *parser.Session, opts ExportOptions) (string, error)
 
 	b.WriteString(fmt.Sprintf("# Session: %s\n\n", truncateIDMD(session.ID, 8)))
 	if !session.StartTime.IsZero() {
-		b.WriteString(fmt.Sprintf("**Started:** %s\n", session.StartTime.Format("2006-01-02 15:04")))
+		b.WriteString(fmt.Sprintf("**Started:** %s\n", when.Stamp(session.StartTime)))
 	}
 	b.WriteString(fmt.Sprintf("**Messages:** %d | **Tools:** %d\n\n",
 		session.Stats.MessageCount, session.Stats.ToolCalls))
@@ -50,7 +51,7 @@ func renderMarkdownMessage(b *strings.Builder, msg *parser.Message, opts ExportO
 
 	ts := ""
 	if !msg.Timestamp.IsZero() {
-		ts = msg.Timestamp.Format("15:04:05")
+		ts = when.Clock(msg.Timestamp)
 	}
 
 	switch msg.Type {

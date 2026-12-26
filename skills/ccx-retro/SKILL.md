@@ -37,7 +37,8 @@ matching its own CLI surface.
      the log; the denied call's evidence is marked `denied`
    - cost spikes without matching edits (spinning)
    - `warnings` (evidence gaps are findings too)
-2. **Drill.** `ccx trace --turn N` on each suspect; `ccx view
+2. **Drill.** `ccx trace --turn N --json` on each suspect, `ccx trace
+   --turn N.M --tools` for a failing step's commands and output whole; `ccx view
    <session> --at <message_id>` for the exact exchange. Reconstruct:
    what did the agent believe, what was actually true, what evidence
    was available at the time, what finally corrected it (user, test,

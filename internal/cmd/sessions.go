@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -46,6 +47,7 @@ var (
 	sessionsModel    string
 	sessionsAll      bool
 	sessionsGoal     string
+	sessionsReviews  bool
 )
 
 func init() {
@@ -60,6 +62,7 @@ func init() {
 	sessionsCmd.Flags().StringVar(&sessionsTZ, "tz", "local", "timezone for --scope/--after/--before: IANA name, UTC, local, or offset like +8")
 	sessionsCmd.Flags().StringVar(&sessionsModel, "model", "", "filter by model name substring")
 	sessionsCmd.Flags().BoolVar(&sessionsAll, "all", false, "list sessions across all projects")
+	sessionsCmd.Flags().BoolVar(&sessionsReviews, "reviews", false, "list Codex's own review runs too, instead of counting them on the session they reviewed (--json always lists them)")
 	sessionsCmd.Flags().StringVar(&sessionsGoal, "goal", "", "filter by launch-receipt goal slug (deva --goal)")
 }
 
@@ -97,9 +100,10 @@ func runSessions(cmd *cobra.Command, args []string) error {
 	}
 
 	query := catalog.SessionQuery{
-		Filter: filter,
-		Sort:   catalog.SessionSort(sessionsSort),
-		Limit:  sessionsLimit,
+		Filter:      filter,
+		Sort:        catalog.SessionSort(sessionsSort),
+		Limit:       sessionsLimit,
+		FoldReviews: !sessionsReviews && !sessionsJSON,
 	}
 	if err := catalog.ValidateSessionSort(query.Sort); err != nil {
 		return err
@@ -162,7 +166,7 @@ func runSessions(cmd *cobra.Command, args []string) error {
 		return printSessionsJSON(sessions, receipts)
 	}
 
-	return printSessionsTable(sessions, projectName == "" && sessionsAll)
+	return printSessionsTable(sessions, projectName == "" && sessionsAll, query.Sort)
 }
 
 // walkStartPath decides where a parent-directory walk starts after a
@@ -281,14 +285,66 @@ func providerTag(p string) string {
 	}
 }
 
-func printSessionsTable(sessions []*parser.Session, showProject bool) error {
+// sortedBy names the figure a list is sorted by and reads it from a
+// session, so the order can be seen. ACTIVE, the time of the last
+// record, is what the default order goes by and is always a column.
+func sortedBy(sort catalog.SessionSort) (header string, value func(*parser.Session) string) {
+	count := func(n int, s *parser.Session) string {
+		if n == 0 && s.Stats.Uncounted {
+			return "-"
+		}
+		return strconv.Itoa(n)
+	}
+	switch sort {
+	case catalog.SortMessages:
+		return "MESSAGES", func(s *parser.Session) string { return strconv.Itoa(s.Stats.MessageCount) }
+	case catalog.SortPrompts:
+		return "PROMPTS", func(s *parser.Session) string { return count(s.Stats.UserPrompts, s) }
+	case catalog.SortTokens:
+		return "TOKENS", func(s *parser.Session) string { return count(s.Stats.InputTokens+s.Stats.OutputTokens, s) }
+	case catalog.SortCost:
+		return "COST", func(s *parser.Session) string {
+			used := s.Stats.AllIn()
+			switch used.CostStatus() {
+			case "":
+				return "-"
+			case "unpriced":
+				return "n/a"
+			case "partial":
+				return fmt.Sprintf("$%.2f+", used.CostUSD)
+			}
+			return fmt.Sprintf("$%.2f", used.CostUSD)
+		}
+	}
+	return "", nil
+}
+
+func reviewCount(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return " (+1 review)"
+	}
+	return fmt.Sprintf(" (+%d reviews)", n)
+}
+
+func printSessionsTable(sessions []*parser.Session, showProject bool, sort catalog.SessionSort) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 
-	if showProject {
-		fmt.Fprintln(w, "SRC\tPROJECT\tSESSION\tSTARTED\tSUMMARY")
-	} else {
-		fmt.Fprintln(w, "SRC\tSESSION\tSTARTED\tSUMMARY")
+	header, value := sortedBy(sort)
+	row := func(tag, project, id, active, figure, summary string) {
+		cells := []string{tag}
+		if showProject {
+			cells = append(cells, project)
+		}
+		cells = append(cells, id, active)
+		if value != nil {
+			cells = append(cells, figure)
+		}
+		fmt.Fprintln(w, strings.Join(append(cells, summary), "\t"))
 	}
+	row("SRC", "PROJECT", "SESSION", "ACTIVE", header, "SUMMARY")
 
 	for _, s := range sessions {
 		id := s.ID
@@ -296,17 +352,12 @@ func printSessionsTable(sessions []*parser.Session, showProject bool) error {
 			id = id[:8]
 		}
 
-		summary := sessionSummaryPreview(s.Label(), 64)
-
-		age := formatAge(s.StartTime)
-		tag := providerTag(s.Provider)
-
-		if showProject {
-			proj := truncateDisplay(cleanDisplayText(s.ProjectName), 24)
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", tag, proj, id, age, summary)
-		} else {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", tag, id, age, summary)
+		figure := ""
+		if value != nil {
+			figure = value(s)
 		}
+		row(providerTag(s.Provider), truncateDisplay(cleanDisplayText(s.ProjectName), 24), id,
+			formatAge(s.EndTime), figure, sessionSummaryPreview(s.Label(), 64)+reviewCount(s.Stats.Reviews))
 	}
 
 	return w.Flush()
@@ -324,10 +375,11 @@ type sessionJSON struct {
 	EndTime    string  `json:"end_time"`
 	Model      string  `json:"model,omitempty"`
 	Messages   int     `json:"messages"`
-	ToolCalls  int     `json:"tool_calls"`
+	ToolCalls  *int    `json:"tool_calls"` // null: not counted in this provider's list
 	Sidechains int     `json:"sidechains"`
-	Tokens     int     `json:"tokens"`
-	CostUSD    float64 `json:"cost_usd,omitempty"` // subagents included
+	ReviewOf   string  `json:"review_of,omitempty"` // the session a Codex review run looked at
+	Tokens     *int    `json:"tokens"`              // null like tool_calls
+	CostUSD    float64 `json:"cost_usd,omitempty"`  // subagents included
 	// AgentsCostUSD is the subagents' part of cost_usd.
 	AgentsCostUSD float64 `json:"agents_cost_usd,omitempty"`
 	// CostStatus: priced | partial | unpriced (absent when no tokens).
@@ -354,14 +406,17 @@ func printSessionsJSON(sessions []*parser.Session, receipts *launches.Index) err
 			EndTime:        s.EndTime.Format(time.RFC3339),
 			Model:          s.Model,
 			Messages:       s.Stats.MessageCount,
-			ToolCalls:      s.Stats.ToolCalls,
 			Sidechains:     s.Stats.AgentSidechains,
-			Tokens:         used.TotalTokens(),
+			ReviewOf:       s.ReviewOf,
 			CostUSD:        used.CostUSD,
 			AgentsCostUSD:  s.Stats.Agents.CostUSD,
 			CostStatus:     used.CostStatus(),
 			UnpricedTokens: used.UnpricedTokens,
 			FilePath:       s.FilePath,
+		}
+		if !s.Stats.Uncounted {
+			calls, tokens := s.Stats.ToolCalls, used.TotalTokens()
+			items[i].ToolCalls, items[i].Tokens = &calls, &tokens
 		}
 	}
 	enc := json.NewEncoder(os.Stdout)

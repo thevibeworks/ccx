@@ -113,6 +113,10 @@ func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, e
 	return s, nil
 }
 
+func (b *Backend) FindSessionFiles(prefix string) []parser.SessionFile {
+	return parser.FindSessionFiles(b.projectsDir, prefix)
+}
+
 func claudeEncodeWorkspacePath(path string) string {
 	if path == "" {
 		return ""

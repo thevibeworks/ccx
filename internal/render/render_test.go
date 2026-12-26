@@ -73,7 +73,7 @@ func TestFormatToolResult(t *testing.T) {
 
 	t.Run("non-string", func(t *testing.T) {
 		got := formatToolResult([]int{1, 2, 3})
-		if got != "[1 2 3]" {
+		if got != "[1,2,3]" {
 			t.Errorf("got %q", got)
 		}
 	})

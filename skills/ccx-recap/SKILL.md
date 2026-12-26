@@ -36,8 +36,11 @@ its own CLI surface.
    the human pressed stop; `denials` — a tool call refused at the
    permission prompt; both are on turns, steps, and stats). Ignore
    command noise (`is_command`).
-3. **Drill only there.** `ccx trace --turn N` for full narration,
-   mutations, and error attribution. Raw text when needed: `ccx view
+3. **Drill only there.** `ccx trace --turn N --json` for full narration,
+   mutations, and error attribution; `ccx trace --turn N.M --tools` for
+   exactly what a step ran and got back. A `null` count (`unread_calls`,
+   `files_edited_status: "unknown"`) is unknown: say so, never 0. Raw
+   text when needed: `ccx view
    <session> --at <message_id>` opens the cited message in context.
    When the story crosses sessions (a handoff picked up, a fork, a
    parallel agent), `ccx related <session>` says which sessions and

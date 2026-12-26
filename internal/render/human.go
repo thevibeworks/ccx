@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 // exportHuman renders only the human's actual turns: every
@@ -63,7 +64,7 @@ func exportHuman(session *parser.Session, opts ExportOptions) (string, error) {
 		md.WriteString("Project: " + session.ProjectName + "\n")
 	}
 	if !session.StartTime.IsZero() {
-		md.WriteString("Started: " + session.StartTime.Format("2006-01-02 15:04") + "\n")
+		md.WriteString("Started: " + when.Stamp(session.StartTime) + "\n")
 	}
 	md.WriteString(fmt.Sprintf("Turns: %d", len(turns)))
 	if dropped > 0 {
@@ -74,7 +75,7 @@ func exportHuman(session *parser.Session, opts ExportOptions) (string, error) {
 	for i, t := range turns {
 		md.WriteString(fmt.Sprintf("## %d", i+1))
 		if !t.msg.Timestamp.IsZero() {
-			md.WriteString("  ·  " + t.msg.Timestamp.Format("2006-01-02 15:04:05"))
+			md.WriteString("  ·  " + when.Second(t.msg.Timestamp))
 		}
 		if t.msg.UUID != "" {
 			md.WriteString("  ·  " + truncateID(t.msg.UUID, 8))

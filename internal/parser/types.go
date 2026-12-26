@@ -39,7 +39,7 @@ type Project struct {
 // struct versions silently, so without this stamp an upgraded binary
 // keeps serving parses produced by the old code until the source
 // session file itself happens to change.
-const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Session.Shape
+const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ReviewOf, Session.Shape
 
 type Session struct {
 	ID           string
@@ -53,6 +53,10 @@ type Session struct {
 	Stats        SessionStats
 	Branches     []Branch // For resume view tree structure
 
+	// ReviewOf is the session this one was started to review: Codex runs
+	// its own reviewer ("Guardian review") as a session, and records whose.
+	ReviewOf string
+
 	Slug      string
 	Title     string // What the session calls itself: the user's title, else the last generated one
 	Version   string
@@ -60,6 +64,15 @@ type Session struct {
 	CWD       string
 	Model     string // Primary model used (from first assistant message)
 	Shape     string // The run at a glance (see ShapeBuilder); empty when not measured
+}
+
+// SessionFile is a transcript found by its name alone, unread.
+type SessionFile struct {
+	ID   string
+	Path string
+	// Compressed: Codex packs old rollouts as .jsonl.zst, which ccx
+	// cannot read.
+	Compressed bool
 }
 
 // Label is what a person should read as the session's name: its title
@@ -97,6 +110,7 @@ type SessionStats struct {
 	ToolCalls       int
 	Continuations   int
 	AgentSidechains int
+	Reviews         int // review runs folded under this session (catalog.FoldReviews)
 
 	// Token usage (from API responses)
 	InputTokens       int
@@ -121,6 +135,10 @@ type SessionStats struct {
 
 	// Duration
 	DurationSeconds float64
+
+	// Uncounted: this came from an index that has no tool calls and no
+	// tokens (the Grok session list), so their zeros mean nothing.
+	Uncounted bool
 }
 
 // AgentUsage is the tokens and cost of a session's subagents.
@@ -238,6 +256,11 @@ type Message struct {
 	Usage          *MessageUsage       // Token usage + cost, once per API response. nil on the other records of the same response, and when absent.
 	SubAgentResult *SubAgentResultData // Sub-agent summary from toolUseResult. nil for non-agent tool results.
 
+	// Script is set when the tool the model called was a program that
+	// calls other tools (Codex code mode). Content then holds the calls
+	// it made, each as if it had been made on its own.
+	Script *Script
+
 	RawJSON string // Original JSONL line verbatim
 	raw     rawMessage
 }
@@ -252,6 +275,23 @@ type ContentBlock struct {
 	IsError    bool
 	ImageData  string
 	MediaType  string
+
+	// Unread marks a tool_use whose effect on files the record does not
+	// show: a script that reaches its tools through code ccx cannot
+	// follow, or a command whose text it computes. A count of edits that
+	// includes one is a floor, not a total.
+	Unread bool `json:",omitempty"`
+	// NoStatus marks a tool_use that ran a command whose exit status is
+	// not in the record, so whether it failed is unknown.
+	NoStatus bool `json:",omitempty"`
+}
+
+// Script is a program that called tools, and what it printed.
+type Script struct {
+	Tool   string
+	ToolID string
+	Source string
+	Output string
 }
 
 type rawMessage struct {

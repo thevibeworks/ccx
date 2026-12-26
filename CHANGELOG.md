@@ -7,6 +7,34 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+- **`ccx trace <id> --turn 3.4 --tools` prints what was run, whole**: every tool call of a step (or of a turn, `--turn 3`) with its input and output uncut, and for Codex the program that made the calls. No command did; the evidence bundle cuts a command at 200 characters. `--json` gives it as `ccx.calls.v1`.
+- `--turn` takes a step address, `3.4`, the one the web UI and citations use.
+
+### Changed
+- **`ccx trace --turn N` prints text. Scripts must add `--json`.** It printed JSON without being asked, while `ccx trace` printed text and had a `--json` flag. `--turn N --json` gives the same document as before, and works in older versions too, so a script can add the flag now. The bundled skills do; run `ccx skills install` to update them.
+- **`ccx view` spends its lines on what was run.** A tool's result is headed `[RESULT: Bash]`, not `[USER]`; a command is shown to 12 lines and its output to 4 (10 when it failed), and the last line says how to get a call whole. One Codex turn went from 1.9 MB to 177 KB.
+- **Times for people are local and say the zone**, everywhere: `view` and the Markdown, Org and HTML exports printed UTC without saying so, a day off from what `trace` and the web UI showed. JSON stays UTC.
+- `ccx sessions` shows `ACTIVE`, the time of the last activity, which it sorts by. It printed the start, so the list looked unsorted. `--sort cost`, `tokens`, `prompts` and `messages` add a column with that figure.
+- **A Codex session is listed under its directory's name** (#30): `my-tool`, not `home-dev-src-github.com-org-my-tool`, in every list and as `project` / `project_name` in JSON; `workspace` has the path. Links and `project:` arguments with the encoded form keep working. A directory name given as a project now means every project of that name, not the most recent path that contains it.
+- Codex's own review runs ("Guardian review") are counted on the session they reviewed, `(+2 reviews)`, instead of taking rows; `ccx sessions --reviews` lists them. `@N`, the picker and a bare `ccx trace` go by the folded list. The link is read from the record; a run without one keeps its row. `--json` lists every run and gives `review_of`.
+- **A session id is found by its file name.** On a fresh cache `ccx trace <id>` read every transcript on the machine first and said nothing: 16 s here, 0.1 s now. When a scan is needed and takes longer than a second, a terminal shows `indexing N session files`.
+- The note that no repository was found stands after the turns, where the commits would be, and names the way to give one (`--repo`). It was a warning at the top of every trace read on another machine than it was recorded on. JSON keeps it in `warnings`.
+
+### Fixed
+- **A pasted link works as a session**: `codex://threads/<uuid>`, a ccx web address, a file name, or any text with a session's UUID in it. `codex` was taken for a project, and the error advised `--all` to someone who had passed it. A session that is not in the project you named is reported with the project it is in.
+- Tool results that are content blocks were printed as Go values (`[map[text:...`) by `view` and every text export. The arguments of a call came in a different order on every run.
+- A reasoning summary that Codex 0.144 and 0.145 wrote as a message, `<thinking>**A****B**</thinking>`, is thinking (#29): it is folded like all thinking, its headings stand apart, and it opens no step. The step numbers of a session that has them change.
+- A Codex rollout that Codex has compressed (`.jsonl.zst`) is reported as that, not as missing. ccx cannot read those yet.
+- **A Codex session that edited files said "0 files edited" (#44).** Codex has one tool now, `exec`, whose input is a JavaScript program that calls the others, and ccx counted the program. It lists the calls the program made: commands, patches, images, MCP calls, searches, from the harness's own records where it kept them (Codex 0.147 and later), else read from the source. One thread went from 191 calls named `exec`, 0 files and 0 errors to 231 calls, 84 files and 9 errors. `ccx trace`, `view`, `export`, `log`, `insight` and the web UI all follow. `tool_calls` of these sessions changes, because it counts the calls and not the programs.
+- **What cannot be read is "unknown", not 0.** `files edited: unknown (3 calls not read)` in text; in JSON `files_edited` is `null` with `files_edited_status: "unknown"`, or a number with `"at_least"`. `tool_errors` has the same for commands whose exit status was not recorded. See `docs/schema.md`.
+- Tool errors of Codex sessions were never counted, in any Codex version: the exit code is in the output's text, and ccx did not look. It reads it.
+- Edits made with `apply_patch` through the shell, in a recorded change list, or as a move were not counted. The commands of older Codex sessions had no summary in the trace.
+- A thread that another agent started has no human prompt, so its work was in no turn and `ccx trace` said "0 files edited, 0 tool errors" for 71 calls. The session's totals include work outside turns now, and a warning, `work_outside_turns`, says how much there is.
+- Grok sessions said "0 files edited" and "0 tool errors": ccx did not know the names of Grok's edit tools nor how it writes a failure, and dropped every tool's output. It reads all three. In `sessions --json`, `tool_calls` and `tokens` of a Grok session are `null`: its list does not have them, and 0 was not a count.
+- A step without narration has the time of its first call instead of `0001-01-01T00:00:00Z`; a time that is not in the record is left out.
+- `ccx insight` counts the edits and commits of Codex sessions (over three days on one machine: 0 and 0 before, 135 and 13 now) and lists every file of a patch.
+
 ## [0.19.0] - 2026-12-22
 
 ### Changed

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 // Shape selects how much of the session ends up in the export.
@@ -161,7 +162,7 @@ func exportExchange(session *parser.Session, opts ExportOptions) (string, error)
 	var md strings.Builder
 	md.WriteString("# Session digest: " + truncateID(session.ID, 8) + "\n\n")
 	if !session.StartTime.IsZero() {
-		md.WriteString("Started: " + session.StartTime.Format("2006-01-02 15:04") + "\n")
+		md.WriteString("Started: " + when.Stamp(session.StartTime) + "\n")
 	}
 	md.WriteString(fmt.Sprintf("Exchanges: %d\n\n", len(exchanges)))
 	md.WriteString("---\n\n")
@@ -172,7 +173,7 @@ func exportExchange(session *parser.Session, opts ExportOptions) (string, error)
 		}
 		md.WriteString(fmt.Sprintf("## exchange %d", ex.Index))
 		if !ex.Start.IsZero() {
-			md.WriteString("  ·  " + ex.Start.Format("15:04:05"))
+			md.WriteString("  ·  " + when.Clock(ex.Start))
 		}
 		if d := ex.Duration(); d > 0 {
 			md.WriteString("  ·  " + formatShortDuration(d))

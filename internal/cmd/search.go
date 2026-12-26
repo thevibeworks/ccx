@@ -21,6 +21,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
+	"github.com/thevibeworks/ccx/internal/when"
 )
 
 var searchCmd = &cobra.Command{
@@ -494,7 +495,7 @@ func printSearchResults(results []searchResult, withFirst bool) error {
 		if withFirst {
 			first := "-"
 			if !r.firstHit.IsZero() {
-				first = r.firstHit.Local().Format("2006-01-02 15:04")
+				first = when.Stamp(r.firstHit)
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 				r.Type, truncateDisplay(cleanDisplayText(r.Project), 24), session, cleanDisplayText(r.Summary), first, last)
@@ -775,7 +776,7 @@ func printSearchHits(hits []searchHit) error {
 	for _, h := range hits {
 		t := "-"
 		if !h.Time.IsZero() {
-			t = h.Time.Local().Format("2006-01-02 15:04")
+			t = when.Stamp(h.Time)
 		}
 		id := h.MessageID
 		if id == "" {

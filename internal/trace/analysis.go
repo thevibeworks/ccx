@@ -22,9 +22,11 @@ var mutatingTools = map[string]bool{
 }
 
 var readTools = map[string]bool{
-	"Read": true,
-	"Glob": true,
-	"Grep": true,
+	"Read":       true,
+	"Glob":       true,
+	"Grep":       true,
+	"view_image": true,
+	"ViewImage":  true,
 }
 
 // activeGapCap bounds what one inter-message gap can contribute to
@@ -58,7 +60,7 @@ func Analyze(session *parser.Session) *TraceResult {
 
 	allMsgs := parser.FlattenSessionMessages(session)
 	sidechainSummaries := collectSidechainEvidence(allMsgs)
-	turns := segmentTurns(allMsgs, sidechainSummaries)
+	turns, outside := segmentTurns(allMsgs, sidechainSummaries)
 	supersededCount := markSupersededTurns(turns, detectSupersededAnchors(allMsgs))
 
 	allEdited := make(map[string]struct{})
@@ -66,13 +68,23 @@ func Analyze(session *parser.Session) *TraceResult {
 	allTools := make(map[string]struct{})
 	stepCount := 0
 	toolErrors := 0
+	unreadCalls := 0
+	noStatusCalls := 0
 	interrupts := 0
 	denials := 0
 	var mainCost float64
 	var activeSecs float64
 	var inputTok, outputTok, cacheReadTok, cacheCreateTok, reasoningTok int
 
-	for _, turn := range turns {
+	counted := turns
+	var warnings []TraceWarning
+	if w := outside.warning(); w != nil {
+		// Work in no turn is work: without it the session's own numbers
+		// would be zeros nobody measured.
+		counted = append([]Turn{outside.Turn}, turns...)
+		warnings = append(warnings, *w)
+	}
+	for _, turn := range counted {
 		for _, f := range turn.FilesEdited {
 			allEdited[f] = struct{}{}
 		}
@@ -82,8 +94,12 @@ func Analyze(session *parser.Session) *TraceResult {
 		for tool := range turn.ToolCounts {
 			allTools[tool] = struct{}{}
 		}
-		stepCount += len(turn.Steps)
+		if turn.Index > 0 {
+			stepCount += len(turn.Steps)
+		}
 		toolErrors += turn.Errors
+		unreadCalls += turn.UnreadCalls
+		noStatusCalls += turn.NoStatusCalls
 		interrupts += turn.Interrupts
 		denials += turn.Denials
 		mainCost += turn.CostUSD
@@ -116,6 +132,8 @@ func Analyze(session *parser.Session) *TraceResult {
 		FilesRead:         len(allRead),
 		ToolsUsed:         len(allTools),
 		ToolErrors:        toolErrors,
+		UnreadCalls:       unreadCalls,
+		NoStatusCalls:     noStatusCalls,
 		Interrupts:        interrupts,
 		Denials:           denials,
 		InputTokens:       inputTok,
@@ -140,10 +158,31 @@ func Analyze(session *parser.Session) *TraceResult {
 		Turns:         turns,
 		Sidechains:    sortedSidechains(sidechainSummaries),
 		Stats:         stats,
+		Warnings:      warnings,
 	}
 }
 
-func segmentTurns(messages []*parser.Message, sidechainSummaries map[string]Sidechain) []Turn {
+// outsideWork is what was recorded before the first prompt, or without
+// any: a thread another agent started, a resumed session's tail.
+type outsideWork struct{ Turn }
+
+func (o outsideWork) warning() *TraceWarning {
+	calls := 0
+	for _, n := range o.ToolCounts {
+		calls += n
+	}
+	if calls == 0 {
+		return nil
+	}
+	return &TraceWarning{
+		Kind: "work_outside_turns",
+		Message: fmt.Sprintf("%s came before any prompt and are in no turn (%d files edited, %d errors); the session's totals include them",
+			plural(calls, "tool call"), len(o.FilesEdited), o.Errors),
+	}
+}
+
+func segmentTurns(messages []*parser.Message, sidechainSummaries map[string]Sidechain) ([]Turn, outsideWork) {
+	var before []*parser.Message
 	type block struct {
 		anchor   *parser.Message
 		messages []*parser.Message
@@ -169,6 +208,8 @@ func segmentTurns(messages []*parser.Message, sidechainSummaries map[string]Side
 		}
 		if current != nil {
 			current.messages = append(current.messages, msg)
+		} else {
+			before = append(before, msg)
 		}
 	}
 	if current != nil {
@@ -186,7 +227,11 @@ func segmentTurns(messages []*parser.Message, sidechainSummaries map[string]Side
 		}
 		turns = append(turns, turn)
 	}
-	return turns
+	var outside outsideWork
+	if len(before) > 0 {
+		outside.Turn = buildTurn(0, before[0], before, sidechainSummaries)
+	}
+	return turns, outside
 }
 
 // buildTurn segments one turn into say-then-do steps: every assistant
@@ -215,6 +260,7 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 	stepByToolID := make(map[string]int)              // ToolID -> index into steps
 	callByToolID := make(map[string]ToolCallEvidence) // every call, for late error attribution
 	mutIdxByToolID := make(map[string][2]int)         // ToolID -> (step index, index into Mutations)
+	calls := make(map[string]*Call)                   // ToolID -> the call waiting for its result
 
 	// After a compaction the agent resumes from a summary, not from its
 	// last narration, so calls it makes before speaking again open a step
@@ -222,11 +268,7 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 	resumed := false
 	currentStep := func(at time.Time) *Step {
 		if len(steps) == 0 || resumed {
-			step := Step{Index: len(steps) + 1}
-			if resumed {
-				step.Timestamp = at
-			}
-			steps = append(steps, step)
+			steps = append(steps, Step{Index: len(steps) + 1, Timestamp: at})
 			resumed = false
 		}
 		return &steps[len(steps)-1]
@@ -328,12 +370,26 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 					step.ToolCounts = make(map[string]int)
 				}
 				step.ToolCounts[cb.ToolName]++
+				made := &Call{Message: msg, Use: cb}
+				step.Calls = append(step.Calls, made)
+				if cb.ToolID != "" {
+					calls[cb.ToolID] = made
+				}
 				if cb.ToolID != "" {
 					stepByToolID[cb.ToolID] = len(steps) - 1
 				}
 
 				paths := extractPaths(cb.ToolInput)
-				mutatesWorkspace := mutatingTools[cb.ToolName] && len(paths) > 0
+				// An unread call may not have run, or not on these paths.
+				mutatesWorkspace := mutatingTools[cb.ToolName] && len(paths) > 0 && !cb.Unread
+				if cb.Unread {
+					step.UnreadCalls++
+					turn.UnreadCalls++
+				}
+				if cb.NoStatus {
+					step.NoStatusCalls++
+					turn.NoStatusCalls++
+				}
 				for _, path := range paths {
 					if mutatesWorkspace {
 						editSet[path] = struct{}{}
@@ -348,15 +404,17 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 					Timestamp:        msg.Timestamp,
 					Summary:          commandSummary(cb.ToolInput),
 					Paths:            paths,
-					MutationCapable:  mutatingTools[cb.ToolName],
+					MutationCapable:  mutatingTools[cb.ToolName] || cb.Unread,
 					MutatesWorkspace: mutatesWorkspace,
 					Reads:            readTools[cb.ToolName],
 					IsError:          cb.IsError,
+					Unread:           cb.Unread,
+					NoStatus:         cb.NoStatus,
 				}
 				if cb.ToolID != "" {
 					callByToolID[cb.ToolID] = evidence
 				}
-				if !mutatingTools[cb.ToolName] && !cb.IsError {
+				if !mutatingTools[cb.ToolName] && !cb.IsError && !cb.Unread {
 					continue
 				}
 				if mutatesWorkspace {
@@ -367,7 +425,11 @@ func buildTurn(index int, anchor *parser.Message, messages []*parser.Message, si
 					mutIdxByToolID[cb.ToolID] = [2]int{len(steps) - 1, len(step.Mutations) - 1}
 				}
 			case "tool_result":
-				if denied := parser.IsToolDenial(toolResultText(cb.ToolResult)); denied {
+				denied := parser.IsToolDenial(toolResultText(cb.ToolResult))
+				if made := calls[cb.ToolID]; made != nil {
+					made.Result, made.Ended, made.Denied = &cb, msg.Timestamp, denied
+				}
+				if denied {
 					// A human rejection is an intervention, not an
 					// error: count it on the turn/step and mark the
 					// issuing call as denied (materialized like errors
@@ -616,6 +678,11 @@ func extractPaths(toolInput any) []string {
 				}
 			}
 		}
+		if changes, ok := input["changes"].(map[string]any); ok {
+			for p := range changes {
+				addFromBase(p, workdir)
+			}
+		}
 		if patch, ok := input["patch"].(string); ok {
 			for _, p := range extractPatchPaths(patch) {
 				addFromBase(p, workdir)
@@ -631,6 +698,12 @@ func extractPaths(toolInput any) []string {
 		if cmd, ok := input["command"].(string); ok {
 			for _, p := range extractRedirectPaths(cmd) {
 				addFromBase(p, workdir)
+			}
+			// apply_patch run through the shell carries its patch in the command.
+			if strings.Contains(cmd, "apply_patch") && strings.Contains(cmd, "*** Begin Patch") {
+				for _, p := range extractPatchPaths(cmd) {
+					addFromBase(p, workdir)
+				}
 			}
 		}
 	case string:
@@ -669,7 +742,7 @@ func makeStringSet(values []string) map[string]struct{} {
 	return set
 }
 
-var patchFilePattern = regexp.MustCompile(`(?m)^\*\*\* (?:Add|Update|Delete) File: (.+)$`)
+var patchFilePattern = regexp.MustCompile(`(?m)^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$`)
 
 func extractPatchPaths(patch string) []string {
 	matches := patchFilePattern.FindAllStringSubmatch(patch, -1)
@@ -764,13 +837,15 @@ const evidenceCommandRunes = 200
 // "command" string input (Bash, exec_command, run_terminal_command),
 // so that key is the contract.
 func commandSummary(toolInput any) string {
-	input, ok := toolInput.(map[string]any)
-	if !ok {
-		return ""
-	}
-	cmd, ok := input["command"].(string)
-	if !ok {
-		return ""
+	var cmd string
+	switch input := toolInput.(type) {
+	case map[string]any:
+		cmd, _ = input["command"].(string)
+	case string:
+		if strings.Contains(input, "*** Begin Patch") {
+			return "" // Paths says it better
+		}
+		cmd = input // a script (Codex exec)
 	}
 	cmd = strings.Join(strings.Fields(cmd), " ")
 	runes := []rune(cmd)
