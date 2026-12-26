@@ -265,3 +265,20 @@ func TestReportJSONShapeIsStableForScripts(t *testing.T) {
 		t.Errorf("session digest must always carry cost_usd")
 	}
 }
+
+func TestDigestCountsEveryFileOfAPatchAndUnreadCalls(t *testing.T) {
+	bundle := fixtureBundle(t)
+	at := bundle.Records[0].Timestamp
+	bundle.Records = append(bundle.Records,
+		sessionlog.Record{Timestamp: at, SessionID: "019f0000", Kind: "tool_call", Tool: "apply_patch", Path: "/tmp/ws/a", Paths: []string{"/tmp/ws/a", "/tmp/ws/b"}},
+		sessionlog.Record{Timestamp: at, SessionID: "019f0000", Kind: "tool_call", Tool: "exec", Unread: true},
+	)
+	d := BuildReport(bundle, fixtureLookup, false, 0).Sessions[1]
+	if d.UnreadCalls != 1 {
+		t.Errorf("unread calls = %d, want 1", d.UnreadCalls)
+	}
+	seen := strings.Join(d.EditedPaths, " ")
+	if !strings.Contains(seen, "/tmp/ws/a") || !strings.Contains(seen, "/tmp/ws/b") {
+		t.Errorf("edited paths = %v, want both files of the patch", d.EditedPaths)
+	}
+}
