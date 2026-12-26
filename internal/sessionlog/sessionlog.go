@@ -823,6 +823,10 @@ func normalizeCodexRecord(raw rawLine) Record {
 					record.Kind = "user_prompt"
 				}
 				record.Text = truncateText(cleanText(message.Text), 1000)
+				if message.Text == "" && message.Thinking != "" {
+					record.Kind = "reasoning"
+					record.Text = truncateText(cleanText(message.Thinking), 1000)
+				}
 				break
 			}
 		}
@@ -848,7 +852,12 @@ func normalizeCodexEvent(record *Record, payload map[string]any, payloadType str
 	case "agent_message":
 		record.Kind = "assistant_message"
 		record.Role = "assistant"
-		record.Text = truncateText(cleanText(stringField(payload, "message")), 1000)
+		thinking, said := codex.SplitThinking(stringField(payload, "message"))
+		record.Text = truncateText(cleanText(said), 1000)
+		if said == "" && thinking != "" {
+			record.Kind = "reasoning"
+			record.Text = truncateText(cleanText(thinking), 1000)
+		}
 	case "agent_reasoning":
 		record.Kind = "reasoning"
 		record.Text = truncateText(cleanText(stringField(payload, "text")), 1000)

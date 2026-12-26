@@ -1012,7 +1012,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 					parser.KindAssistant,
 					ts,
 					currentModel,
-					parser.ContentBlock{Type: "text", Text: payload.Message},
+					agentBlocks(SplitThinking(payload.Message))...,
 				))
 
 			case "item_completed":
@@ -1064,7 +1064,7 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 						parser.KindAssistant,
 						ts,
 						currentModel,
-						parser.ContentBlock{Type: "text", Text: message.Text},
+						agentBlocks(message.Thinking, message.Text)...,
 					))
 				}
 
@@ -1630,6 +1630,20 @@ func (b *Backend) parseSession(filePath string, threadNames map[string]string) (
 		CWD:          sessionCWD,
 		Model:        currentModel,
 	}, nil
+}
+
+// agentBlocks is an agent message's content. Thinking alone leaves no
+// text block, so it opens no step: a step is what the agent said and
+// then did, for every provider.
+func agentBlocks(thinking, said string) []parser.ContentBlock {
+	if thinking == "" {
+		return []parser.ContentBlock{{Type: "text", Text: said}}
+	}
+	blocks := []parser.ContentBlock{{Type: "thinking", Text: thinking}}
+	if said != "" {
+		blocks = append(blocks, parser.ContentBlock{Type: "text", Text: said})
+	}
+	return blocks
 }
 
 // settleResults drops the result messages nothing was put in, marks the

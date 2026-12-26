@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/thevibeworks/ccx/internal/parser"
+	"github.com/thevibeworks/ccx/internal/trace"
 )
 
 // rollout builds a rollout one record per second.
@@ -295,5 +296,48 @@ func TestProjectIsNamedAfterItsDirectory(t *testing.T) {
 				t.Errorf("%s:%s = %v, %v", name, id, s, err)
 			}
 		}
+	}
+}
+
+func TestSplitThinking(t *testing.T) {
+	for _, tt := range []struct{ in, thinking, said string }{
+		{"<thinking>**One****Two**</thinking>", "**One**\n\n**Two**", ""},
+		{"<thinking>**One**</thinking>\nNow I build it.", "**One**", "Now I build it."},
+		{"<thinking>**One****Never closed", "**One**\n\n**Never closed", ""},
+		{"<thinking></thinking>", "", ""},
+		{"Plain words.", "", "Plain words."},
+		{"The `<thinking>` tag is stripped.", "", "The `<thinking>` tag is stripped."},
+		{"<thinking> is a tag Claude writes.", "", "<thinking> is a tag Claude writes."},
+	} {
+		if thinking, said := SplitThinking(tt.in); thinking != tt.thinking || said != tt.said {
+			t.Errorf("%q = %q, %q; want %q, %q", tt.in, thinking, said, tt.thinking, tt.said)
+		}
+	}
+}
+
+// A reasoning summary written as a message is thinking: it is not
+// narration and opens no step.
+func TestThinkingMessageOpensNoStep(t *testing.T) {
+	r := newRollout()
+	say := func(id, text string) {
+		r.item(map[string]any{"type": "AgentMessage", "id": id, "content": []any{map[string]any{"type": "Text", "text": text}}})
+	}
+	say("a1", "I will look.")
+	r.exec("c1", "await tools.exec_command({cmd:'ls'})")
+	r.printed("c1", "Script completed", "x")
+	say("a2", "<thinking>**Weighing it****Choosing**</thinking>")
+	r.exec("c2", "await tools.exec_command({cmd:'pwd'})")
+	r.printed("c2", "Script completed", "/w")
+	turn := trace.Analyze(r.parse(t)).Turns[0]
+	if len(turn.Steps) != 1 || turn.Steps[0].Narration != "I will look." || turn.Steps[0].ToolCounts["Bash"] != 2 {
+		t.Errorf("want one step with both commands, got %+v", turn.Steps)
+	}
+
+	r = newRollout()
+	say("a1", "<thinking>**Weighing it**</thinking>")
+	r.exec("c1", "await tools.exec_command({cmd:'ls'})")
+	outline := trace.BuildOutline(trace.Analyze(r.parse(t)), 0)
+	if steps := outline.Turns[0].Steps; len(steps) != 1 || steps[0].Headline != "(no narration) Bash" {
+		t.Errorf("a turn that starts without words: %+v", steps)
 	}
 }
