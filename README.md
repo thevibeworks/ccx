@@ -111,6 +111,7 @@ theme: system            # system | dark | light
 locale: auto             # auto | en | zh-CN
 show_thinking: collapsed
 default_format: html
+allow_hosts: []          # names a tunnel or proxy reaches "ccx web" by
 providers:
   claude-code:
     enabled: true
@@ -135,6 +136,29 @@ ccx --grok-home /path web
 ccx treats all agent data as **read-only**. Writes only to its own directories:
 - `$XDG_CONFIG_HOME/ccx/` — config
 - `$XDG_DATA_HOME/ccx/` — stars database
+
+### Who can read `ccx web`
+
+There is no login. It listens on `localhost` unless `--host` says
+otherwise, and it answers only to names that no web site can claim:
+`localhost`, IP addresses, names without a dot, names under
+`.localhost`, `.local` and `.internal`, and the `--host` name. Everything
+else gets a 403. Otherwise a page you visit could point its own name at
+your machine and read your sessions through your browser.
+
+Behind a tunnel or a reverse proxy, name the host it is reached by, in
+any one of these ways:
+
+```bash
+ccx web --allow-host ccx.example.com          # repeatable
+CCX_ALLOW_HOSTS=ccx.example.com ccx web       # commas between names; docker-compose.yml passes it on
+```
+```yaml
+allow_hosts: [ccx.example.com]                # ~/.config/ccx/config.yaml
+```
+
+That says which name is yours. It does not say who may use it: put a
+login in front (Cloudflare Access, your proxy's auth) before you do.
 
 ## Claude Code skills
 

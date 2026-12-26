@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -29,6 +30,9 @@ var configShowCmd = &cobra.Command{
 		fmt.Printf("rendering.show_thinking: %s\n", config.ShowThinking())
 		fmt.Printf("rendering.code_theme: %s\n", config.CodeTheme())
 		fmt.Printf("export.default_format: %s\n", config.DefaultExportFormat())
+		if hosts := config.AllowHosts(); len(hosts) > 0 {
+			fmt.Printf("allow_hosts: %s\n", strings.Join(hosts, ", "))
+		}
 		return nil
 	},
 }
@@ -96,6 +100,10 @@ filters:
   exclude_tools: []
   exclude_agents: false
   min_messages: 1
+
+# Names "ccx web" answers to besides localhost, .local, .internal and IPs:
+# the ones you put in front of it with a tunnel or a reverse proxy.
+# allow_hosts: [ccx.example.com]
 
 # skills_dir: ~/.config/ccx/skills
 `

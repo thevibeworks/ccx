@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -73,14 +74,21 @@ type GlobalConfig struct {
 	EditorMode  string `json:"editorMode"`
 }
 
-func Serve(addr string, backend provider.Backend) error {
+// Serve runs the web UI on addr. allow lists the host names it answers to
+// besides local ones and the one it was bound with (see guard.go).
+func Serve(addr string, allow []string, backend provider.Backend) error {
+	host, _, _ := net.SplitHostPort(addr)
+	names, err := newHostNames(host, allow)
+	if err != nil {
+		return err
+	}
 	sessionProvider = backend
 	providerHomes = backend.Homes()
 	lib.refresh(backend) // start reading now; the first page may not be asked for yet
 
 	server := &http.Server{
 		Addr:         addr,
-		Handler:      localeMiddleware(logRequest(routes())),
+		Handler:      handler(names),
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 0, // disabled for SSE and large exports
 		IdleTimeout:  120 * time.Second,
@@ -88,6 +96,11 @@ func Serve(addr string, backend provider.Backend) error {
 
 	log.Printf("ccx web server listening on http://%s", addr)
 	return server.ListenAndServe()
+}
+
+// handler is everything between a request and its route.
+func handler(names hostNames) http.Handler {
+	return guard(names, localeMiddleware(logRequest(routes())))
 }
 
 func routes() *http.ServeMux {

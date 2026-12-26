@@ -40,6 +40,16 @@ Features:
   - Live sessions grow as you read
   - Follows the system theme; press ? for the keys
 
+Who can read it: anybody who can reach the port; there is no login. The
+server answers to localhost, IP addresses, names without a dot, names
+under .localhost, .local and .internal, and the --host name. Any other
+name gets a 403, because a web site could point its own name here and
+read your sessions through your browser. Behind a tunnel or a reverse
+proxy, name the host it is reached by:
+
+  ccx web --allow-host ccx.example.com        (repeatable)
+  CCX_ALLOW_HOSTS=ccx.example.com ccx web     (or allow_hosts in config.yaml)
+
 Opens browser automatically. Use --no-open to disable.`,
 	RunE: runWeb,
 }
@@ -47,6 +57,7 @@ Opens browser automatically. Use --no-open to disable.`,
 var (
 	webPort    int
 	webHost    string
+	webAllow   []string
 	webNoOpen  bool
 	webProject string
 	webSession string
@@ -56,6 +67,7 @@ var (
 func init() {
 	webCmd.Flags().IntVarP(&webPort, "port", "p", 8080, "port to listen on")
 	webCmd.Flags().StringVar(&webHost, "host", "localhost", "host to bind to")
+	webCmd.Flags().StringArrayVar(&webAllow, "allow-host", nil, "also answer to this host name, for a tunnel or a reverse proxy (repeatable)")
 	webCmd.Flags().BoolVar(&webNoOpen, "no-open", false, "don't open browser automatically")
 	webCmd.Flags().StringVar(&webProject, "project", "", "open project page (path or name; empty = current workspace)")
 	webCmd.Flags().Lookup("project").NoOptDefVal = "."
@@ -111,7 +123,7 @@ func runWeb(cmd *cobra.Command, args []string) error {
 		openBrowser(targetURL)
 	}
 
-	return web.Serve(addr, backend)
+	return web.Serve(addr, append(webAllow, config.AllowHosts()...), backend)
 }
 
 func resolveDeepLink(backend provider.Backend, cmd *cobra.Command) (string, error) {

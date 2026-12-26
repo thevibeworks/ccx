@@ -262,6 +262,22 @@ func TestExpandPath(t *testing.T) {
 	}
 }
 
+func TestAllowHosts(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	if got := AllowHosts(); len(got) != 0 {
+		t.Errorf("AllowHosts() = %q with nothing set", got)
+	}
+	viper.Set("allow_hosts", []any{"a.example", "b.example"}) // a YAML list
+	if got := strings.Join(AllowHosts(), "|"); got != "a.example|b.example" {
+		t.Errorf("AllowHosts() from a list = %q", got)
+	}
+	viper.Set("allow_hosts", "a.example, b.example") // the environment
+	if got := strings.Join(AllowHosts(), "|"); got != "a.example|b.example" {
+		t.Errorf("AllowHosts() from a string = %q", got)
+	}
+}
+
 func TestDataDir(t *testing.T) {
 	got := DataDir()
 	if got == "" {
