@@ -221,9 +221,9 @@ func TestSessionPage_ReadsAsAConversation(t *testing.T) {
 		"Pasted, 1 line", "pasted log line",
 		`<span class="verb">Read</span> <span class="arg">login.go</span>`, // one call, named, relative to the workspace
 		"Ran 2 commands, edited 1 file",
-		"Started 2 agents", "find callers", "review naming", "+484 -0",
+		"find callers", "review naming", "+484 -0",
 		"Context compacted",
-		`<span class="bad">failed</span>`, `<span class="warn">denied</span>`,
+		`<span class="bad">1 failed call</span>`, `<span class="warn">1 denied call</span>`,
 		"note before the first ask",
 	} {
 		if !strings.Contains(body, want) {
@@ -247,6 +247,38 @@ func TestSessionPage_ReadsAsAConversation(t *testing.T) {
 	}
 	if !strings.Contains(body, `data-body="/api/step/-work-app/sess-reader/1.1"`) || !strings.Contains(body, `data-body="/api/agent/-work-app/sess-reader/agentA"`) {
 		t.Error("folded work must say where to fetch it")
+	}
+}
+
+// An agent has one line: the call that started it opens there, with its
+// brief and its answer, and not a second time among the calls.
+func TestSessionPage_AnAgentIsThereOnce(t *testing.T) {
+	r := readerRun(t)
+	page := must(t, "/session"+at)
+	if strings.Contains(regexp.MustCompile(`(?s)<main.*</main>`).FindString(page), "Started 2 agents") {
+		t.Error("the agents' own lines already say that they were started")
+	}
+	seen := 0
+	for _, turn := range r.Turns {
+		for _, st := range turn.Steps {
+			calls := must(t, "/api/step"+at+"/"+st.Key)
+			for _, it := range st.Items {
+				if it.Kind != itemCall || it.Agent == nil {
+					continue
+				}
+				seen++
+				anchor := `id="tool-` + it.Block.ToolID + `"`
+				if strings.Contains(calls, anchor) {
+					t.Errorf("%s is among the calls of %s too", it.Block.ToolID, st.Key)
+				}
+				if got := strings.Count(must(t, "/api/agent"+at+"/"+it.Agent.ID), anchor); got != 1 {
+					t.Errorf("%s is %d times under its agent, want once", it.Block.ToolID, got)
+				}
+			}
+		}
+	}
+	if seen < 2 {
+		t.Fatalf("the fixture has %d agent calls, want 2", seen)
 	}
 }
 

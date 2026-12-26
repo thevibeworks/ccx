@@ -92,6 +92,7 @@ type agentRun struct {
 	ID       string
 	Type     string
 	Task     string
+	Call     *item // the call that started it: its brief and its answer
 	Steps    []*step
 	Messages int
 	Result   *parser.SubAgentResultData
@@ -101,6 +102,21 @@ type agentRun struct {
 	End      time.Time
 	Attached bool // linked to the call that started it
 	LeftOut  bool // it has steps, and the export was asked not to show them
+}
+
+// took is the agent's own working time. The call that started it can wait
+// longer, for the other agents of the same step.
+func (a *agentRun) took() time.Duration {
+	if a.Result != nil && a.Result.TotalDurationMs > 0 {
+		return time.Duration(a.Result.TotalDurationMs) * time.Millisecond
+	}
+	return a.End.Sub(a.Start)
+}
+
+// isAgentLine says that the call is shown as its agent's line, and so not
+// again among the calls.
+func (it item) isAgentLine() bool {
+	return it.Agent != nil && it.Agent.Call != nil && it.Agent.Call.Block.ToolID == it.Block.ToolID
 }
 
 const gapCap = 5 * time.Minute // same cap trace uses for active time
@@ -557,6 +573,9 @@ func (r *run) attachByPrompt(steps []*step) {
 				}
 				if d := str(m, "description"); d != "" {
 					it.Agent.Task = d
+				}
+				if it.Agent.Call == nil {
+					it.Agent.Call = it
 				}
 			}
 		}

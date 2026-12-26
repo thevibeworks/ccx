@@ -20,6 +20,8 @@ ccx has a look of its own, and shares it with cctrace. One rule carries it: oran
 - `--turn` takes a step address, `3.4`, the one the web UI and citations use.
 
 ### Changed
+- An agent has one line in a session, which opens on its brief, its answer and its steps, with its own working time. It was there twice, with two durations.
+- An ask with a failed call in it says "1 failed call". It said "failed", also when the ask ended well.
 - Settings are in the menu, not a tab, and show the address the page really has. Insights is a tab once there is a report to open.
 - **A session opens at its title**, and where you stopped when you come back to it, also in another tab and after a restart. A running one opens at its end. It opened at the last ask, in the middle of a page.
 - `j` and `k` go to the next and the previous step, `J` and `K` to the next and the previous ask, as in cctrace. They were the other way round.

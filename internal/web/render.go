@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -236,14 +237,19 @@ func (r *renderer) workText(c workCount) string {
 	return `<span class="verb">` + esc(upperFirst(s)) + `</span>`
 }
 
-// facts prints only the numbers that are not zero.
+// facts prints only the numbers that are not zero. Of several calls it says
+// how many failed: a step with a failed call in it did not itself fail.
 func (r *renderer) facts(c workCount, took time.Duration) string {
 	var b strings.Builder
+	failed, denied := r.n("fact.failed", c.failed), r.n("fact.denied", c.denied)
+	if c.calls == 1 {
+		failed, denied = r.T("call.failed"), r.T("call.denied")
+	}
 	if c.failed > 0 {
-		b.WriteString(`<span class="bad">` + esc(r.n("fact.failed", c.failed)) + `</span>`)
+		b.WriteString(`<span class="bad">` + esc(failed) + `</span>`)
 	}
 	if c.denied > 0 {
-		b.WriteString(`<span class="warn">` + esc(r.n("fact.denied", c.denied)) + `</span>`)
+		b.WriteString(`<span class="warn">` + esc(denied) + `</span>`)
 	}
 	if took >= time.Second {
 		b.WriteString(`<span class="num">` + formatDuration(took.Seconds()) + `</span>`)
@@ -508,6 +514,12 @@ func partTook(part []item) time.Duration {
 }
 
 func (r *renderer) workLine(items []item, c workCount, body string, took time.Duration) {
+	agents := c.agents
+	if own := slices.DeleteFunc(slices.Clone(items), item.isAgentLine); len(own) < len(items) {
+		wrote := c.wrote
+		c, took = countWork(own), partTook(own)
+		c.wrote = wrote
+	}
 	if text := r.workText(c); text != "" {
 		r.w(`<details class="work"`)
 		if r.inline {
@@ -526,7 +538,7 @@ func (r *renderer) workLine(items []item, c workCount, body string, took time.Du
 		}
 		r.w(`</details>`)
 	}
-	for _, a := range c.agents {
+	for _, a := range agents {
 		r.agentLine(a)
 	}
 	for _, it := range items {
@@ -567,19 +579,18 @@ func (r *renderer) agentLine(a *agentRun) {
 	if name == "" {
 		name = r.T("agent.name")
 	}
-	calls := a.Tools
-	took := a.End.Sub(a.Start)
-	if res := a.Result; res != nil {
-		calls = max(calls, res.TotalToolUseCount)
-		if d := time.Duration(res.TotalDurationMs) * time.Millisecond; d > 0 {
-			took = d
-		}
+	calls, took := a.Tools, a.took()
+	if a.Result != nil {
+		calls = max(calls, a.Result.TotalToolUseCount)
 	}
 	r.w(`<details class="agent" id="agent-`, sanitizeID(a.ID), `"`)
-	if !r.inline && len(a.Steps) > 0 {
+	if !r.inline {
 		r.w(` data-body="`, esc(r.api("agent", a.ID)), `"`)
 	}
 	r.w(`><summary><span class="verb">`, esc(name), `</span> <span class="arg">`, esc(clip(oneLine(a.Task), 160)), `</span><span class="facts">`)
+	if a.Call != nil {
+		r.callState(*a.Call)
+	}
 	if calls > 0 {
 		r.w(`<span class="num">`, esc(r.n("fact.call", calls)), `</span>`)
 	}
@@ -593,13 +604,7 @@ func (r *renderer) agentLine(a *agentRun) {
 		r.w(`<span class="num">`, formatCost(a.Cost), `</span>`)
 	}
 	r.w(`</span></summary>`)
-	if len(a.Steps) == 0 {
-		why := "agent.no_transcript"
-		if a.LeftOut {
-			why = "agent.left_out"
-		}
-		r.w(`<div class="body"><p class="none">`, esc(r.T(why)), `</p></div>`)
-	} else if r.inline {
+	if r.inline {
 		r.w(`<div class="body">`)
 		r.agentBody(a)
 		r.w(`</div>`)
@@ -608,6 +613,16 @@ func (r *renderer) agentLine(a *agentRun) {
 }
 
 func (r *renderer) agentBody(a *agentRun) {
+	if a.Call != nil {
+		r.callFold(*a.Call, r.T("agent.brief"), "", len(a.Steps) == 0)
+	}
+	if len(a.Steps) == 0 {
+		why := "agent.no_transcript"
+		if a.LeftOut {
+			why = "agent.left_out"
+		}
+		r.w(`<p class="none">`, esc(r.T(why)), `</p>`)
+	}
 	for _, st := range a.Steps {
 		r.step(st, false)
 	}
@@ -618,11 +633,14 @@ func (r *renderer) agentBody(a *agentRun) {
 func (r *renderer) items(items []item) {
 	calls := 0
 	for _, it := range items {
-		if it.Kind == itemCall {
+		if it.Kind == itemCall && !it.isAgentLine() {
 			calls++
 		}
 	}
 	for i, it := range items {
+		if it.isAgentLine() {
+			continue
+		}
 		switch it.Kind {
 		case itemCall:
 			r.call(it, calls == 1)
@@ -639,26 +657,38 @@ func (r *renderer) items(items []item) {
 
 func (r *renderer) call(it item, only bool) {
 	name := it.Block.ToolName
-	failed, denied := it.failed(), it.denied()
+	r.callFold(it, toolLabel(name), toolPreview(name, it.Block.ToolInput, r.run.Session.CWD), only || it.failed() || kindOfTool(name) == toolEdit || r.inline)
+}
+
+// callState says how a call ended when it did not end well.
+func (r *renderer) callState(it item) {
+	switch {
+	case it.denied():
+		r.w(`<span class="warn">`, esc(r.T("call.denied")), `</span>`)
+	case it.failed():
+		r.w(`<span class="bad">`, esc(r.T("call.failed")), `</span>`)
+	case it.Result == nil:
+		r.w(`<span class="faint">`, esc(r.T("call.no_result")), `</span>`)
+	}
+}
+
+// callFold is one call as a line that opens on its input and its result.
+func (r *renderer) callFold(it item, label, arg string, open bool) {
+	name, failed := it.Block.ToolName, it.failed()
 	class := "call"
 	if failed {
 		class += " bad-call"
 	}
 	r.w(`<details class="`, class, `" id="tool-`, sanitizeID(it.Block.ToolID), `" data-tool="`, esc(name), `"`)
-	if only || failed || kindOfTool(name) == toolEdit || r.inline {
+	if open {
 		r.w(` open`)
 	}
-	r.w(`><summary><span class="tool">`, esc(toolLabel(name)), `</span> <span class="arg">`, esc(toolPreview(name, it.Block.ToolInput, r.run.Session.CWD)), `</span><span class="facts">`)
-	switch {
-	case denied:
-		r.w(`<span class="warn">`, esc(r.T("fact.denied_one")), `</span>`)
-	case failed:
-		r.w(`<span class="bad">`, esc(r.T("fact.failed_one")), `</span>`)
-	case it.Result == nil:
-		r.w(`<span class="faint">`, esc(r.T("call.no_result")), `</span>`)
-	}
-	if it.Took >= time.Second {
-		r.w(`<span class="num">`, formatDuration(it.Took.Seconds()), `</span>`)
+	r.w(`><summary><span class="tool">`, esc(label), `</span> <span class="arg">`, esc(arg), `</span><span class="facts">`)
+	if !it.isAgentLine() { // the agent's line has them
+		r.callState(it)
+		if it.Took >= time.Second {
+			r.w(`<span class="num">`, formatDuration(it.Took.Seconds()), `</span>`)
+		}
 	}
 	r.w(`</span></summary><div class="io">`)
 	renderToolInput(r.b, name, it.Block.ToolInput)

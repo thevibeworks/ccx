@@ -185,7 +185,7 @@ progress { width: 260px; height: 4px; accent-color: var(--here); }
 .toc .superseded > a .t { text-decoration: line-through; color: var(--ink-3); }
 .toc .flag { flex: none; font: 600 11px var(--mono); }
 .toc .flag.bad { color: var(--bad); } .toc .flag.warn { color: var(--you-text); }
-.toc .flag.bad::before { content: "\00d7"; } .toc .flag.warn::before { content: "!"; }
+.toc .flag.bad::before { content: "\00d7"; } .toc .flag.warn::before { content: ""; display: inline-block; width: 5px; height: 10px; margin-right: 3px; vertical-align: -1px; background: var(--you); }
 
 /* --- Reading --- */
 .measure { width: 100%; max-width: 54rem; margin: 0 auto; padding: 22px 24px 45vh 62px; }
