@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -25,37 +26,50 @@ var (
 
 var rootCmd = &cobra.Command{
 	Use:   "ccx",
-	Short: "ccx - session viewer for coding agents",
-	Long: `ccx - Browse, search, and export coding-agent sessions.
+	Short: "Read the sessions your coding agents leave on this machine",
+	Long: `ccx reads the sessions your coding agents leave on this machine: Claude
+Code, Codex and Grok. It never changes them.
 
-Start the web UI for the best experience:
-  ccx web                   Launch browser UI at localhost:8080
-
-Web UI features:
-  - Project/session browser with search
-  - Collapsible thinking blocks and tool calls
-  - In-session search with filter chips
-  - Live tail mode for active sessions
-  - Dark/light theme, keyboard shortcuts
-
-CLI commands:
-  ccx projects              List all projects
-  ccx sessions              List sessions
-  ccx view                  View session in terminal
-  ccx export -f html        Export to HTML/Markdown/Org
-  ccx trace                 What the agent did: turn/step outline + drill-down
-  ccx related               Which sessions connect to this one, and how
-  ccx log                   Slice raw session logs by time scope
-  ccx skills install        Install bundled agent skills matching this binary
-
-Supports Claude Code (~/.claude) and Codex (~/.codex) sessions.
-
-https://github.com/thevibeworks/ccx`,
+SESSION is a row of the list (1), the start of an id, or a pasted link.
+Without one, a command takes the latest session of this folder.`,
+	RunE:          runFront,
 	SilenceUsage:  true,
 	SilenceErrors: true,
 }
 
+// helpGroups is the order of the commands in the help: by what a person
+// wants to do, most used first.
+var helpGroups = []struct {
+	title string
+	names string
+}{
+	{"Read a session", "trace view web export related fork"},
+	{"Find and compare", "sessions search projects log insight me"},
+	{"Set up", "doctor config skills run completion"},
+}
+
+func arrangeHelp() {
+	cobra.EnableCommandSorting = false
+	byName := map[string]*cobra.Command{}
+	for _, c := range rootCmd.Commands() {
+		byName[c.Name()] = c
+	}
+	for _, group := range helpGroups {
+		if !rootCmd.ContainsGroup(group.title) {
+			rootCmd.AddGroup(&cobra.Group{ID: group.title, Title: group.title + ":"})
+		}
+		for _, name := range strings.Fields(group.names) {
+			if c := byName[name]; c != nil {
+				c.GroupID = group.title
+				rootCmd.RemoveCommand(c)
+				rootCmd.AddCommand(c)
+			}
+		}
+	}
+}
+
 func SetVersionInfo(v, bt string) {
+	arrangeHelp()
 	version = v
 	buildTime = bt
 	rootCmd.Version = fmt.Sprintf("%s (built %s)", version, buildTime)

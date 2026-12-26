@@ -10,12 +10,20 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ccx has a look of its own, and shares it with cctrace. One rule carries it: orange is you. What a person typed is orange and nothing else is, what the agent did is ink, and an outline means not measured. The whole of it is in `docs/design/house.md`.
 
 ### Added
+- **`ccx` alone lists your sessions**: the latest ten of this folder, numbered, each with its shape, its cost and its project, and the commands to go on with. It printed 58 lines of help. `ccx help` has the help, one screen, by what you want to do.
+- **A row number is an address**: `ccx trace 2`, `ccx view 2`, `ccx export 2`.
+- `ccx trace` ends with the line that resumes the session.
 - Prices for Fable 5.1 and 5.2, Opus 5.5 and 5.6, Sonnet 5.5 and 5.6, Haiku 5.5, the GPT-6 family, GPT-5.5, and the GPT-5.x models Codex has used.
 - **Every session in the list has a shape**: a strip of cells, orange for each prompt, and for the work a height that says how much it touched the world, from talking (low) over reading and running to changing files (full). Shell commands and Codex scripts are read for it. You can recognise a session before you read its title.
 - **`ccx trace <id> --turn 3.4 --tools` prints what was run, whole**: every tool call of a step (or of a turn, `--turn 3`) with its input and output uncut, and for Codex the program that made the calls. No command did; the evidence bundle cuts a command at 200 characters. `--json` gives it as `ccx.calls.v1`.
 - `--turn` takes a step address, `3.4`, the one the web UI and citations use.
 
 ### Changed
+- **No folder is a dead end.** `sessions`, `trace`, `view`, `export` and `related` without a session take this folder, else the nearest folder above that has sessions, else all of them, and say which. Three of them stopped with "no sessions found". `ccx view` and `ccx export` no longer ask which one; they take the latest, like `ccx trace`.
+- **The outline of `ccx trace` says what happened in words**, `(3 calls, 2 edits, 1 failed)` for `[3t 2e 1x]`, and gives every step the address `--turn` takes, `1.3`. The tokens of a turn are in `--turn N` and in the JSON, which is unchanged.
+- A project has one name in every list, the name of its folder. `ccx projects` shows that folder, not the one with the transcripts.
+- `ccx doctor` no longer says OK to a folder it then calls missing, nor warns about an agent you do not use.
+- `ccx trace -p PROJECT` without a session takes that project's latest. It ignored the project.
 - **Credentials are redacted in derived output** (#45): `ccx trace` in every form, `export` in every format, `log` with `--raw` too, `insight`, `search` and its `--hits`, `sessions` and `related` print `[redacted:<kind>]` in place of authorization headers, API keys, issued tokens (`sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `npm_`, `AKIA`, `xoxb-`, `AIza`), JWTs, private key blocks, passwords in URLs, and values under a name like `API_KEY=` or `"password":`. It happens before text is shortened, so no half of a key is left. How many were replaced goes to stderr. `--no-redact` gives the text as it was. Hashes, UUIDs and message ids are left alone. `ccx view` and the web pages show a transcript as it is; files downloaded from them are redacted, and the HTML, Markdown, Org and text ones say how many values are missing (`&redact=0` keeps them).
 - The settings page and `/api/settings` hide keys in the config files they show, as the list of environment values already did.
 - `trace`, `insight`, `related` and `search` call a session by its title when it has one, as the list does, and `search` finds it by that title. `summary` in their JSON was the first prompt; the prompt itself is in `turns[]` and `prompts[]` as before. A session nobody named has an empty `summary` in `ccx.outline.v1`, not `(no summary)`.

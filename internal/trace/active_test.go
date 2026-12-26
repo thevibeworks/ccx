@@ -52,8 +52,8 @@ func TestActiveTimeCapsGaps(t *testing.T) {
 		t.Fatalf("outline turn active = %vs, want %vs", outline.Turns[0].ActiveSecs, wantActive)
 	}
 	// The turn badge must show active (9m), not the 604m wall gap.
-	text := RenderOutlineText(outline)
-	if !strings.Contains(text, "(9m") {
+	text := RenderOutlineText(outline, Paint{})
+	if !strings.Contains(text, ", 9m") {
 		t.Fatalf("turn badge must show active minutes, got:\n%s", text)
 	}
 	if strings.Contains(text, "604m") {
@@ -75,8 +75,8 @@ func TestRenderOutlineHeaderStatesActiveAndTimezone(t *testing.T) {
 		},
 	}
 
-	text := RenderOutlineText(BuildOutline(Analyze(session), DefaultHeadlineWidth))
-	if !strings.Contains(text, "| active 3m |") {
+	text := RenderOutlineText(BuildOutline(Analyze(session), DefaultHeadlineWidth), Paint{})
+	if !strings.Contains(text, "in 3m of work |") {
 		t.Fatalf("header must state active time, got:\n%s", text)
 	}
 	if !strings.Contains(text, "(times UTC") {

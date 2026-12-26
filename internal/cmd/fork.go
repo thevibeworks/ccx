@@ -19,7 +19,7 @@ import (
 
 var forkCmd = &cobra.Command{
 	Use:   "fork <session-id>",
-	Short: "Fork a session to the current project for resuming",
+	Short: "A copy of a session to resume in this folder",
 	Long: `Copy a session from any project into the current project directory,
 rewriting the session ID and CWD so you can resume it with 'claude --resume'.
 

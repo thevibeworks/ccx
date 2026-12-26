@@ -13,7 +13,7 @@ import (
 	"github.com/thevibeworks/ccx/internal/parser"
 )
 
-func TestPrintSessionsTableKeepsEachSessionOnOneLine(t *testing.T) {
+func TestPrintSessionsKeepsEachSessionOnOneLine(t *testing.T) {
 	sessions := []*parser.Session{
 		{
 			ID:        "019e48cb-long-id",
@@ -29,13 +29,11 @@ func TestPrintSessionsTableKeepsEachSessionOnOneLine(t *testing.T) {
 		},
 	}
 
-	out := captureStdout(t, func() {
-		if err := printSessionsTable(sessions, false, catalog.SortTime); err != nil {
-			t.Fatalf("printSessionsTable() error: %v", err)
-		}
-	})
+	var table bytes.Buffer
+	printSessions(&table, screen{width: pipedWidth}, sessions, catalog.SortTime)
+	out := table.String()
 
-	lines := strings.Split(strings.TrimSpace(out), "\n")
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("line count = %d, want header + 2 sessions; output:\n%s", len(lines), out)
 	}
@@ -137,17 +135,15 @@ func TestSessionsTableShowsWhatItSortsBy(t *testing.T) {
 		catalog.SortTokens:   {"TOKENS", "120"},
 		catalog.SortCost:     {"COST", "$1.50"},
 	} {
-		out := captureStdout(t, func() {
-			if err := printSessionsTable(sessions, false, sort); err != nil {
-				t.Fatal(err)
-			}
-		})
+		var table bytes.Buffer
+		printSessions(&table, screen{width: pipedWidth}, sessions, sort)
+		out := table.String()
 		lines := strings.Split(out, "\n")
 		at := strings.Index(lines[0], want[0])
-		if at < 0 || !strings.HasPrefix(lines[1][at:], want[1]) || !strings.Contains(lines[0], "ACTIVE") {
+		if at < 0 || !strings.Contains(lines[1][max(0, at-2):], want[1]) || !strings.Contains(lines[0], "ACTIVE") {
 			t.Errorf("--sort %s:\n%s", sort, out)
 		}
-		if sort == catalog.SortTokens && !strings.HasPrefix(lines[2][at:], "-") {
+		if sort == catalog.SortTokens && !strings.HasPrefix(strings.TrimSpace(lines[2][at:]), "-") {
 			t.Errorf("a count that was not made is not 0:\n%s", out)
 		}
 	}

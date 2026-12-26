@@ -8,7 +8,7 @@ import (
 
 var completionCmd = &cobra.Command{
 	Use:   "completion [bash|zsh|fish|powershell]",
-	Short: "Generate shell completion script",
+	Short: "Shell completion script",
 	Long: `Generate shell completion script for ccx.
 
 To load completions:

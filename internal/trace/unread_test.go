@@ -56,8 +56,8 @@ func TestUnreadCallsMakeEditsUnknown(t *testing.T) {
 	if step.UnreadCalls != 1 || len(step.Mutations) != 2 || !step.Mutations[0].Unread || step.Mutations[0].Summary == "" {
 		t.Errorf("the step does not name the call that was not read: %+v", step)
 	}
-	text := RenderOutlineText(BuildOutline(r, 0))
-	for _, want := range []string{"files edited: unknown (1 call not read)", "tool errors: unknown (1 command without an exit status)", "[2t 1?]"} {
+	text := RenderOutlineText(BuildOutline(r, 0), Paint{})
+	for _, want := range []string{"files edited: unknown (1 call not read)", "tool calls failed: unknown (1 command without an exit status)", "(2 calls, 1 not read)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("outline lacks %q:\n%s", want, text)
 		}

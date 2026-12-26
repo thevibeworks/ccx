@@ -1,10 +1,8 @@
 package cmd
 
 import (
-	"bufio"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -18,7 +16,7 @@ import (
 
 var viewCmd = &cobra.Command{
 	Use:   "view [session]",
-	Short: "View a session in terminal",
+	Short: "The conversation, in the terminal",
 	Long: `View a session in the terminal.
 
 SESSION can be:
@@ -88,29 +86,9 @@ func resolveColorMode(mode string) (bool, error) {
 func runView(cmd *cobra.Command, args []string) error {
 	backend := provider.Default()
 
-	var session *parser.Session
-	var err error
-
-	if len(args) == 0 {
-		session, err = selectSession(backend, viewAll)
-	} else {
-		sessionArg := args[0]
-		projectName, sessionID := parseSessionArg(sessionArg)
-		if viewProject != "" {
-			projectName = viewProject
-		}
-		query, qErr := sessionLookupQuery(projectName, viewAll)
-		if qErr != nil {
-			return qErr
-		}
-		session, err = resolveSessionInQuery(backend, query, sessionID)
-	}
-
+	session, err := sessionFor(backend, args, viewProject, viewAll)
 	if err != nil {
-		return fmt.Errorf("failed to find session: %w", err)
-	}
-	if session == nil {
-		return fmt.Errorf("session not found")
+		return err
 	}
 
 	fullSession, err := backend.ParseSession(session.FilePath)
@@ -194,57 +172,4 @@ func sessionLookupQuery(projectName string, all bool) (catalog.SessionQuery, err
 		return allSessionsQuery(), nil
 	}
 	return currentWorkspaceQuery()
-}
-
-func selectSession(backend provider.Backend, all bool) (*parser.Session, error) {
-	query := catalog.SessionQuery{
-		Sort:        catalog.SortTime,
-		Limit:       10,
-		FoldReviews: true,
-	}
-	if all {
-		query.Scope = catalog.ScopeAll
-	} else {
-		current, err := currentWorkspaceQuery()
-		if err != nil {
-			return nil, err
-		}
-		query.Scope = current.Scope
-		query.WorkspacePath = current.WorkspacePath
-	}
-
-	allSessions, err := backend.ListSessions(query)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(allSessions) == 0 {
-		return nil, fmt.Errorf("no sessions found")
-	}
-
-	fmt.Println("Recent sessions:")
-	limit := 10
-	if len(allSessions) < limit {
-		limit = len(allSessions)
-	}
-
-	for i, s := range allSessions[:limit] {
-		summary := sessionSummaryPreview(s.Label(), 64)
-		tag := providerTag(s.Provider)
-		project := truncateDisplay(cleanDisplayText(s.ProjectName), 24)
-		fmt.Printf("  %d. %s [%s] %s\n", i+1, tag, project, summary)
-	}
-
-	fmt.Printf("\nSelect session (1-%d): ", limit)
-	scanner := bufio.NewScanner(os.Stdin)
-	if !scanner.Scan() {
-		return nil, fmt.Errorf("no input")
-	}
-	input := strings.TrimSpace(scanner.Text())
-	choice, err := strconv.Atoi(input)
-	if err != nil || choice < 1 || choice > limit {
-		return nil, fmt.Errorf("invalid selection: %s", input)
-	}
-
-	return allSessions[choice-1], nil
 }

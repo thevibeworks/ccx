@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/when"
 )
 
@@ -164,78 +165,142 @@ func shortSHAs(shas []string) []string {
 	return out
 }
 
-// RenderOutlineText renders the outline for a terminal: one line per
-// turn, indented step headlines, plain ASCII.
-func RenderOutlineText(outline *Outline) string {
+// Paint is how the text of an outline looks on the screen it goes to. The
+// zero value is plain text, for files, pipes and agents.
+type Paint struct {
+	You    func(string) string // the human
+	Strong func(string) string
+	Quiet  func(string) string
+	// Fit cuts a headline that shares its line with used cells.
+	Fit func(text string, used int) string
+}
+
+func (p Paint) with(paint func(string) string, text string) string {
+	if paint == nil || text == "" {
+		return text
+	}
+	return paint(text)
+}
+
+func (p Paint) fit(text string, used int) string {
+	if p.Fit == nil {
+		return text
+	}
+	return p.Fit(text, used)
+}
+
+// RenderOutlineText renders the outline for people and agents: a line for
+// every prompt and every step, each behind the address --turn takes.
+func RenderOutlineText(outline *Outline, paint Paint) string {
 	if outline == nil {
 		return ""
 	}
 	var b strings.Builder
+	s, stats := outline.Session, outline.Stats
 
-	s := outline.Session
-	project := s.ProjectName
-	if project == "" && s.CWD != "" {
-		project = filepath.Base(s.CWD)
+	if title := headline(s.Summary, DefaultHeadlineWidth); title != "" {
+		b.WriteString(paint.with(paint.Strong, title) + "\n")
 	}
-	fmt.Fprintf(&b, "session %s | %s | %s | %s\n", shortID(s.ID), s.Provider, project, s.Model)
-	turnsSeg := fmt.Sprintf("%d turns", outline.Stats.TurnCount)
-	if outline.Stats.SupersededTurns > 0 {
-		turnsSeg = fmt.Sprintf("%d turns (+%d superseded)", outline.Stats.TurnCount, outline.Stats.SupersededTurns)
+	end := when.Minute(s.End)
+	if when.Day(s.End) == when.Day(s.Start) {
+		end = when.HourMinute(s.End)
 	}
-	// Wall-span misleads on long sessions; print active time next to it
-	// and say which timezone the rendered times are in (JSON carries
-	// them in UTC — silent localization breaks cross-referencing).
-	// Human interventions belong in the header: a session with 4
-	// interrupts and 2 denials reads very differently from a clean run.
-	humanSeg := ""
-	if outline.Stats.Interrupts > 0 || outline.Stats.Denials > 0 {
-		var parts []string
-		if outline.Stats.Interrupts > 0 {
-			parts = append(parts, plural(outline.Stats.Interrupts, "interrupt"))
-		}
-		if outline.Stats.Denials > 0 {
-			parts = append(parts, fmt.Sprintf("%d denied", outline.Stats.Denials))
-		}
-		humanSeg = " | " + strings.Join(parts, ", ")
+	// One zone for the whole page, said once; JSON has the times in UTC.
+	fmt.Fprintf(&b, "%s  %s to %s (times %s)\n", sessionLine(s), when.Minute(s.Start), end, when.Zone(s.Start))
+
+	turns := plural(stats.TurnCount, "turn")
+	if stats.SupersededTurns > 0 {
+		turns += fmt.Sprintf(" (+%d superseded)", stats.SupersededTurns)
 	}
-	fmt.Fprintf(&b, "%s -> %s (times %s) | active %s | %s | %d steps | %s | %s%s%s\n",
-		when.Minute(s.Start), when.Minute(s.End), when.Zone(s.Start),
-		formatActive(outline.Stats.ActiveSecs),
-		turnsSeg, outline.Stats.StepCount,
-		countText(outline.Stats.FilesEdited, "files edited", outline.Stats.UnreadCalls, "call", "not read"),
-		countText(outline.Stats.ToolErrors, "tool errors", outline.Stats.NoStatusCalls, "command", "without an exit status"),
-		humanSeg,
-		headerCost(outline.Stats.TotalCostUSD, outline.Stats.AgentsCostUSD, outline.Stats.UnpricedTokens, outline.Session.Model))
-	if tok := tokenSplit(outline.Stats.InputTokens, outline.Stats.OutputTokens,
-		outline.Stats.CacheReadTokens, outline.Stats.CacheCreateTokens,
-		outline.Stats.ReasoningTokens); tok != "" {
-		fmt.Fprintf(&b, "tokens: %s\n", tok)
+	// The span misleads on a session left open overnight, so it is the
+	// time of the work that is counted.
+	parts := []string{
+		fmt.Sprintf("%s, %s in %s of work", turns, plural(stats.StepCount, "step"), formatActive(stats.ActiveSecs)),
+		countText(stats.FilesEdited, "file", "edited", stats.UnreadCalls, "call", "not read"),
+		countText(stats.ToolErrors, "tool call", "failed", stats.NoStatusCalls, "command", "without an exit status"),
+	}
+	// A session its human stopped four times reads differently.
+	if you := interventions(stats.Interrupts, stats.Denials); you != "" {
+		parts = append(parts, you)
+	}
+	if cost := costText(stats.TotalCostUSD, stats.AgentsCostUSD, stats.UnpricedTokens, s.Model); cost != "" {
+		parts = append(parts, cost)
+	}
+	b.WriteString(strings.Join(parts, " | ") + "\n")
+	if tok := tokenSplit(stats.InputTokens, stats.OutputTokens, stats.CacheReadTokens, stats.CacheCreateTokens, stats.ReasoningTokens); tok != "" {
+		b.WriteString(paint.with(paint.Quiet, "tokens: "+tok) + "\n")
 	}
 	for _, w := range outline.Warnings {
 		if !aboutCommits(w) {
 			fmt.Fprintf(&b, "warning: %s: %s\n", w.Kind, w.Message)
 		}
 	}
-	b.WriteString("\n")
 
+	margin := 0
 	for _, turn := range outline.Turns {
-		b.WriteString(turnLine(turn))
-		if turn.UserText != "" {
-			fmt.Fprintf(&b, "  u: %s\n", turn.UserText)
+		margin = max(margin, len(Address{Turn: turn.Index, Step: len(turn.Steps)}.String())+2)
+	}
+	day := when.Day(s.Start)
+	step := ""
+	for _, turn := range outline.Turns {
+		b.WriteString("\n")
+		text := turn.UserText
+		if text == "" {
+			text = "(no words)"
 		}
-		for _, step := range turn.Steps {
-			if step.Headline == "" && step.Tools == 0 {
+		b.WriteString(paint.with(paint.You, fmt.Sprintf("%-*d", margin, turn.Index)) + paint.with(paint.Strong, paint.fit(text, margin)) + "\n")
+		at := when.HourMinute(turn.Start)
+		if today := when.Day(turn.Start); today != day {
+			at, day = when.Minute(turn.Start), today
+		}
+		b.WriteString(strings.Repeat(" ", margin) + paint.with(paint.Quiet, at+turnFacts(turn)) + "\n")
+		for _, st := range turn.Steps {
+			if st.Headline == "" && st.Tools == 0 {
 				continue
 			}
-			fmt.Fprintf(&b, "  %2d. %s%s\n", step.Index, step.Headline, stepBadges(step))
+			address := Address{Turn: turn.Index, Step: st.Index}.String()
+			if step == "" {
+				step = address
+			}
+			facts := stepFacts(st)
+			b.WriteString(paint.with(paint.Quiet, fmt.Sprintf("%-*s", margin, address)) +
+				paint.fit(st.Headline, margin+len(facts)) + paint.with(paint.Quiet, facts) + "\n")
 		}
 	}
 	b.WriteString(noCommits(outline.Warnings))
+	if step != "" {
+		fmt.Fprintf(&b, "\none step: ccx trace %s --turn %s\n", shortID(s.ID), step)
+	}
+	if resume := parser.ResumeCommand(s.Provider, s.CWD, s.ID); resume != "" {
+		fmt.Fprintf(&b, "resume:   %s\n", resume)
+	}
 	return b.String()
 }
 
-func turnLine(turn OutlineTurn) string {
-	return fmt.Sprintf("#%d %s%s%s\n", turn.Index, when.Minute(turn.Start), turnBadges(turn), commitBadge(turn.LinkedCommits))
+// sessionLine says which session: id, folder, model.
+func sessionLine(s SessionMeta) string {
+	project := filepath.Base(s.CWD)
+	if s.CWD == "" {
+		project = s.ProjectName
+	}
+	parts := []string{shortID(s.ID)}
+	for _, part := range []string{project, s.Model} {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return strings.Join(parts, "  ")
+}
+
+func interventions(interrupts, denials int) string {
+	var parts []string
+	if interrupts > 0 {
+		parts = append(parts, plural(interrupts, "interrupt"))
+	}
+	if denials > 0 {
+		parts = append(parts, fmt.Sprintf("%d denied", denials))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // aboutCommits: the warning explains why no turn shows a commit. In text
@@ -276,13 +341,14 @@ func RenderTurnText(result *TraceResult, a Address) (string, error) {
 	outline := BuildOutline(&one, 0)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "session %s | %s | times %s\n\n", shortID(result.Session.ID), result.Session.Model, when.Zone(turn.Start))
-	b.WriteString(turnLine(outline.Turns[0]))
-	if turn.UserText != "" {
-		fmt.Fprintf(&b, "u: %s\n", turn.UserText)
+	fmt.Fprintf(&b, "%s  (times %s)\n\n", sessionLine(result.Session), when.Zone(turn.Start))
+	ot := outline.Turns[0]
+	fmt.Fprintf(&b, "%d  %s\n%s%s\n", turn.Index, turn.UserText, when.Minute(turn.Start), turnFacts(ot))
+	if tok := tokenSplit(ot.InputTokens, ot.OutputTokens, ot.CacheReadTokens, ot.CacheCreateTokens, ot.ReasoningTokens); tok != "" {
+		b.WriteString("tokens: " + tok + "\n")
 	}
 	for i, step := range turn.Steps {
-		fmt.Fprintf(&b, "\n%d.%d %s%s\n", turn.Index, step.Index, clockOrBlank(step.Timestamp), stepBadges(outline.Turns[0].Steps[i]))
+		fmt.Fprintf(&b, "\n%d.%d %s%s\n", turn.Index, step.Index, clockOrBlank(step.Timestamp), stepFacts(ot.Steps[i]))
 		if step.Narration == "" {
 			b.WriteString("(no narration)\n")
 		} else {
@@ -367,86 +433,72 @@ func shortID(id string) string {
 // countText renders a count with what is missing from it: "3 files
 // edited", "files edited: unknown (2 calls not read)", "at least 3 files
 // edited (2 calls not read)".
-func countText(n int, what string, missing int, unit, why string) string {
+func countText(n int, one, done string, missing int, unit, why string) string {
 	gap := fmt.Sprintf("(%s %s)", plural(missing, unit), why)
 	switch countStatus(n, missing) {
 	case CountUnknown:
-		return fmt.Sprintf("%s: unknown %s", what, gap)
+		return fmt.Sprintf("%ss %s: unknown %s", one, done, gap)
 	case CountAtLeast:
-		return fmt.Sprintf("at least %d %s %s", n, what, gap)
+		return fmt.Sprintf("at least %s %s %s", plural(n, one), done, gap)
 	}
-	return fmt.Sprintf("%d %s", n, what)
+	return plural(n, one) + " " + done
 }
 
-func turnBadges(turn OutlineTurn) string {
+// facts says in words what a turn or a step did.
+func facts(calls, edits, failed, unread, interrupts, denials, agents int) string {
 	var parts []string
-	if turn.Superseded {
-		if turn.SupersededByTurn > 0 {
-			parts = append(parts, fmt.Sprintf("superseded by #%d", turn.SupersededByTurn))
-		} else {
-			parts = append(parts, "superseded")
+	add := func(n int, text string) {
+		if n > 0 {
+			parts = append(parts, text)
 		}
 	}
-	// Active time, not wall gap: an autonomous turn bleeding into an
-	// overnight gap would otherwise badge as an 18-hour turn.
-	if turn.ActiveSecs >= 60 {
-		parts = append(parts, formatActive(turn.ActiveSecs))
-	}
-	if turn.Tools > 0 {
-		parts = append(parts, fmt.Sprintf("%d tools", turn.Tools))
-	}
-	if turn.Edits > 0 {
-		parts = append(parts, fmt.Sprintf("%d edits", turn.Edits))
-	}
-	if turn.Errors > 0 {
-		parts = append(parts, fmt.Sprintf("%d errors", turn.Errors))
-	}
-	if turn.UnreadCalls > 0 {
-		parts = append(parts, plural(turn.UnreadCalls, "call")+" not read")
-	}
-	if turn.Interrupts > 0 {
-		parts = append(parts, plural(turn.Interrupts, "interrupt"))
-	}
-	if turn.Denials > 0 {
-		parts = append(parts, fmt.Sprintf("%d denied", turn.Denials))
-	}
-	if turn.Agents > 0 {
-		parts = append(parts, fmt.Sprintf("%d agents", turn.Agents))
-	}
-	if tok := tokenSplit(turn.InputTokens, turn.OutputTokens,
-		turn.CacheReadTokens, turn.CacheCreateTokens, turn.ReasoningTokens); tok != "" {
-		parts = append(parts, tok)
-	}
-	if turn.CostUSD >= 0.005 {
-		parts = append(parts, fmt.Sprintf("$%.2f", turn.CostUSD))
-	}
-	if turn.AgentsCostUSD >= 0.005 {
-		parts = append(parts, fmt.Sprintf("$%.2f agents", turn.AgentsCostUSD))
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return " (" + strings.Join(parts, ", ") + ")"
+	add(calls, plural(calls, "call"))
+	add(edits, plural(edits, "edit"))
+	add(failed, fmt.Sprintf("%d failed", failed))
+	add(unread, fmt.Sprintf("%d not read", unread))
+	add(interrupts+denials, interventions(interrupts, denials))
+	add(agents, plural(agents, "agent"))
+	return strings.Join(parts, ", ")
 }
 
-// tokenSplit renders the token components that explain a cost figure.
-// Cache tokens get their own segment: cache writes bill at 1.25x input
-// rate and routinely dwarf everything else, so a turn that "looks
-// cheap" (2 tools, one short reply) can only be audited when the cache
-// traffic is visible.
+// turnFacts follows the time of a turn on its line. The tokens are not
+// here: they are in --turn N, where one checks a cost, and in the JSON.
+func turnFacts(turn OutlineTurn) string {
+	var b strings.Builder
+	// The time of the work, not until the next prompt: that can be a night.
+	if turn.ActiveSecs >= 60 {
+		b.WriteString(", " + formatActive(turn.ActiveSecs))
+	}
+	if did := facts(turn.Tools, turn.Edits, turn.Errors, turn.UnreadCalls, turn.Interrupts, turn.Denials, turn.Agents); did != "" {
+		b.WriteString(" | " + did)
+	}
+	if cost := costText(turn.CostUSD+turn.AgentsCostUSD, turn.AgentsCostUSD, 0, ""); cost != "" {
+		b.WriteString(" | " + cost)
+	}
+	switch {
+	case turn.Superseded && turn.SupersededByTurn > 0:
+		fmt.Fprintf(&b, " | superseded by %d", turn.SupersededByTurn)
+	case turn.Superseded:
+		b.WriteString(" | superseded")
+	}
+	if len(turn.LinkedCommits) > 0 {
+		b.WriteString(" | commit " + strings.Join(turn.LinkedCommits, ", "))
+	}
+	return b.String()
+}
+
+// tokenSplit names the parts of a token count. The cache has its own two:
+// a write costs more than input and is often most of a bill.
 func tokenSplit(input, output, cacheRead, cacheCreate, reasoning int) string {
 	var parts []string
 	if input > 0 || output > 0 {
-		parts = append(parts, fmt.Sprintf("%s in/%s out", formatTokens(input), formatTokens(output)))
+		parts = append(parts, formatTokens(input)+" in", formatTokens(output)+" out")
 	}
 	if reasoning > 0 {
-		parts = append(parts, fmt.Sprintf("%s reason", formatTokens(reasoning)))
+		parts = append(parts, formatTokens(reasoning)+" reasoning")
 	}
-	switch {
-	case cacheCreate > 0:
-		parts = append(parts, fmt.Sprintf("cache %s r/%s w", formatTokens(cacheRead), formatTokens(cacheCreate)))
-	case cacheRead > 0:
-		parts = append(parts, fmt.Sprintf("cache %s r", formatTokens(cacheRead)))
+	if cacheRead > 0 || cacheCreate > 0 {
+		parts = append(parts, fmt.Sprintf("cache %s read, %s written", formatTokens(cacheRead), formatTokens(cacheCreate)))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -467,33 +519,11 @@ func formatTokens(n int) string {
 	}
 }
 
-func stepBadges(step OutlineStep) string {
-	var parts []string
-	if step.Tools > 0 {
-		parts = append(parts, fmt.Sprintf("%dt", step.Tools))
+func stepFacts(step OutlineStep) string {
+	if did := facts(step.Tools, step.Edits, step.Errors, step.UnreadCalls, step.Interrupts, step.Denials, step.Agents); did != "" {
+		return "  (" + did + ")"
 	}
-	if step.Edits > 0 {
-		parts = append(parts, fmt.Sprintf("%de", step.Edits))
-	}
-	if step.Errors > 0 {
-		parts = append(parts, fmt.Sprintf("%dx", step.Errors))
-	}
-	if step.UnreadCalls > 0 {
-		parts = append(parts, fmt.Sprintf("%d?", step.UnreadCalls))
-	}
-	if step.Interrupts > 0 {
-		parts = append(parts, fmt.Sprintf("%d!", step.Interrupts))
-	}
-	if step.Denials > 0 {
-		parts = append(parts, fmt.Sprintf("%dd", step.Denials))
-	}
-	if step.Agents > 0 {
-		parts = append(parts, fmt.Sprintf("%da", step.Agents))
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return "  [" + strings.Join(parts, " ") + "]"
+	return ""
 }
 
 func plural(n int, word string) string {
@@ -501,13 +531,6 @@ func plural(n int, word string) string {
 		return fmt.Sprintf("1 %s", word)
 	}
 	return fmt.Sprintf("%d %ss", n, word)
-}
-
-func commitBadge(shas []string) string {
-	if len(shas) == 0 {
-		return ""
-	}
-	return " -> commit " + strings.Join(shas, ",")
 }
 
 // formatActive renders a duration in seconds compactly: 45s, 12m, 4h07m.
@@ -525,32 +548,29 @@ func formatActive(secs float64) string {
 	}
 }
 
-// headerCost renders the header's cost segment. $0.00 would read as
-// "measured zero" when the truth is "unpriced" (Grok sessions by
-// contract, unknown models on any provider), so unpriced tokens are
-// named as such: "cost n/a (2.1M tokens unpriced: some-model)" when
-// nothing was priced, "$12.30 (+1.2M tokens unpriced)" when part of
-// the session was. Nothing is rendered only when there is nothing to
-// say: no cost and no usage. The total is all-in; the agents share is
-// broken out when nonzero so the sum of turn costs reconciles.
-func headerCost(cost, agentsCost float64, unpricedTokens int, model string) string {
-	switch {
-	case cost <= 0 && unpricedTokens > 0:
-		if model != "" {
-			return fmt.Sprintf(" | cost n/a (%s tokens unpriced: %s)", formatTokenCount(unpricedTokens), model)
+// costText is a cost with what it leaves out. "$0.00" would read as free
+// when the truth is that ccx has no price for the model, so that is said.
+func costText(cost, agentsCost float64, unpricedTokens int, model string) string {
+	if cost <= 0 {
+		if unpricedTokens == 0 {
+			return ""
 		}
-		return fmt.Sprintf(" | cost n/a (%s tokens unpriced)", formatTokenCount(unpricedTokens))
-	case cost <= 0:
-		return ""
+		if model != "" {
+			model = ": " + model
+		}
+		return fmt.Sprintf("cost n/a (%s tokens unpriced%s)", formatTokenCount(unpricedTokens), model)
 	}
-	seg := fmt.Sprintf(" | $%.2f", cost)
+	text := "<$0.01"
+	if cost >= 0.01 {
+		text = fmt.Sprintf("$%.2f", cost)
+	}
 	if agentsCost >= 0.005 {
-		seg = fmt.Sprintf(" | $%.2f ($%.2f agents)", cost, agentsCost)
+		text += fmt.Sprintf(" ($%.2f by agents)", agentsCost)
 	}
 	if unpricedTokens > 0 {
-		seg += fmt.Sprintf(" (+%s tokens unpriced)", formatTokenCount(unpricedTokens))
+		text += fmt.Sprintf(" (+%s tokens unpriced)", formatTokenCount(unpricedTokens))
 	}
-	return seg
+	return text
 }
 
 // formatTokenCount renders a token count the way the header reads:

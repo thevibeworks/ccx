@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/thevibeworks/ccx/internal/catalog"
@@ -76,7 +75,30 @@ func sessionByFileName(backend provider.Backend, id string) (*parser.Session, er
 	return nil, nil
 }
 
+// sessionFor is the session a command was asked about: the one in args, or
+// the latest of the project, of this folder, or of all.
+func sessionFor(backend provider.Backend, args []string, project string, all bool) (*parser.Session, error) {
+	if len(args) == 0 && project == "" {
+		return latestSession(backend, all)
+	}
+	id := "@1"
+	if len(args) > 0 {
+		var named string
+		if named, id = parseSessionArg(args[0]); project == "" {
+			project = named
+		}
+	}
+	query, err := sessionLookupQuery(project, all)
+	if err != nil {
+		return nil, err
+	}
+	return resolveSessionInQuery(backend, query, id)
+}
+
 func resolveSessionInQuery(backend provider.Backend, query catalog.SessionQuery, sessionID string) (*parser.Session, error) {
+	if session, err := sessionInRow(backend, query, sessionID); session != nil || err != nil {
+		return session, err
+	}
 	if query.Scope != catalog.ScopeProject {
 		if session, err := sessionByFileName(backend, sessionID); session != nil || err != nil {
 			return session, err
@@ -85,9 +107,6 @@ func resolveSessionInQuery(backend provider.Backend, query catalog.SessionQuery,
 	sessions, err := backend.ListSessions(query.WithoutLimit())
 	if err != nil {
 		return nil, err
-	}
-	if strings.HasPrefix(sessionID, "@") {
-		return resolveSessionIndex(catalog.FoldReviews(sessions), sessionID) // @N counts the rows of the list
 	}
 	session, err := findSessionByIDDescribed(sessions, sessionID)
 	if err != nil {
@@ -139,18 +158,6 @@ func findSessionByIDDescribed(sessions []*parser.Session, sessionID string) (*pa
 		return nil, describeAmbiguousSession(ambiguous)
 	}
 	return nil, err
-}
-
-func resolveSessionIndex(sessions []*parser.Session, sessionID string) (*parser.Session, error) {
-	n, err := strconv.Atoi(strings.TrimPrefix(sessionID, "@"))
-	if err != nil || n < 1 {
-		return nil, fmt.Errorf("invalid session index %q", sessionID)
-	}
-	catalog.SortSessions(sessions, catalog.SortTime)
-	if n > len(sessions) {
-		return nil, fmt.Errorf("session index %s out of range; only %d sessions available", sessionID, len(sessions))
-	}
-	return sessions[n-1], nil
 }
 
 func describeAmbiguousSession(err *catalog.AmbiguousSessionError) error {

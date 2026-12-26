@@ -18,7 +18,7 @@ import (
 
 var exportCmd = &cobra.Command{
 	Use:   "export [session]",
-	Short: "Export session to file",
+	Short: "One session as a file: HTML, Markdown or Org",
 	Long: `Export a session to HTML, Markdown, or Org-mode.
 
 Examples:
@@ -60,29 +60,9 @@ func init() {
 func runExport(cmd *cobra.Command, args []string) error {
 	backend := provider.Default()
 
-	var session *parser.Session
-	var err error
-
-	if len(args) == 0 {
-		session, err = selectSession(backend, exportAll)
-	} else {
-		sessionArg := args[0]
-		projectName, sessionID := parseSessionArg(sessionArg)
-		if exportProject != "" {
-			projectName = exportProject
-		}
-		query, qErr := sessionLookupQuery(projectName, exportAll)
-		if qErr != nil {
-			return qErr
-		}
-		session, err = resolveSessionInQuery(backend, query, sessionID)
-	}
-
+	session, err := sessionFor(backend, args, exportProject, exportAll)
 	if err != nil {
-		return fmt.Errorf("failed to find session: %w", err)
-	}
-	if session == nil {
-		return fmt.Errorf("session not found")
+		return err
 	}
 
 	fullSession, err := backend.ParseSession(session.FilePath)

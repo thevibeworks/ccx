@@ -26,6 +26,14 @@ func Minute(t time.Time) string {
 	return t.Local().Format("2006-01-02 15:04")
 }
 
+// HourMinute is the time of day alone, on a page that says the day.
+func HourMinute(t time.Time) string {
+	if t.IsZero() {
+		return "?"
+	}
+	return t.Local().Format("15:04")
+}
+
 // Second is Minute with the seconds.
 func Second(t time.Time) string {
 	if t.IsZero() {

@@ -10,7 +10,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/thevibeworks/ccx/internal/catalog"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
 	"github.com/thevibeworks/ccx/internal/redact"
@@ -20,7 +19,7 @@ import (
 
 var traceCmd = &cobra.Command{
 	Use:   "trace [session]",
-	Short: "Show what the agent did: turn/step outline with drill-down",
+	Short: "What the agent did, step by step",
 	Long: `Deterministic factual record of a coding-agent session.
 
 Default output is the outline: every turn (user intent) broken into
@@ -89,12 +88,9 @@ func runTrace(cmd *cobra.Command, args []string) error {
 
 	backend := provider.Default()
 
-	session, err := resolveTraceSession(backend, args)
+	session, err := sessionFor(backend, args, traceProject, traceAll)
 	if err != nil {
 		return err
-	}
-	if session == nil {
-		return fmt.Errorf("no session found")
 	}
 
 	fullSession, err := backend.ParseSession(session.FilePath)
@@ -215,7 +211,7 @@ func renderTrace(result *trace.TraceResult, at trace.Address) ([]byte, error) {
 	case traceJSON:
 		return json.MarshalIndent(trace.BuildOutline(result, traceWidth), "", "  ")
 	default:
-		return []byte(trace.RenderOutlineText(trace.BuildOutline(result, traceWidth))), nil
+		return []byte(trace.RenderOutlineText(trace.BuildOutline(result, traceWidth), outlinePaint())), nil
 	}
 }
 
@@ -246,30 +242,6 @@ func renderTurnJSON(result *trace.TraceResult, at trace.Address) ([]byte, error)
 		"sidechains": sidechains,
 		"warnings":   result.Warnings,
 	}, "", "  ")
-}
-
-func resolveTraceSession(backend provider.Backend, args []string) (*parser.Session, error) {
-	if len(args) == 0 {
-		session, err := latestTraceSession(backend, traceAll)
-		if err != nil {
-			return nil, fmt.Errorf("session: %w", err)
-		}
-		return session, nil
-	}
-
-	projectName, sessionID := parseSessionArg(args[0])
-	if traceProject != "" {
-		projectName = traceProject
-	}
-	query, err := sessionLookupQuery(projectName, traceAll)
-	if err != nil {
-		return nil, err
-	}
-	session, err := resolveSessionInQuery(backend, query, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("session: %w", err)
-	}
-	return session, nil
 }
 
 // findGitRootForSession resolves the repo for git correlation: the
@@ -314,31 +286,4 @@ func findGitRootFrom(dir string) string {
 		return ""
 	}
 	return filepath.Clean(strings.TrimSpace(string(out)))
-}
-
-func latestTraceSession(backend provider.Backend, all bool) (*parser.Session, error) {
-	query := catalog.SessionQuery{
-		Sort:        catalog.SortTime,
-		Limit:       1,
-		FoldReviews: true, // the latest work, not the reviewer's look at it
-	}
-	if all {
-		query.Scope = catalog.ScopeAll
-	} else {
-		current, err := currentWorkspaceQuery()
-		if err != nil {
-			return nil, err
-		}
-		query.Scope = current.Scope
-		query.WorkspacePath = current.WorkspacePath
-	}
-
-	sessions, err := backend.ListSessions(query)
-	if err != nil {
-		return nil, err
-	}
-	if len(sessions) == 0 {
-		return nil, fmt.Errorf("no sessions found")
-	}
-	return sessions[0], nil
 }

@@ -72,7 +72,7 @@ func rendered(t *testing.T, result *trace.TraceResult, turn string, tools, asJSO
 func TestTurnIsTextUnlessJSONIsAsked(t *testing.T) {
 	result, _, _ := tracedFixture(t)
 	text := rendered(t, result, "1", false, false)
-	for _, want := range []string{"#1 ", "u: do the thing", "First I look.", "Read       /w/a.go", "Bash       false  [failed]"} {
+	for _, want := range []string{"\n1  ", "1  do the thing\n", "First I look.", "Read       /w/a.go", "Bash       false  [failed]"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("turn text lacks %q:\n%s", want, text)
 		}
@@ -122,7 +122,7 @@ func TestMissingRepositoryIsSaidWhereCommitsWouldBe(t *testing.T) {
 		{Kind: "session_git_root_missing", Message: `session cwd "/nowhere" is missing`},
 		{Kind: "related_failed", Message: "other trouble"},
 	}
-	text := trace.RenderOutlineText(trace.BuildOutline(result, 0))
+	text := trace.RenderOutlineText(trace.BuildOutline(result, 0), trace.Paint{})
 	head, rest, _ := strings.Cut(text, "\n\n")
 	if strings.Contains(head, "/nowhere") || !strings.Contains(head, "other trouble") {
 		t.Errorf("header:\n%s", head)

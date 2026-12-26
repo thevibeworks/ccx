@@ -320,14 +320,14 @@ func TestBuildOutlineAndRenderText(t *testing.T) {
 		t.Fatalf("outline turn tools: %d", ot.Tools)
 	}
 
-	text := RenderOutlineText(outline)
-	if !strings.Contains(text, "session outline-") {
+	text := RenderOutlineText(outline, Paint{})
+	if !strings.HasPrefix(text, "outline-") && !strings.Contains(text, "\noutline-") {
 		t.Fatalf("text missing session header:\n%s", text)
 	}
-	if !strings.Contains(text, "u: improve the web") {
+	if !strings.Contains(text, "\n1    improve the web\n") {
 		t.Fatalf("text missing user line:\n%s", text)
 	}
-	if !strings.Contains(text, "1. Profiling first") {
+	if !strings.Contains(text, "\n1.1  Profiling first") {
 		t.Fatalf("text missing step line:\n%s", text)
 	}
 }
@@ -427,14 +427,11 @@ func TestAnalyzeTokenSplitAndAgentCost(t *testing.T) {
 	if ot.CacheReadTokens != 90_000 || ot.CacheCreateTokens != 45_000 || ot.AgentsCostUSD != 0.40 {
 		t.Fatalf("outline turn split lost: %+v", ot)
 	}
-	text := RenderOutlineText(outline)
-	if !strings.Contains(text, "cache 90k r/45k w") {
-		t.Fatalf("turn badge must show the cache split:\n%s", text)
-	}
-	if !strings.Contains(text, "$1.50 ($0.40 agents)") {
+	text := RenderOutlineText(outline, Paint{})
+	if !strings.Contains(text, "$1.50 ($0.40 by agents)") {
 		t.Fatalf("header cost must be all-in with the agents share:\n%s", text)
 	}
-	if !strings.Contains(text, "tokens: 200 in/500 out, cache 90k r/45k w") {
+	if !strings.Contains(text, "tokens: 200 in, 500 out, cache 90k read, 45k written") {
 		t.Fatalf("header must carry the session token split:\n%s", text)
 	}
 }
@@ -655,8 +652,8 @@ func TestAnalyzeCountsInterruptsAndDenials(t *testing.T) {
 	if outline.Turns[0].Interrupts != 1 || outline.Turns[0].Denials != 1 || outline.Turns[0].Steps[0].Denials != 1 {
 		t.Fatalf("outline: %+v", outline.Turns[0])
 	}
-	text := RenderOutlineText(outline)
-	if !strings.Contains(text, "1 interrupt, 1 denied") || !strings.Contains(text, "1 denied)") {
+	text := RenderOutlineText(outline, Paint{})
+	if !strings.Contains(text, "| 1 interrupt, 1 denied") || !strings.Contains(text, "1 denied)") {
 		t.Fatalf("outline text must badge interventions:\n%s", text)
 	}
 }

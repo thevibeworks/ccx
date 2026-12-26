@@ -21,7 +21,7 @@ import (
 
 var webCmd = &cobra.Command{
 	Use:   "web",
-	Short: "Start local web server for session browsing",
+	Short: "Everything in the browser",
 	Long: `Start ccx web UI for browsing agent sessions.
 
 Deep-link flags:

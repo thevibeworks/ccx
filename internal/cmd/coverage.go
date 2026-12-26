@@ -173,7 +173,7 @@ func reportCoverage(rows []coverageRow) []string {
 		if len(gaps) == 0 {
 			fmt.Printf("[OK] %s transcripts: every month of prompt history is on disk\n", provider)
 		} else {
-			fmt.Printf("[!!] %s transcripts: prompt history names sessions that are not on disk\n", provider)
+			fmt.Printf("\n%s transcripts: prompt history names sessions that are not on disk\n", provider)
 			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', tabwriter.AlignRight)
 			fmt.Fprintln(w, "     MONTH\tPROMPTS\tON DISK\tSESSIONS\tON DISK\t")
 			for _, r := range gaps {

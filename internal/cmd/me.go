@@ -22,7 +22,7 @@ import (
 
 var meCmd = &cobra.Command{
 	Use:   "me",
-	Short: "What the prompt record says about the human at the keyboard",
+	Short: "How you work: hours, prompts, habits",
 	Long: `What the prompt record says about the human at the keyboard.
 
 Every other command describes what the agent did. This one reads only

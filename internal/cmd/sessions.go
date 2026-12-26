@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -29,8 +28,10 @@ var sessionsCmd = &cobra.Command{
 	Long: `List sessions from the selected provider.
 
 If PROJECT is specified, show sessions for that project only.
-Otherwise, show recent sessions for the current workspace.
-Use --all to show recent sessions across all projects.`,
+Otherwise, show the sessions of this folder, or of the nearest folder above
+that has any, or of all folders. --all shows all folders at once.
+
+A row number is an address: ccx trace 2, ccx view 2.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runSessions,
 }
@@ -116,16 +117,17 @@ func runSessions(cmd *cobra.Command, args []string) error {
 		query.ProjectName = projectName
 	} else if sessionsAll {
 		query.Scope = catalog.ScopeAll
-	} else {
-		current, err := currentWorkspaceQuery()
-		if err != nil {
-			return err
-		}
-		query.Scope = current.Scope
-		query.WorkspacePath = current.WorkspacePath
 	}
 
-	sessions, err := backend.ListSessions(query)
+	var sessions []*parser.Session
+	at := place{here: true}
+	if query.Scope == "" {
+		if sessions, at, err = sessionsHere(backend, query); sessionsJSON && at.path == "" {
+			sessions = nil // a program asked about this folder
+		}
+	} else {
+		sessions, err = backend.ListSessions(query)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to list sessions: %w", err)
 	}
@@ -140,61 +142,75 @@ func runSessions(cmd *cobra.Command, args []string) error {
 		}
 		sessions = matched
 	}
-	if len(sessions) == 0 {
-		// Sessions are keyed by exact session cwd, so a query one
-		// level below the real workspace root would dead-end here.
-		// Walk up parent directories before giving up.
-		start := walkStartPath(query, projectName)
-		if start != "" {
-			if recovered, root := sessionsFromParents(backend, query, start); len(recovered) > 0 {
-				fmt.Fprintf(os.Stderr, "note: no sessions keyed at %s; showing workspace %s\n", start, root)
-				sessions = recovered
+	if len(sessions) == 0 && projectName != "" {
+		// Sessions are kept by the exact folder they ran in, so a path
+		// below the workspace finds none.
+		if start := projectFolder(projectName); start != "" {
+			everywhere := query.WithoutLimit()
+			everywhere.Scope, everywhere.ProjectName = catalog.ScopeAll, ""
+			all, err := backend.ListSessions(everywhere)
+			if err != nil {
+				return fmt.Errorf("failed to list sessions: %w", err)
+			}
+			if sessions, at.path = sessionsAbove(all, start); at.path != "" {
+				at.here = false
+			}
+			if sessionsLimit > 0 && len(sessions) > sessionsLimit {
+				sessions = sessions[:sessionsLimit]
 			}
 		}
 	}
 	if len(sessions) == 0 {
-		if projectName != "" {
+		switch {
+		case sessionsJSON:
+			fmt.Println("[]")
+		case projectName != "":
 			fmt.Printf("No sessions found for %q.\n", projectName)
 			suggestClosestProjects(backend, projectName)
-		} else {
-			fmt.Println("No sessions found.")
+			fmt.Fprintln(os.Stderr, "`ccx projects` lists the names")
+		case !filter.IsEmpty() || sessionsGoal != "":
+			fmt.Println("No session matches.")
+		default:
+			fmt.Println(nothingYet(backend.Homes()))
 		}
-		fmt.Fprintln(os.Stderr, "hint: `ccx projects` lists project slugs and paths; `ccx sessions --all` spans all projects")
 		return nil
 	}
+	switch {
+	case at.here:
+	case at.path != "":
+		fmt.Fprintf(os.Stderr, "no sessions in this folder; these are of %s\n", tilde(at.path))
+	default:
+		fmt.Fprintln(os.Stderr, "no sessions in this folder; these are of every folder")
+	}
 
+	defer noteRedacted(redactLabels(sessions))
+	if sessionsJSON {
+		return printSessionsJSON(sessions, receipts)
+	}
+
+	printSessions(os.Stdout, stdoutScreen(), sessions, query.Sort)
+	return nil
+}
+
+// redactLabels takes the credentials out of what a list shows of a session.
+func redactLabels(sessions []*parser.Session) redact.Counts {
 	counts := redact.Counts{}
 	for _, s := range sessions {
 		s.Title, s.Summary = redactor().Text(s.Title), redactor().Text(s.Summary)
 		counts.Add(s.Title + "\n" + s.Summary)
 	}
-	defer noteRedacted(counts)
-	if sessionsJSON {
-		return printSessionsJSON(sessions, receipts)
-	}
-
-	return printSessionsTable(sessions, projectName == "" && sessionsAll, query.Sort)
+	return counts
 }
 
-// walkStartPath decides where a parent-directory walk starts after a
-// zero-hit query: the workspace path for a bare invocation, or a
-// path-like project argument (absolute, contains a separator, or an
-// existing local directory). A plain project slug never walks.
-func walkStartPath(query catalog.SessionQuery, projectName string) string {
-	if projectName == "" {
-		if query.Scope == catalog.ScopeWorkspace {
-			return query.WorkspacePath
-		}
-		return ""
-	}
-	pathLike := filepath.IsAbs(projectName) || strings.ContainsRune(projectName, filepath.Separator)
-	if !pathLike {
-		info, err := os.Stat(projectName)
-		if err != nil || !info.IsDir() {
+// projectFolder is the folder a project argument names, when it is a path
+// (absolute, with a separator, or a folder here) and not a project's name.
+func projectFolder(name string) string {
+	if !filepath.IsAbs(name) && !strings.ContainsRune(name, filepath.Separator) {
+		if info, err := os.Stat(name); err != nil || !info.IsDir() {
 			return ""
 		}
 	}
-	abs, err := filepath.Abs(projectName)
+	abs, err := filepath.Abs(name)
 	if err != nil {
 		return ""
 	}
@@ -211,25 +227,6 @@ type sessionLister interface {
 // suggestions need; narrowed so tests can stub it.
 type projectDiscoverer interface {
 	DiscoverProjects() ([]*parser.Project, error)
-}
-
-// sessionsFromParents retries the session query at each ancestor of
-// start, nearest first, until the filesystem root. Returns the
-// sessions plus the ancestor that matched.
-func sessionsFromParents(backend sessionLister, base catalog.SessionQuery, start string) ([]*parser.Session, string) {
-	for dir := filepath.Dir(filepath.Clean(start)); ; dir = filepath.Dir(dir) {
-		q := base
-		q.Scope = catalog.ScopeWorkspace
-		q.ProjectName = ""
-		q.WorkspacePath = dir
-		sessions, err := backend.ListSessions(q)
-		if err == nil && len(sessions) > 0 {
-			return sessions, dir
-		}
-		if dir == filepath.Dir(dir) {
-			return nil, ""
-		}
-	}
 }
 
 // suggestClosestProjects prints up to three project slugs sharing a
@@ -334,40 +331,6 @@ func reviewCount(n int) string {
 		return " (+1 review)"
 	}
 	return fmt.Sprintf(" (+%d reviews)", n)
-}
-
-func printSessionsTable(sessions []*parser.Session, showProject bool, sort catalog.SessionSort) error {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-
-	header, value := sortedBy(sort)
-	row := func(tag, project, id, active, figure, summary string) {
-		cells := []string{tag}
-		if showProject {
-			cells = append(cells, project)
-		}
-		cells = append(cells, id, active)
-		if value != nil {
-			cells = append(cells, figure)
-		}
-		fmt.Fprintln(w, strings.Join(append(cells, summary), "\t"))
-	}
-	row("SRC", "PROJECT", "SESSION", "ACTIVE", header, "SUMMARY")
-
-	for _, s := range sessions {
-		id := s.ID
-		if len(id) > 8 {
-			id = id[:8]
-		}
-
-		figure := ""
-		if value != nil {
-			figure = value(s)
-		}
-		row(providerTag(s.Provider), truncateDisplay(cleanDisplayText(s.ProjectName), 24), id,
-			formatAge(s.EndTime), figure, sessionSummaryPreview(s.Label(), 64)+reviewCount(s.Stats.Reviews))
-	}
-
-	return w.Flush()
 }
 
 type sessionJSON struct {

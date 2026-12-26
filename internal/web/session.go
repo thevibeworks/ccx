@@ -144,7 +144,7 @@ func (l loc) sessionFrame(project string, s *parser.Session) sessionPage {
 		Provider: providerDisplayName(s.Provider),
 		Live:     time.Since(s.EndTime) < liveWindow,
 		WsHref:   "/project/" + url.PathEscape(project),
-		Resume:   resumeCommand(s),
+		Resume:   parser.ResumeCommand(s.Provider, s.CWD, s.ID),
 	}
 	if len(sp.Short) > 8 {
 		sp.Short = sp.Short[:8]
@@ -168,29 +168,6 @@ func (l loc) sessionFrame(project string, s *parser.Session) sessionPage {
 		sp.Exports = append(sp.Exports, option{Value: e[0], Label: l.T(e[1]), Href: base + e[0]})
 	}
 	return sp
-}
-
-func resumeCommand(s *parser.Session) string {
-	cd := ""
-	if s.CWD != "" {
-		cd = "cd " + shellQuote(s.CWD) + " && "
-	}
-	switch s.Provider {
-	case "codex":
-		return cd + "codex resume " + s.ID
-	case "claude-code":
-		return cd + "claude --resume " + s.ID
-	}
-	return ""
-}
-
-func shellQuote(s string) string {
-	if strings.IndexFunc(s, func(c rune) bool {
-		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("/._-+:@%", c))
-	}) < 0 {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (l loc) fillSession(sp *sessionPage, run *run, rd renderer) {
@@ -556,7 +533,7 @@ func handleDetails(w http.ResponseWriter, r *http.Request) {
 func (l loc) details(run *run) detailsView {
 	s, st := run.Session, run.Trace.Stats
 	v := detailsView{
-		Resume:  resumeCommand(s),
+		Resume:  parser.ResumeCommand(s.Provider, s.CWD, s.ID),
 		Memory:  projectMemoryFiles(run.Project),
 		MemHref: "/memory?in=" + url.QueryEscape(run.Project),
 		Related: "/api/related/" + url.PathEscape(run.Project) + "/" + url.PathEscape(s.ID),

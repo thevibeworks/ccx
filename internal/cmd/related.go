@@ -20,7 +20,7 @@ import (
 
 var relatedCmd = &cobra.Command{
 	Use:   "related [session]",
-	Short: "Which sessions connect to this one, and how",
+	Short: "The sessions connected to this one, and how",
 	Long: `Which sessions connect to this one, and how.
 
 Sessions are islands in the log; the connections between them are
@@ -67,29 +67,9 @@ func init() {
 func runRelated(cmd *cobra.Command, args []string) error {
 	backend := provider.Default()
 
-	var session *parser.Session
-	var err error
-	if len(args) == 0 {
-		session, err = latestTraceSession(backend, relatedAll)
-		if err != nil {
-			return fmt.Errorf("session: %w", err)
-		}
-	} else {
-		projectName, sessionID := parseSessionArg(args[0])
-		if relatedProject != "" {
-			projectName = relatedProject
-		}
-		query, err := sessionLookupQuery(projectName, relatedAll)
-		if err != nil {
-			return err
-		}
-		session, err = resolveSessionInQuery(backend, query, sessionID)
-		if err != nil {
-			return err
-		}
-	}
-	if session == nil {
-		return fmt.Errorf("no session found")
+	session, err := sessionFor(backend, args, relatedProject, relatedAll)
+	if err != nil {
+		return err
 	}
 
 	related, warnings, err := relateSession(backend, session)

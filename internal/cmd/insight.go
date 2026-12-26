@@ -21,7 +21,7 @@ import (
 var insightCmd = &cobra.Command{
 	Use:     "insight [project]",
 	Aliases: []string{"report"},
-	Short:   "Digest every session in a time window: prompts, answers, edits, cost (alias: report)",
+	Short:   "What was worked on in a time window, with edits and cost",
 	Long: `Digest the sessions active in a time window, across every workspace.
 
 For each session: the human's prompts, the agent's final answer, file

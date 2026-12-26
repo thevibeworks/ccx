@@ -19,7 +19,7 @@ import (
 
 var logCmd = &cobra.Command{
 	Use:   "log [project]",
-	Short: "Slice session logs by time scope",
+	Short: "Every record of a time window, in order",
 	Long: `Slice raw coding-agent session logs by timestamp.
 
 Sessions can run for days or months, so time-scoped review must use log

@@ -17,7 +17,7 @@ import (
 var projectsCmd = &cobra.Command{
 	Use:     "projects",
 	Aliases: []string{"project", "proj", "p"},
-	Short:   "List all projects",
+	Short:   "List the folders sessions worked in",
 	Long:    `List projects discovered from the selected session provider.`,
 	RunE:    runProjects,
 }
@@ -63,21 +63,26 @@ func runProjects(cmd *cobra.Command, args []string) error {
 
 func printProjectsTable(projects []*parser.Project) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "PROJECT\tSESSIONS\tLAST MODIFIED\tPATH")
+	fmt.Fprintln(w, "PROJECT\tSESSIONS\tACTIVE\tFOLDER")
 
 	for _, p := range projects {
-		age := formatAge(p.LastModified)
-		fmt.Fprintf(w, "%s\t%d\t%s\t%s\n", p.Name, len(p.Sessions), age, projectPath(p))
+		name := p.Name
+		if folder := lastElement(projectPath(p)); folder != "" {
+			name = folder // the name every other list uses
+		}
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\n", cleanDisplayText(name), len(p.Sessions), formatAge(p.LastModified), tilde(projectPath(p)))
 	}
 
 	return w.Flush()
 }
 
-// projectPath resolves the workspace path a project's slug encodes;
-// without it the slug ↔ directory mapping is a guessing game.
+// projectPath is the folder the work was done in. A project of Claude Code
+// knows only where its transcripts are; its sessions say where they ran.
 func projectPath(p *parser.Project) string {
-	if p.Path != "" {
-		return p.Path
+	for _, s := range p.Sessions {
+		if s.CWD != "" {
+			return s.CWD
+		}
 	}
 	return parser.DecodePath(p.EncodedName)
 }

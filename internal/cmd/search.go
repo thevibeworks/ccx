@@ -27,7 +27,7 @@ import (
 
 var searchCmd = &cobra.Command{
 	Use:   "search QUERY",
-	Short: "Search across projects and sessions",
+	Short: "Find sessions by their words",
 	Long: `Search for projects and sessions by name or summary.
 
 The query is one case-insensitive phrase: multiple words must appear

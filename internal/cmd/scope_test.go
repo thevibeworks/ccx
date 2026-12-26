@@ -163,16 +163,16 @@ func TestResolveSessionInQueryExplicitProjectDoesNotWiden(t *testing.T) {
 	}
 }
 
-func TestLatestTraceSessionIsNonInteractiveLatest(t *testing.T) {
+func TestLatestSessionAsksNothing(t *testing.T) {
 	now := time.Now()
 	backend := &scopeBackend{sessions: []*parser.Session{
 		{ID: "old", CWD: "/tmp/repo", EndTime: now.Add(-time.Hour)},
 		{ID: "new", CWD: "/tmp/repo", EndTime: now},
 	}}
 
-	got, err := latestTraceSession(backend, true)
+	got, err := latestSession(backend, true)
 	if err != nil {
-		t.Fatalf("latestTraceSession() error: %v", err)
+		t.Fatalf("latestSession() error: %v", err)
 	}
 	if got == nil || got.ID != "new" {
 		t.Fatalf("got %+v, want newest session", got)

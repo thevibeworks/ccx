@@ -1,0 +1,63 @@
+* [2026-12-26] Dev Log: Both tools, used as if for the first time   :UX:CLI:WEB:
+
+** Context
+The house look changed the material of ccx and cctrace: color, type, the
+tape. It did not ask what each screen and command is for. This is a first
+run of both in an empty home and on invented sessions, written down before
+anything was changed.
+
+** What a newcomer meets
+Every line was seen on screen. "Cause" is from the code where it says so.
+
+*** ccx, terminal
+1. =ccx= prints 58 lines of help, names most commands twice, and shows no
+   session. The one thing the tool is for is a command away.
+2. In a folder without sessions, =ccx sessions= says "No sessions found."
+   and =ccx trace= and =ccx view= stop with "no sessions found", with 12 on
+   the machine. Cause: each has its own rule for "the session you mean"
+   (=runSessions=, =latestTraceSession=, =selectSession=), and only the
+   first looks in the parent folders.
+3. One project has two names: =-home-sam-src-tidewat...= in =sessions=,
+   =tidewater-site= in =projects=.
+4. =ccx projects= has a PATH column with the folder of the transcripts, not
+   the folder the work was done in.
+5. =[CC]= has to be learned. The title, which people read, is the last
+   column and is cut at 64 cells however wide the terminal is.
+6. =trace= writes =[3t 2e]= and =60 in/5.8k out, cache 296k r/13k w=, and
+   nothing says what the letters are.
+7. =doctor= prints =[OK]= for three homes and then warns that they do not
+   exist. An agent the user does not have is a warning.
+8. "ccx: session: no sessions found" and "ccx: failed to find session: no
+   sessions found" say the same thing with different prefixes.
+
+*** ccx, browser
+9. The search page has two search fields with the same words in them, and
+   the results are narrower than the field above them.
+10. "Copy resume command", the reason to look up an old session, is in a
+    menu behind three dots.
+
+*** cctrace, terminal
+11. =cctrace --help= is 212 lines. The way to start is not on the last
+    screen of it.
+12. =cctrace veiw= offers to pass "veiw" to Claude. It does not ask whether
+    =view= was meant.
+13. =cctrace ps= shows a start time with seconds and no day.
+14. =cctrace history= shows =<pasted_content id="...">= as the prompt, a tag
+    the client wrote, not the person.
+15. =cctrace insights= starts every line with =[cctrace]=.
+16. The compiled binary, given a client that is a script, stops with a
+    message about "node mode (legacy fetch injection)".
+
+*** cctrace, browser
+17. =cctrace view FILE= serves the trace at /trace, but its address without
+    a path opens the list of runs.
+18. The first step of turn 1 has no number in Requests; the next is 1.2.
+19. Context uses purple, teal and two blues, on a page whose language says
+    orange is you and ink is the machine.
+
+** Decisions
+| Decision | Alternatives | Rationale | DRI | Timestamp |
+|----------+--------------+-----------+-----+-----------|
+| =ccx= alone lists the sessions | keep help; open the browser | the list answers the question people come with; help is one word away | agent | 2026-12-26 |
+| one rule for "the session you mean": this folder, its parents, then everywhere, and say which | an error with a hint | a dead end costs a second command that ccx could have run | agent | 2026-12-26 |
+| a row number is an address, =ccx trace 1= | only =@1= | it is what the list shows | agent | 2026-12-26 |
