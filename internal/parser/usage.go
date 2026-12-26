@@ -190,8 +190,10 @@ func quickAgentEntry(filePath string) (*Session, bool) {
 	return &Session{Stats: SessionStats{Agents: used}, Models: models}, ok
 }
 
+// isAgentFile goes with SubagentFiles: an agent's transcript lies under
+// subagents/, directly or in the directory of the workflow that started it.
 func isAgentFile(path string) bool {
-	return strings.HasPrefix(filepath.Base(path), "agent-") && filepath.Base(filepath.Dir(path)) == "subagents"
+	return strings.HasPrefix(filepath.Base(path), "agent-") && strings.Contains(filepath.ToSlash(path), "/subagents/")
 }
 
 // cachedAgentUsage sums a session's subagents, reading only the

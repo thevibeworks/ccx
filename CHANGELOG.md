@@ -29,6 +29,9 @@ ccx has a look of its own, and shares it with cctrace. One rule carries it: oran
 - The note that no repository was found stands after the turns, where the commits would be, and names the way to give one (`--repo`). It was a warning at the top of every trace read on another machine than it was recorded on. JSON keeps it in `warnings`.
 
 ### Fixed
+- **The agents a workflow started were missing from their session**: from its cost, its calls and the search. Twelve sessions on one machine cost up to 13 times what ccx said.
+- `ccx log` and `ccx insight` read every transcript ever written to answer for one hour. They read the files that can hold the window, several at once: 92 s to 2.8 s for six hours on one machine, with the same output.
+- `ccx fork` wrote a copy that every user of the machine could read.
 - A picture was in an exported page twice, the second time behind a link browsers refuse to open. One session went from 8.3 MB to 4.7 MB.
 - The outline and the tape could point at the last step while you were reading another one.
 - On a phone, the mark of a live session touched its title.
