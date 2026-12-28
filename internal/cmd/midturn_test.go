@@ -37,8 +37,8 @@ func TestMidTurnIsEverywhere(t *testing.T) {
 		{"trace", id, "--all", "--turn", "1"},
 		{"trace", id, "--all", "--turn", "1.1", "--json"},
 		{"trace", id, "--all", "--full"},
-		{"log", "--all", "--scope", "week", "--json", "--kind", "user_prompt"},
-		{"insight", "--all", "--scope", "week", "--json"},
+		{"log", "--all", "--since", sinceYesterday(), "--json", "--kind", "user_prompt"},
+		{"insight", "--all", "--since", sinceYesterday(), "--json"},
 		{"search", "--hits", "leave the lexer"},
 		{"view", id, "--all"},
 		{"view", id, "--all", "--brief"},
@@ -88,7 +88,7 @@ func TestMidTurnCounts(t *testing.T) {
 			MidTurn    bool `json:"mid_turn"`
 		}
 	}
-	if err := json.Unmarshal([]byte(ccx(t, "log", "--all", "--scope", "week", "--json", "--kind", "user_prompt")), &log); err != nil {
+	if err := json.Unmarshal([]byte(ccx(t, "log", "--all", "--since", sinceYesterday(), "--json", "--kind", "user_prompt")), &log); err != nil {
 		t.Fatal(err)
 	}
 	if len(log.Records) != 2 || log.Metrics.UserPrompts != 2 || log.Records[0].MidTurn || !log.Records[1].MidTurn {
@@ -103,7 +103,7 @@ func TestMidTurnCounts(t *testing.T) {
 			}
 		}
 	}
-	if err := json.Unmarshal([]byte(ccx(t, "insight", "--all", "--scope", "week", "--json")), &insight); err != nil {
+	if err := json.Unmarshal([]byte(ccx(t, "insight", "--all", "--since", sinceYesterday(), "--json")), &insight); err != nil {
 		t.Fatal(err)
 	}
 	if s := insight.Sessions; len(s) != 1 || s[0].UserPrompts != 2 || len(s[0].Prompts) != 2 || s[0].Prompts[0].MidTurn || !s[0].Prompts[1].MidTurn {

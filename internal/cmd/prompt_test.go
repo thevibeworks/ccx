@@ -35,8 +35,8 @@ func TestPromptReadsTheSameEverywhere(t *testing.T) {
 		{"sessions", "--all"},
 		{"trace", id, "--all"},
 		{"trace", id, "--all", "--turn", "2"},
-		{"log", "--all", "--scope", "week", "--json", "--kind", "user_prompt,command"},
-		{"insight", "--all", "--scope", "week", "--json"},
+		{"log", "--all", "--since", sinceYesterday(), "--json", "--kind", "user_prompt,command"},
+		{"insight", "--all", "--since", sinceYesterday(), "--json"},
 		{"search", "--hits", "tidy"},
 		{"view", id, "--all"},
 		{"export", id, "--all", "-f", "md", "-o", "-"},
@@ -76,3 +76,7 @@ func TestViewAtOpensTheTarget(t *testing.T) {
 		t.Errorf("the target's call is cut:\n%s", out)
 	}
 }
+
+// sinceYesterday reaches every fixture, which is an hour old. "This week"
+// does not in the first hours of a Monday.
+func sinceYesterday() string { return time.Now().AddDate(0, 0, -1).Format(time.DateOnly) }

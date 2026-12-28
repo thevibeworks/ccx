@@ -415,7 +415,11 @@ func TestDiskCache_StaysWithinItsLimit(t *testing.T) {
 	if _, ok := dc.get("a", now, 1); !ok {
 		t.Fatal("a is not in the cache")
 	}
-	dc.limit = 25_000 // two of them
+	info, err := os.Stat(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc.limit = info.Size() * 5 / 2 // two of them
 	dc.prune()
 	if there(old) || !there(a) || there(b) || !there(c) {
 		t.Errorf("old %v, a %v, b %v, c %v; want the two opened last", there(old), there(a), there(b), there(c))
