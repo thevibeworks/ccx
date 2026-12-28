@@ -7,6 +7,36 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+The list says at a glance what runs, what waits for you, and which project spends which account. And what it says is checked: a link opens the session it names or none, "live" comes from the record and not from the age of a file, and fast requests cost what they cost.
+
+### Added
+- **Accounts.** The bar has a chip per account with its cost; a press shows its sessions, and its tip says what it was spent on: today, the last 7 days, the three workspaces that cost most. Rows, Details, "By account" and `ccx sessions --account NAME` have it too. Nothing is configured: names come from the login Claude Code records and from [cctrace](https://github.com/thevibeworks/cctrace). Who was charged is certain when cctrace saw the session. Otherwise it is what Claude Code says of itself, which was wrong for 10 of 143 sessions that could be checked, so it is marked `?`. Exported files never name an account.
+- **What goes on, beside the title and in the list**: "Bash 42s", or "asks you" in orange when a question or a plan waits for your answer. `ccx sessions --live` lists both kinds.
+- **How long the prompt cache still holds**, counting down beside the state of a Claude Code session. The tip has the price of the next prompt now and after.
+- **`/s/<id>` opens a session, `/s/<id>/3.4` a step**, whatever its workspace: a link for a status line or a script.
+- **A rail beside the text**: top, previous and next ask, this turn's answer (`a`), next failed call (`e`), end. It covers nothing.
+- The side columns can be dragged, or sized with the arrow keys; a double-click gives the usual width back.
+- `[` and `]` step through the workspaces, `Shift` adds a second one, `Esc` clears.
+- `ccx sessions --json` and `/api/sessions` have `account`, `account_sure`, `state` and `live`; the CLI has `parent_id` too.
+- `/api/about` says which ccx answers: version, process, start, homes. `ccx web` prints it when the port already has a server, warns when that is another version, and stops with an error when it is not ccx at all.
+
+### Changed
+- **The list is filtered by a strip over it**, not by a column beside it. One press shows only that workspace, the same press shows all again, and the number on a chip is the number of rows it will show. The rules are in `docs/design/0012-filtering.md`; cctrace has the same.
+- The field in the bar filters the list while you type, and `Enter` searches inside the sessions. There were two fields.
+- The list is sorted by a press on When, Asks or Cost. The menu for it is gone; tokens and messages are in `ccx sessions --sort`.
+- **The figure beside a day is what was spent on that day.** It was the whole cost of the sessions last active then, weeks of work included: "Today $487" for a day that had cost $70. The tip has the old sum.
+- "Live" is read from the transcript. It meant "written in the last minutes", so a finished session was live and a long build was not.
+- Tips are a name, a figure and up to six rows. Some were paragraphs.
+- Claude prices come from Anthropic's own list, which Claude Code keeps on your machine, when that is newer than ccx's table or knows a model the table does not. Every row of the table was checked against the vendors' pages on 2026-12-28. Settings and `ccx doctor` say which list is used.
+- A thread that a Codex agent started is named by its task and marked "helper". It was "Untitled".
+- A Codex title that the app cut short is the whole prompt again, without the backslashes its editor puts into it.
+
+### Fixed
+- **A link could open the wrong session.** ccx took the first session whose id began like the one in the link, also in another workspace. An address now opens the session it names, asks when it fits several, or says that there is none. `ccx fork`, `view`, `trace` and `export` have the same rule.
+- **Fast mode was billed at the standard price.** Claude's fast mode and Codex's `priority` tier cost 2 to 2.5 times as much, and so does the next prompt in the tip. On one machine 46 Codex sessions showed $1,286 and cost $2,404. A speed without a published price is unknown, not standard.
+- An id in capitals, or an old Codex id with one in it, finds its session.
+- The Copy button of a block followed the scroll. It shows when the pointer moves over the block.
+
 ## [0.20.0] - 2026-12-26
 
 ccx has a look of its own, and shares it with cctrace. One rule carries it: orange is you. What a person typed is orange and nothing else is, what the agent did is ink, and an outline means not measured. The whole of it is in `docs/design/house.md`.

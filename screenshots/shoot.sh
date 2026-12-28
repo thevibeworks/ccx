@@ -7,7 +7,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
 trap 'kill "$pid" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 (cd "$here/.." && go build -o "$tmp/ccx" ./cmd/ccx)
-python3 "$here/demo.py" "$tmp/home/.claude"
+python3 "$here/demo.py" "$tmp/home/.claude" "$tmp/data"
 # Afternoon somewhere, so that "Today" has a day behind it.
 TZ="Etc/GMT$(date -u +%H | awk '{ d = $1 - 16; if (d < -14) d += 24; printf "%+d", d }')"
 export TZ

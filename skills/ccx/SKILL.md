@@ -16,6 +16,8 @@ ccx
 │   └── --search QUERY            # Search summaries
 │   └── --after DATE              # After date (YYYY-MM-DD)
 │   └── --sort time|messages|prompts|cost  # Sort order (prompts = human-turn count)
+│   └── --live                    # Only where an agent is at work, or waits for an answer (state: working|asking in --json)
+│   └── --account NAME            # Only sessions that ran on this account (name, email, or start of its id)
 │   └── --goal SLUG               # Filter by launch-receipt goal (deva --goal)
 │   └── --reviews                 # Also list Codex's own review runs (--json always does, with review_of)
 ├── view [session]                # The conversation in the terminal; the margin has the addresses of trace (3.4)
@@ -228,11 +230,12 @@ ccx web --no-open         # Don't open browser
 ```
 
 Features:
-- `/` lists every session: title, prompt, workspace, model, cost
-  (subagents included). Filter by text, provider, date, workspace;
-  sort by cost, messages, prompts, tokens
-- `/session/<project>/<id>?turn=3.4` opens turn 3, step 4, the same
-  address `ccx trace` prints. Give the human this link when you cite
+- `/` lists every session: title, prompt, workspace, account, model,
+  cost (subagents included). Filter by text, workspace, account, agent,
+  date, `live=1`; sort by cost or asks
+- `/s/<id>/3.4` opens turn 3, step 4, the same address `ccx trace`
+  prints, whatever the workspace. Give the human this link when you
+  cite; use the whole id, a short one may fit several sessions
 - "Answers" shows only asks and final answers; Details holds cost by
   turn, failed calls, files edited, agents, related sessions
 - Find in session and `/search` look inside messages, calls, results

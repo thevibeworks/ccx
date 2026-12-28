@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A made-up ~/.claude for the README's pictures: demo.py <dir>.
+"""A made-up ~/.claude for the README's pictures: demo.py <dir> <data dir>.
 
 Nobody's transcripts belong in a repository, so these are invented. One
 session is told in full (RETRY); the others are a line each in OTHERS. Times
@@ -16,7 +16,15 @@ HOME = "/home/sam/src/"
 
 
 def usage(n, out=900):
-    return {"input_tokens": 12, "output_tokens": out, "cache_read_input_tokens": 38000 + 2600 * n, "cache_creation_input_tokens": 2600}
+    return {"input_tokens": 12, "output_tokens": out, "cache_read_input_tokens": 38000 + 2600 * n, "cache_creation_input_tokens": 2600,
+            "cache_creation": {"ephemeral_1h_input_tokens": 2600}}
+
+
+# Two people's accounts. What a session ran on is in its transcript, and
+# cctrace saw most of them on the wire.
+SAM = ("5a5a5a5a-0000-4000-8000-000000000001/5a5a5a5a-0000-4000-8000-000000000002", "sam@orchard.example", "max 20x")
+KIOSK = ("c1c1c1c1-0000-4000-8000-000000000001/c1c1c1c1-0000-4000-8000-000000000002", "kiosk-team@orchard.example", "team")
+RUNS = {}
 
 
 class Session:
@@ -25,7 +33,9 @@ class Session:
         self.id = str(uuid.uuid5(uuid.NAMESPACE_URL, title))
         self.dir = os.path.join(root, "projects", self.cwd.replace("/", "-"))
         self.at = NOW - timedelta(minutes=minutes_ago, seconds=length)
-        self.lines, self.n = [{"type": "ai-title", "aiTitle": title}], 0
+        self.account = (KIOSK if workspace in ("kiosk-firmware", "tidewater-site") else SAM)[0]
+        org, user = self.account.split("/")
+        self.lines, self.n = [{"type": "ai-title", "aiTitle": title}, {"type": "session-owner", "organizationUuid": org, "accountUuid": user}], 0
 
     def tick(self, seconds):
         self.at += timedelta(seconds=seconds)
@@ -52,8 +62,10 @@ class Session:
         for i, call in enumerate(calls):
             ids.append(f"{rid}-{i}")
             blocks.append({"type": "tool_use", "id": ids[-1], "name": call[0], "input": call[1]})
-        self.put("assistant", {"id": rid, "model": self.model, "content": blocks, "usage": usage(self.n, out)})
+        self.put("assistant", {"id": rid, "model": self.model, "content": blocks, "stop_reason": "tool_use" if calls else "end_turn", "usage": usage(self.n, out)})
         for tid, (_, _, seconds, result, failed, extra) in zip(ids, calls):
+            if result is None:
+                continue  # still running, or waiting for an answer
             self.tick(seconds)
             self.put("user", {"content": [{"type": "tool_result", "tool_use_id": tid, "content": result, "is_error": failed}]}, **extra)
         self.tick(5)
@@ -75,6 +87,8 @@ class Session:
         with open(path, "w") as f:
             f.writelines(json.dumps(line, ensure_ascii=False) + "\n" for line in self.lines)
         os.utime(path, (self.at.timestamp(),) * 2)
+        if self.cwd != HOME + "fieldnotes":  # these ran without cctrace
+            RUNS[self.id] = self.account
 
 
 def call(tool, given, seconds=1, result="ok", failed=False, **extra):
@@ -135,11 +149,11 @@ def retry(root, length=0):
 
 
 # workspace, title, model, minutes ago, then the turns: what was asked and
-# the work as letters (r read, x ran, e edited, s only said).
+# the work as letters (r read, x ran, e edited, s only said, q asks and waits).
 OPUS, SONNET, HAIKU = "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"
 OTHERS = [
     ("orchard", "Split the admin export into pages", SONNET, 46, [("The admin export times out on big accounts. Page it.", "rrrxreexx"), ("Keep the old link working.", "reex"), ("Ship it.", "xxs")]),
-    ("fieldnotes", "Offline drafts lose their photos", OPUS, 95, [("Drafts written offline come back without photos. Why?", "rrrrrrxrrxxrxrreeexeexxxees")]),
+    ("fieldnotes", "Offline drafts lose their photos", OPUS, 95, [("Drafts written offline come back without photos. Why?", "rrrrrrxrrxxrxrreeexeexxxeeq")]),
     ("fieldnotes", "Move image resizing off the main thread", SONNET, 159, [("Scrolling stutters while images load.", "xrrxrreeexxeex"), ("Does it hold on an old phone?", "xxxxxs")]),
     ("tidewater-site", "Landing page copy, second pass", HAIKU, 214, [("Make the first paragraph say what it does.", "res"), ("Shorter.", "es"), ("And in Dutch.", "es")]),
     ("orchard", "Upgrade the job store to Postgres 17", OPUS, 1319, [("Plan and do the Postgres 17 upgrade for staging.", "rrrrsrrxxxxxeexxxxexxxxeexxxxxxxxs")]),
@@ -160,7 +174,8 @@ def other(root, workspace, title, model, ago, turns):
             path = f"{HOME}{workspace}/src/part{n % 5}.go"
             s.step("Next." if act != "s" else "Done, and checked.", {
                 "r": [call("Read", {"file_path": path}, 2)], "x": [call("Bash", {"command": "make test"}, 20)],
-                "e": [call("Edit", {"file_path": path, "old_string": "a", "new_string": "b"}, 3)], "s": []}[act])
+                "e": [call("Edit", {"file_path": path, "old_string": "a", "new_string": "b"}, 3)], "s": [],
+                "q": [call("AskUserQuestion", {"questions": [{"question": "Keep the photos of deleted drafts for a week?"}]}, 0, None)]}[act])
         if i < len(turns) - 1:
             s.tick(40)
     s.save()
@@ -170,3 +185,10 @@ if __name__ == "__main__":
     retry(sys.argv[1])
     for row in OTHERS:
         other(sys.argv[1], *row)
+    data = os.path.join(sys.argv[2], "cctrace")
+    os.makedirs(os.path.join(data, "instances"), exist_ok=True)
+    with open(os.path.join(data, "accounts.json"), "w") as f:
+        json.dump({key: {"email": email, "plan": plan, "at": 1} for key, email, plan in (SAM, KIOSK)}, f)
+    for sid, key in RUNS.items():
+        with open(os.path.join(data, "instances", sid + ".json"), "w") as f:
+            json.dump({"sessionId": sid, "account": key}, f)

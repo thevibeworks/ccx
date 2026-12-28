@@ -65,6 +65,7 @@ ccx/
     render/               Output formats (HTML, MD, Org, JSON)
     web/                  HTTP server + embedded templates
     i18n/                 Web UI catalogs (en, zh-CN)
+    accounts/             Whose quota a session spent, and who that is
     db/                   SQLite persistence (stars)
     config/               CLAUDE_CODE_HOME logic
 ```
@@ -130,9 +131,13 @@ scanner.Buffer(buf, 10*1024*1024)
 `docs/design/house.md` is the language ccx shares with cctrace: what a
 color, a cell and a typeface mean. `docs/design/0011-reader.md` holds the
 rules of the web UI: the frame, the `turn.step` address, the turn grammar.
-Read both before changing a page. Three of them are checked by tests:
+`docs/design/0012-filtering.md` says how a list is narrowed, what "live" means
+and when an account is certain. Read them before changing a page. These rules
+are checked by tests:
 
 - Step addresses equal `ccx trace` addresses.
+- An address opens the session it names, or none. Never the first that fits.
+- The number on a filter is the number of rows it shows.
 - No page loads anything from another host.
 - Captured text never becomes markup.
 

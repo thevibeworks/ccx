@@ -39,7 +39,9 @@ The sessions shown are made up.
 ccx reads session files from `~/.claude/`, `~/.codex/`, and `~/.grok/` and gives you a fast, keyboard-driven interface to browse them.
 
 - **Multi-provider** — Claude Code + Codex + Grok sessions merged by project, with provider badges
-- **One list** — every session across workspaces, titled by what it was about; filter by text/provider/workspace/date, group by day/workspace/provider/model, sort by recency/messages/prompts/tokens/cost
+- **One list** — every session across workspaces, titled by what it was about; one press narrows it to a workspace, an account, an agent or what is live, and the number on each is what you will get
+- **What needs you** — a session says when its agent is at work and when it waits for your answer, and how long its prompt cache still holds
+- **Accounts** — which project spends which account, with nothing to configure
 - **Reads as a conversation** — your asks, the agent's words, and one line per step for the work between them ("Read 4 files, ran 2 commands") that opens in place; "Answers" hides the work
 - **Live** — an active session grows as you read, and waits if you scrolled away
 - **Find and search** — in one session or in all of them: messages, calls, results, thinking and subagents, each match labelled
@@ -53,7 +55,7 @@ ccx reads session files from `~/.claude/`, `~/.codex/`, and `~/.grok/` and gives
 - **The human's profile** — `ccx me` reads only what you typed (prompt history, which outlives session cleanup): working hours, streaks and breaks, rewinds and resends, workspaces held per day, any phrase trended by month with `--term`
 - **Provider filter** — `--provider cc`, `cx`, or `gx` on any command
 - **Date filter** — `--after 2026-03-01 --before 2026-04-01`
-- **Keyboard** — `/` find, `j/k` next and previous step, `J/K` ask, `Enter` open, `Esc` close, `d` theme, `?` for the rest
+- **Keyboard** — `/` find, `j/k` next and previous step, `J/K` ask, `a` answer, `e` next failed call, `[` `]` workspace, `Enter` open, `Esc` close, `d` theme, `?` for the rest
 
 Codex packs rollouts it has not touched for a while (`.jsonl.zst`); ccx reads those as well, in memory.
 
@@ -88,6 +90,8 @@ ccx sessions                     # List recent sessions for this workspace
 ccx sessions --all               # List recent sessions across all projects
 ccx sessions --provider=cx       # Codex sessions in this workspace
 ccx sessions --after=2026-03-01  # Date filtered
+ccx sessions --all --live        # Where an agent is at work, or waits for you
+ccx sessions --all --account sam # What ran on one account
 ccx sessions --reviews           # Also list Codex's own review runs
 ccx sessions --scope yesterday --tz +8 --all --json # Session containers by end time
 ccx view [session]               # The conversation, in the terminal
@@ -111,6 +115,13 @@ ccx run ccx-recap --agent claude # Run a bundled skill via an agent CLI
 ccx fork abc123                  # Fork session to current project
 ccx doctor                       # Check setup, retention, and models without a price
 ```
+
+### Links to a session
+
+While `ccx web` runs, `http://localhost:8080/s/<session-id>` opens a session
+and `/s/<session-id>/3.4` turn 3, step 4 of it, so a status line needs only
+the id. The start of an id will do while no other session has it. If several
+do, the page asks which one; it never picks.
 
 ## Configuration
 
@@ -138,16 +149,30 @@ long requests at the higher rate where there is one. A plan or a discount
 does not show in it. A model ccx has no price for costs "unknown", never
 $0, and a new version of a model is never billed as the one before it.
 
+Requests in fast mode cost what the vendor asks for that.
+
 The prices are in the binary (`internal/parser/pricing.go` cites the
-pages), and ccx makes no network requests, so a model that comes out after
-your version of ccx has none. `ccx doctor` names such models and their
-share of the tokens. If you use [cctrace](https://github.com/thevibeworks/cctrace),
+pages), and ccx makes no network requests. For Claude it also reads the
+price list that Claude Code gets from Anthropic and keeps in
+`~/.claude.json`, and uses it when it is the newer one. A model that is in
+neither has no price; `ccx doctor` names such models and their share of the
+tokens. If you use [cctrace](https://github.com/thevibeworks/cctrace),
 ccx takes the Claude and GPT models it does not know from the price list
 cctrace keeps at `~/.local/share/cctrace/pricing.json`, and `doctor` says
 which.
 
 Grok sessions show token counts but never cost: pricing is
 unverified, and a guessed dollar figure is worse than none.
+
+### Accounts
+
+ccx shows whose quota a session spent. If [cctrace](https://github.com/thevibeworks/cctrace)
+recorded the session, that is what the provider's replies said. Otherwise it
+is what Claude Code noted about its own login, shown with a `?`: that note
+goes stale when credentials are replaced while it runs. The name is from the
+login's email, which ccx reads in `~/.claude.json` and keeps in its own
+directory, so that a session still has it after you switch accounts. Codex
+and Grok sessions record no account.
 
 Override provider homes:
 ```bash
@@ -160,7 +185,8 @@ ccx --grok-home /path web
 
 ccx treats all agent data as **read-only**. Writes only to its own directories:
 - `$XDG_CONFIG_HOME/ccx/` — config
-- `$XDG_DATA_HOME/ccx/` — stars, insight reports and a parse cache. The
+- `$XDG_DATA_HOME/ccx/` — stars, insight reports, the names of the accounts
+  you used (`accounts.json`) and a parse cache. The
   cache holds copies of transcripts and is readable by you alone, as the
   originals are.
 

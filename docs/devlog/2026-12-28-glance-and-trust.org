@@ -1,0 +1,74 @@
+* [2026-12-28] Dev Log: At a glance, and true                 :WEB:CLI:DATA:
+
+** Context
+cctrace got a list of twelve complaints from daily use: which account pays for
+what, links that open the wrong session, empty space, tips that tell stories,
+filters nobody can predict. ccx was read against the same list, by somebody
+who has several accounts, dozens of workspaces and three agents.
+
+** Why
+Most of the complaints were about looks. The ones that mattered were about
+trust, and ccx had the same faults without anybody having said so.
+
+** What
+- =FIX= A link could open another session. The first id with the same start
+  won: 109 eight-character starts were shared by 329 sessions on one machine,
+  18 of the starts across workspaces.
+- =FIX= Fast requests were billed as standard ones: 46 Codex sessions, $1,286
+  shown, $2,404 at list price.
+- =FIX= "Live" was the age of the file. It is the state of the turn now
+  (=internal/parser/standing.go=), with "asks you" as a state of its own.
+- =FIX= The figure beside a day was the whole cost of the sessions listed
+  under it. It is what the day cost now (=internal/parser/spending.go=).
+- =FEAT= Accounts: in the bar, the rows, Details, a group, the CLI.
+- =FEAT= A strip of workspaces with counts, in place of the column.
+- =FEAT= The cache countdown, the jump rail, columns one can drag, =/s/<id>=,
+  =/api/about=.
+- =CHANGE= Anthropic's own price list, from Claude Code's state file, wins
+  over the table when it is newer.
+- =CHANGE= Tips have a grammar and a size, the same as in cctrace.
+- =REMOVED= The workspace column, the menu for the order, the second field.
+
+** How
+=parser.FindSessionByID= is the one rule for an id: exact, or a start that
+fits one session, or an error that lists them. The web, the CLI and every
+provider ask it.
+
+A list row and a session page are read by two parsers. Both feed one tracker
+(=Standing=), and its tests run every case through both.
+
+** Decisions
+| Decision | Alternatives | Rationale | DRI | Timestamp |
+|----------+--------------+-----------+-----+-----------|
+| Nobody names an account | =ccx accounts name=, a config file | The login already says who it is. A label kept by hand is wrong after the first change | agent | 2026-12-28 |
+| An account only the client named has a "?" | show it as fact; do not show it | It was wrong for 10 of 143 sessions that cctrace could check. Hiding it loses the answer for all; hiding the doubt is a lie | agent | 2026-12-28 |
+| An ambiguous address asks | the newest; the one in the same workspace | A wrong session looks exactly like the right one | agent | 2026-12-28 |
+| No tokens per second, no time to first token | estimate them from record times | A transcript has one time per record. cctrace measures both | agent | 2026-12-28 |
+| A helper thread of Codex is a row with its own cost | add it to its parent | Codex counts it as a session, and the sum of the list must not count it twice | agent | 2026-12-28 |
+| Unknown speed, unknown price | the standard price | It was exactly this guess that hid $1,118 | agent | 2026-12-28 |
+| The grouping stays in the URL | a preference, as in cctrace | "By account" is a page people send to each other | agent | 2026-12-28 |
+
+** What the review found
+A second reader got the diff and not the reasoning, and found twelve faults
+after every test was green. The ones to remember:
+- The exported page named the account. The redactor had emptied the field, and
+  the page asked the account book by session id. A test covered the field.
+- The file of a helper thread had its parent's title, which nobody redacted.
+- "Certain" was given to runs in the order of their file names.
+- A session was "at work" for ten minutes after =/usage=.
+- "Today" on an account was the whole cost of sessions that ended today. The
+  day headings had the same fault, and had had it for several versions.
+
+** Notes
+- Tests of the web package wrote into the data directory of whoever ran them.
+  They have a home of their own now (=main_test.go=).
+- The first version had a command to name accounts. It was the easy thing to
+  build and the wrong one to ask for.
+- The client's idea of its account looked like data until it was held against
+  the wire. Compare a field with a second source before giving it a column.
+- Two tests failed only in the first hours of a Monday: =--scope week= with a
+  fixture an hour old. They ask for "since yesterday" now.
+- The cell of a list row lies under the row's link, so its tip never showed.
+  Only a test with a real pointer found that.
+- Open: Codex and Grok do not record an account. cctrace knows it for Codex
+  sessions it traced, and ccx reads that when it is there.
