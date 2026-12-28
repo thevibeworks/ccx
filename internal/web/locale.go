@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 
+	"github.com/thevibeworks/ccx/internal/accounts"
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/i18n"
 )
@@ -11,7 +12,8 @@ import (
 // A zero value speaks English so tests that call render functions
 // directly keep their existing assertions.
 type loc struct {
-	tr *i18n.Translator
+	tr   *i18n.Translator
+	book *accounts.Book // who the accounts are; nil knows none
 }
 
 func defaultLoc() loc {
@@ -22,7 +24,7 @@ func locFrom(r *http.Request) loc {
 	// Detect from the request itself so handler-level tests (no
 	// middleware) still honor ?lang=, the cookie, and Accept-Language.
 	tr, _ := i18n.Detect(r, config.Locale())
-	return loc{tr: tr}
+	return loc{tr: tr, book: accounts.Load()}
 }
 
 func (l loc) T(key string, args ...any) string {

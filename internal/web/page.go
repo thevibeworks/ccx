@@ -105,7 +105,35 @@ func (p page) N(key string, count int) string { return p.n(key, count) }
 func (p page) ID(s string) string             { return sanitizeID(s) }
 func (p page) Clip(s string) string           { return clip(oneLine(s), 90) }
 func (p page) Cost(usd float64) string        { return formatCost(usd) }
-func (p page) Bones() []struct{}              { return make([]struct{}, 9) }
+
+// grip is the edge between two panes: it can be dragged.
+type grip struct{ Pane, Label, Hint string }
+
+func (p page) Grip(pane string) grip { return grip{pane, p.T("pane." + pane), p.T("tip.resets")} }
+
+// jump is a place a reader goes back to. Each is also a key, and the rail
+// prints it: that is how the keys are learned.
+type jump struct{ Act, Label, Key, Icon string }
+
+func (p page) Jumps() []jump {
+	return []jump{
+		{"top", p.T("jump.top"), "g", "M3 2.5h10M8 14V6M4.5 9 8 5.5 11.5 9"},
+		{"prev", p.T("jump.prev"), "K", "M8 13.5v-11M3.5 7 8 2.5 12.5 7"},
+		{"next", p.T("jump.next"), "J", "M8 2.5v11M3.5 9 8 13.5 12.5 9"},
+		{"answer", p.T("jump.answer"), "a", "M4 14V2.5h8.5L10.5 6l2 3.5H4"},
+		{"failed", p.T("jump.failed"), "e", "m4 4 8 8m0-8-8 8"},
+		{"end", p.T("jump.end"), "G", "M3 13.5h10M8 2v8M4.5 7 8 10.5 11.5 7"},
+	}
+}
+
+func (p page) StatusHTML(st status) template.HTML {
+	var b strings.Builder
+	p.Data = st
+	_ = templates.ExecuteTemplate(&b, "status", p)
+	return template.HTML(b.String()) //nolint:gosec // html/template wrote it
+}
+
+func (p page) Bones() []struct{} { return make([]struct{}, 9) }
 
 func (p page) Languages() []i18n.LocaleInfo { return i18n.Locales() }
 

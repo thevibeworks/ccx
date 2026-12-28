@@ -76,7 +76,7 @@ func TestPrintSessionsJSONIncludesWorkspaceEndAndMetrics(t *testing.T) {
 	}
 
 	out := captureStdout(t, func() {
-		if err := printSessionsJSON(sessions, nil); err != nil {
+		if err := printSessionsJSON(sessions, nil, nil, time.Now()); err != nil {
 			t.Fatalf("printSessionsJSON() error: %v", err)
 		}
 	})

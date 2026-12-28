@@ -24,6 +24,8 @@ func ParseSessionFor(find *Search, filePath string) (*Session, error) {
 	var messages []*Message
 	var titles sessionTitles
 	var line lineage
+	var standing Standing
+	var accounts owners
 	var sessionSlug, sessionVersion, sessionBranch, sessionCWD string
 	logicalParents := make(map[string]string) // compact_boundary UUID -> logical parent UUID
 	scanner := bufio.NewScanner(file)
@@ -67,6 +69,10 @@ func ParseSessionFor(find *Search, filePath string) (*Session, error) {
 			sessionCWD = raw.CWD
 		}
 		titles.see(raw.CustomTitle, raw.AITitle)
+		accounts.see(raw.OrgUUID, raw.AccountUUID)
+		if !raw.IsSidechain {
+			standing.claude(raw.Type, raw.Subtype, raw.Message.Content, raw.Message.StopReason, raw.IsMeta, raw.IsCompactSummary, raw.at())
+		}
 
 		if raw.Type == "system" && raw.Subtype == "compact_boundary" && raw.UUID != "" {
 			if parent := strings.TrimSpace(raw.LogicalParentUUID); parent != "" {
@@ -158,6 +164,7 @@ func ParseSessionFor(find *Search, filePath string) (*Session, error) {
 	// the main view by the IsSidechain flag but count in Stats and
 	// are available for sidechain-specific views (outline, timeline
 	// sub-agent satellites, export --shape=trace).
+	var agentsAt time.Time
 	sidechainMsgs := loadSidechainFiles(find, filePath)
 	if err := find.Err(); err != nil {
 		return nil, err
@@ -167,6 +174,9 @@ func ParseSessionFor(find *Search, filePath string) (*Session, error) {
 		for _, msg := range sidechainMsgs {
 			stats.Agents.add(msg.Usage)
 			models.Add(msg.Model, msg.Usage.Total())
+			if msg.Timestamp.After(agentsAt) {
+				agentsAt = msg.Timestamp
+			}
 		}
 		rootMessages = append(rootMessages, buildMessageTree(sidechainMsgs)...)
 	}
@@ -186,7 +196,10 @@ func ParseSessionFor(find *Search, filePath string) (*Session, error) {
 		CWD:          sessionCWD,
 		Model:        extractModel(messages),
 		Models:       models,
+		Accounts:     accounts,
+		AgentsAt:     agentsAt,
 	}
+	standing.Put(session)
 
 	return session, nil
 }
@@ -582,8 +595,11 @@ type SessionMeta struct {
 	CWD       string
 	Model     string
 	Models    ModelUses
+	Spent     Spending
 	Title     string
 	Shape     string
+	Accounts  []string
+	Standing  Standing
 }
 
 // sessionTitles collects the titles a session records about itself.
@@ -627,6 +643,7 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 	var titles sessionTitles
 	var branch lineage
 	var shape ShapeBuilder
+	var accounts owners
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -636,6 +653,7 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 
 		var raw struct {
 			Type             string          `json:"type"`
+			Subtype          string          `json:"subtype"`
 			UUID             string          `json:"uuid"`
 			Parent           string          `json:"parentUuid"`
 			LogicalParent    string          `json:"logicalParentUuid"`
@@ -651,13 +669,16 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			CWD              string          `json:"cwd"`
 			AITitle          string          `json:"aiTitle"`
 			CustomTitle      string          `json:"customTitle"`
+			AccountUUID      string          `json:"accountUuid"`
+			OrgUUID          string          `json:"organizationUuid"`
 			Usage            *usageData      `json:"usage"`
 			Attachment       json.RawMessage `json:"attachment"`
 			Message          struct {
-				ID      string     `json:"id"`
-				Content any        `json:"content"`
-				Model   string     `json:"model"`
-				Usage   *usageData `json:"usage"`
+				ID         string     `json:"id"`
+				Content    any        `json:"content"`
+				Model      string     `json:"model"`
+				StopReason string     `json:"stop_reason"`
+				Usage      *usageData `json:"usage"`
 			} `json:"message"`
 		}
 
@@ -665,6 +686,7 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			continue
 		}
 		titles.see(raw.CustomTitle, raw.AITitle)
+		accounts.see(raw.OrgUUID, raw.AccountUUID)
 		_, again := branch.links[raw.UUID]
 		branch.see(&rawMessage{Type: raw.Type, UUID: raw.UUID, ParentUUID: raw.Parent, LogicalParentUUID: raw.LogicalParent,
 			IsSidechain: raw.IsSidechain, Summary: raw.Summary, LeafUUID: raw.Leaf})
@@ -677,7 +699,8 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 			usage = raw.Message.Usage
 		}
 		if usage != nil {
-			usageByResponse.set(raw.Message.ID, usage.toUsage(), raw.Message.Model)
+			at, _ := time.Parse(time.RFC3339Nano, raw.Timestamp)
+			usageByResponse.set(raw.Message.ID, usage.toUsage(), raw.Message.Model, at)
 		}
 
 		// Extract metadata from first message that has it
@@ -699,6 +722,9 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 				firstTime = ts
 			}
 			lastTime = ts
+		}
+		if !raw.IsSidechain {
+			meta.Standing.claude(raw.Type, raw.Subtype, raw.Message.Content, raw.Message.StopReason, raw.IsMeta, raw.IsCompactSummary, lastTime)
 		}
 
 		// Count only meaningful conversation turns (matching computeStats logic)
@@ -757,9 +783,10 @@ func quickParseSession(filePath string) (summary string, startTime, endTime time
 	if summary == "" {
 		summary = "(no summary)"
 	}
-	meta.Models = usageByResponse.addTo(&stats)
+	meta.Models, meta.Spent = usageByResponse.addTo(&stats)
 	meta.Title = titles.best(branch.title())
 	meta.Shape = shape.Shape()
+	meta.Accounts = accounts
 
 	return summary, firstTime, lastTime, stats, meta
 }

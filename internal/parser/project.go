@@ -108,8 +108,8 @@ func DiscoverProjectSessions(projectPath string) ([]*Session, error) {
 	}
 	list := func(s *Session) *Session {
 		if hasDir[s.ID] {
-			used, models := cachedAgentUsage(s.FilePath)
-			s.Stats.Agents, s.Models = used, s.Models.With(models)
+			sum := cachedAgentUsage(s.FilePath)
+			s.Stats.Agents, s.Models, s.Spent, s.AgentsAt = sum.Used, s.Models.With(sum.Models), s.Spent.With(sum.Spent), sum.Written
 		}
 		return s
 	}
@@ -169,7 +169,7 @@ func quickParseListableSession(sessionPath, fileName, projectPath string) *Sessi
 		return nil
 	}
 
-	return &Session{
+	session := &Session{
 		ID:          strings.TrimSuffix(fileName, ".jsonl"),
 		FilePath:    sessionPath,
 		ProjectName: filepath.Base(projectPath),
@@ -185,7 +185,11 @@ func quickParseListableSession(sessionPath, fileName, projectPath string) *Sessi
 		Model:       meta.Model,
 		Shape:       meta.Shape,
 		Models:      meta.Models,
+		Spent:       meta.Spent,
+		Accounts:    meta.Accounts,
 	}
+	meta.Standing.Put(session)
+	return session
 }
 
 func FindProject(projectsDir, name string) (*Project, error) {
@@ -206,50 +210,43 @@ func FindProject(projectsDir, name string) (*Project, error) {
 	return nil, nil
 }
 
+// FindSession finds a session by its id, or by the start of it, in one project
+// or in all of them. A start that fits several is an AmbiguousSessionError.
 func FindSession(projectsDir, projectName, sessionID string) (*Session, error) {
 	// A URL names the directory exactly. Looking there first opens a
 	// session without waiting for the rest of the store to be read.
 	if projectName != "" && projectName == filepath.Base(projectName) && !strings.HasPrefix(projectName, ".") {
 		if sessions, err := DiscoverProjectSessions(filepath.Join(projectsDir, projectName)); err == nil {
-			for _, s := range sessions {
-				if matchSession(s, sessionID) {
-					return s, nil
-				}
+			if s, err := FindSessionByID(sessions, sessionID); s != nil || err != nil {
+				return s, err
 			}
 		}
 	}
 
-	var project *Project
-	var err error
-
 	if projectName != "" {
-		project, err = FindProject(projectsDir, projectName)
+		project, err := FindProject(projectsDir, projectName)
 		if err != nil || project == nil {
 			return nil, err
 		}
-	}
-
-	if project != nil {
-		for _, s := range project.Sessions {
-			if matchSession(s, sessionID) {
-				return s, nil
-			}
-		}
-		return nil, nil
+		return FindSessionByID(project.Sessions, sessionID)
 	}
 
 	projects, err := DiscoverProjects(projectsDir)
 	if err != nil {
 		return nil, err
 	}
+	return FindSessionByID(AllSessions(projects), sessionID)
+}
+
+// AllSessions is every session of the projects.
+func AllSessions(projects []*Project) []*Session {
+	var all []*Session
 	for _, p := range projects {
-		for _, s := range p.Sessions {
-			if matchSession(s, sessionID) {
-				return s, nil
-			}
+		if p != nil {
+			all = append(all, p.Sessions...)
 		}
 	}
-	return nil, nil
+	return all
 }
 
 // FindSessionFiles returns the transcripts whose id starts with prefix,
@@ -271,14 +268,4 @@ func FindSessionFiles(projectsDir, prefix string) []SessionFile {
 		}
 	}
 	return found
-}
-
-func matchSession(s *Session, query string) bool {
-	if s.ID == query {
-		return true
-	}
-	if strings.HasPrefix(s.ID, query) {
-		return true
-	}
-	return false
 }

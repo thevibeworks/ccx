@@ -258,30 +258,6 @@ func TestShouldReplaceSession(t *testing.T) {
 	}
 }
 
-func TestMatchSession(t *testing.T) {
-	session := &parser.Session{ID: "abc12345-full-uuid"}
-
-	tests := []struct {
-		query    string
-		expected bool
-	}{
-		{"abc12345-full-uuid", true},
-		{"abc12345", true},
-		{"abc", true},
-		{"xyz", false},
-		{"12345-full-uuid", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.query, func(t *testing.T) {
-			result := matchSession(session, tt.query)
-			if result != tt.expected {
-				t.Errorf("matchSession(%q) = %v, want %v", tt.query, result, tt.expected)
-			}
-		})
-	}
-}
-
 func TestParseTimestamp(t *testing.T) {
 	tests := []struct {
 		name   string

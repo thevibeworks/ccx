@@ -2,10 +2,13 @@ package parser
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // ModelPricing holds the per-million-token USD price for each token
@@ -27,11 +30,16 @@ type ModelPricing struct {
 	// of its tokens. Zero LongOver means one price for every length.
 	LongOver              int
 	LongInput, LongOutput float64
+	// Fast is what the vendor's fast mode costs, as a multiple of every rate
+	// above. Zero means the vendor names no price for it. FastShort: it names
+	// none for long requests.
+	Fast      float64
+	FastShort bool
 }
 
 // PricesReadOn is when the rows below were last compared with the pages
 // they cite.
-const PricesReadOn = "2026-12-26"
+const PricesReadOn = "2026-12-28"
 
 // claude builds a row from Anthropic's base prices. Cache writes cost 1.25x
 // (5 minutes) and 2x (1 hour) the input price on every model; cache reads
@@ -52,22 +60,31 @@ func (p ModelPricing) long(over int, input, output float64) ModelPricing {
 	return p
 }
 
-// pricingTable maps canonical model names to their list price, Standard
-// speed. A model is priced under its own name only: the next version of a
+func (p ModelPricing) fast(times float64) ModelPricing {
+	p.Fast = times
+	return p
+}
+
+func (p ModelPricing) fastShort(times float64) ModelPricing {
+	p.Fast, p.FastShort = times, true
+	return p
+}
+
+// pricingTable maps canonical model names to their list price. A model is priced under its own name only: the next version of a
 // family has often had another price, and a wrong number is worse than
 // "unknown". So a new model needs a row here, taken from the vendor's own
 // page and nowhere else.
 var pricingTable = map[string]ModelPricing{
 	// Anthropic. https://platform.claude.com/docs/en/about-claude/pricing
-	"claude-fable-5-2":  claude(8, 40, 0.20),
+	"claude-fable-5-2":  claude(8, 40, 0.20).fast(2),
 	"claude-fable-5-1":  claude(10, 50, 0.25),
 	"claude-fable-5":    claude(10, 50, 1),
-	"claude-mythos-5-2": claude(8, 40, 0.20),
+	"claude-mythos-5-2": claude(8, 40, 0.20).fast(2),
 	"claude-mythos-5-1": claude(10, 50, 0.25),
 	"claude-mythos-5":   claude(10, 50, 1),
-	"claude-opus-5-6":   claude(4, 20, 0.20),
-	"claude-opus-5-5":   claude(4, 20, 0.20),
-	"claude-opus-5":     claude(5, 25, 0.50),
+	"claude-opus-5-6":   claude(4, 20, 0.20).fast(2),
+	"claude-opus-5-5":   claude(4, 20, 0.20).fast(2),
+	"claude-opus-5":     claude(5, 25, 0.50).fast(2),
 	"claude-opus-4-8":   claude(5, 25, 0.50),
 	"claude-opus-4-7":   claude(5, 25, 0.50),
 	"claude-opus-4-6":   claude(5, 25, 0.50),
@@ -91,24 +108,24 @@ var pricingTable = map[string]ModelPricing{
 	// OpenAI. https://developers.openai.com/api/docs/pricing
 	// "Above 272,000 input tokens, Long rates apply to all input and output
 	// tokens in that request."
-	"gpt-6.3-astra": openai(8, 40, 0.40, 10).long(272_000, 2, 1.5),
-	"gpt-6.2-astra": openai(8, 40, 0.40, 10).long(272_000, 2, 1.5),
-	"gpt-6-astra":   openai(10, 50, 1, 12.50).long(272_000, 2, 1.5),
-	"gpt-6.2-sol":   openai(2, 10, 0.10, 2.50).long(272_000, 2, 1.5),
-	"gpt-6.1-sol":   openai(2, 10, 0.10, 2.50).long(272_000, 2, 1.5),
-	"gpt-6-sol":     openai(2, 10, 0.20, 2.50).long(272_000, 2, 1.5),
-	"gpt-6.1-terra": openai(1, 5, 0.05, 1.25).long(272_000, 2, 1.5),
-	"gpt-6-luna":    openai(0.10, 0.50, 0.01, 0.125).long(272_000, 2, 1.5),
-	"gpt-5.6-sol":   openai(5, 30, 0.50, 6.25).long(272_000, 2, 1.5),
-	"gpt-5.6-terra": openai(2, 12, 0.20, 2.50).long(272_000, 2, 1.5),
-	"gpt-5.6-luna":  openai(0.20, 1.20, 0.02, 0.25).long(272_000, 2, 1.5),
-	"gpt-5.5":       openai(5, 30, 0.50, 0).long(272_000, 2, 1.5),
-	"gpt-5.4":       openai(2.50, 15, 0.25, 0).long(272_000, 2, 1.5),
-	"gpt-5.4-mini":  openai(0.75, 4.50, 0.075, 0),
+	"gpt-6.3-astra": openai(8, 40, 0.40, 10).long(272_000, 2, 1.5).fast(2),
+	"gpt-6.2-astra": openai(8, 40, 0.40, 10).long(272_000, 2, 1.5).fast(2),
+	"gpt-6-astra":   openai(10, 50, 1, 12.50).long(272_000, 2, 1.5).fast(2),
+	"gpt-6.2-sol":   openai(2, 10, 0.10, 2.50).long(272_000, 2, 1.5).fast(2),
+	"gpt-6.1-sol":   openai(2, 10, 0.10, 2.50).long(272_000, 2, 1.5).fast(2),
+	"gpt-6-sol":     openai(2, 10, 0.20, 2.50).long(272_000, 2, 1.5).fast(2),
+	"gpt-6.1-terra": openai(1, 5, 0.05, 1.25).long(272_000, 2, 1.5).fast(2),
+	"gpt-6-luna":    openai(0.10, 0.50, 0.01, 0.125).long(272_000, 2, 1.5).fast(2),
+	"gpt-5.6-sol":   openai(5, 30, 0.50, 6.25).long(272_000, 2, 1.5).fast(2),
+	"gpt-5.6-terra": openai(2, 12, 0.20, 2.50).long(272_000, 2, 1.5).fast(2),
+	"gpt-5.6-luna":  openai(0.20, 1.20, 0.02, 0.25).long(272_000, 2, 1.5).fast(2),
+	"gpt-5.5":       openai(5, 30, 0.50, 0).long(272_000, 2, 1.5).fastShort(2.5),
+	"gpt-5.4":       openai(2.50, 15, 0.25, 0).long(272_000, 2, 1.5).fastShort(2),
+	"gpt-5.4-mini":  openai(0.75, 4.50, 0.075, 0).fast(2),
 	"gpt-5.4-nano":  openai(0.20, 1.25, 0.02, 0),
-	"gpt-5.3-codex": openai(1.75, 14, 0.175, 0),
-	"gpt-5.2":       openai(1.75, 14, 0.175, 0),
-	"gpt-5.1":       openai(1.25, 10, 0.125, 0),
+	"gpt-5.3-codex": openai(1.75, 14, 0.175, 0).fast(2),
+	"gpt-5.2":       openai(1.75, 14, 0.175, 0).fast(2),
+	"gpt-5.1":       openai(1.25, 10, 0.125, 0).fast(2),
 	// OpenAI, no longer on that page: each model's own page,
 	// https://developers.openai.com/api/docs/models/<model>
 	"gpt-5.2-codex":      openai(1.75, 14, 0.175, 0),
@@ -154,25 +171,47 @@ func CanonicalModel(model string) string {
 // LookupPricing returns the price of a model, or nil when ccx does not know
 // one: callers treat nil as "cost unavailable" rather than guessing. The
 // result is shared; do not change it.
-//
-// KNOWN LIMITATION: these are Standard rates. Fast mode (usage.speed) costs
-// twice as much and is billed here like the rest.
 func LookupPricing(model string) *ModelPricing {
-	if known, ok := prices.byModel.Load(model); ok {
+	set := prices.Load()
+	if known, ok := set.byModel.Load(model); ok {
 		return known.(*ModelPricing)
 	}
 	name := CanonicalModel(model)
-	p, ok := pricingTable[name]
-	if !ok {
-		p, ok = fromCatalog(name)
-	}
+	p, ok := set.priceOf(name)
 	var found *ModelPricing
 	if ok {
 		p.Model = name
 		found = &p
 	}
-	prices.byModel.Store(model, found)
+	set.byModel.Store(model, found)
 	return found
+}
+
+// priceOf looks in three places. Anthropic's own list, as Claude Code last
+// got it, is the vendor speaking and wins from the day after the table was
+// read. Then the table, read by hand from the vendors' pages. Then cctrace's
+// copy of a third party's list, for models newer than this binary.
+func (set *priceSet) priceOf(name string) (ModelPricing, bool) {
+	table, inTable := pricingTable[name]
+	if p, ok := set.vendorPrice(name); ok {
+		if p.Fast == 0 && p.InputPer1M == table.InputPer1M {
+			p.Fast = table.Fast // the list leaves it out where Claude Code cannot use it
+		}
+		return p, true
+	}
+	if inTable {
+		return table, true
+	}
+	return set.fromCatalog(name)
+}
+
+// vendorPrice is what Anthropic's list says of a model, when it is to be
+// asked: about a model the table lacks, or once it is newer than the table.
+func (set *priceSet) vendorPrice(name string) (ModelPricing, bool) {
+	list := set.official()
+	p, ok := list.Models[name]
+	_, inTable := pricingTable[name]
+	return p, ok && (!inTable || list.Day > PricesReadOn)
 }
 
 // PriceCatalog is the list cctrace keeps at
@@ -188,31 +227,123 @@ type PriceCatalog struct {
 	} `json:"catalog"`
 }
 
-var prices struct {
-	byModel sync.Map // model as written -> *ModelPricing
-	path    string
-	load    func() PriceCatalog
+// priceSet is everything a price is looked up in. It is replaced whole, so a
+// reader sees the old prices or the new ones.
+type priceSet struct {
+	byModel  sync.Map // model as written -> *ModelPricing
+	load     func() PriceCatalog
+	official func() OfficialPrices
+	files    []string // cctrace's list, then where Claude Code may keep its state
+	stamp    string   // of the files, when they were named
 }
 
-// SetPriceCatalog names the file to ask about models the table does not
-// have. Call it once at startup. A missing file is no error; it is read
-// when the first unknown model turns up.
-func SetPriceCatalog(path string) {
-	prices.byModel.Clear()
-	prices.path = path
-	prices.load = sync.OnceValue(func() (c PriceCatalog) {
+var prices atomic.Pointer[priceSet]
+
+// SetPriceCatalog names the files that know prices the table does not:
+// cctrace's list, and Claude Code's state file, which holds Anthropic's. Call
+// it at startup. A missing file is no error; both are read when first needed.
+func SetPriceCatalog(path string, claudeState ...string) {
+	set := &priceSet{files: append([]string{path}, claudeState...)}
+	set.stamp = stampFiles(set.files)
+	set.load = sync.OnceValue(func() (c PriceCatalog) {
 		if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &c) != nil {
 			return PriceCatalog{}
 		}
 		return c
 	})
+	set.official = sync.OnceValue(func() OfficialPrices {
+		for _, file := range claudeState {
+			if o := readOfficialPrices(file); len(o.Models) > 0 {
+				return o
+			}
+		}
+		return OfficialPrices{}
+	})
+	prices.Store(set)
+}
+
+// ReloadPrices reads the files again if one has changed, so that a server
+// that runs for weeks does not go on with the prices of its first day.
+func ReloadPrices() {
+	if set := prices.Load(); stampFiles(set.files) != set.stamp {
+		SetPriceCatalog(set.files[0], set.files[1:]...)
+	}
+}
+
+func stampFiles(files []string) string {
+	var b strings.Builder
+	for _, file := range files {
+		if info, err := os.Stat(file); err == nil {
+			fmt.Fprintf(&b, "%d.%d ", info.ModTime().UnixNano(), info.Size())
+		} else {
+			b.WriteString("- ")
+		}
+	}
+	return b.String()
 }
 
 func init() { SetPriceCatalog("") }
 
 // PriceCatalogInUse returns the catalog and its path. It has no models when
 // there is no file.
-func PriceCatalogInUse() (PriceCatalog, string) { return prices.load(), prices.path }
+func PriceCatalogInUse() (PriceCatalog, string) {
+	set := prices.Load()
+	return set.load(), set.files[0]
+}
+
+// OfficialPrices is Anthropic's own price list. Claude Code asks for it when
+// it starts and keeps the answer in its state file.
+type OfficialPrices struct {
+	Day    string // when Claude Code got it, YYYY-MM-DD; "" when there is none
+	Models map[string]ModelPricing
+}
+
+// OfficialPricesInUse is the list as last read.
+func OfficialPricesInUse() OfficialPrices { return prices.Load().official() }
+
+// readOfficialPrices takes the list out of Claude Code's state file. The file
+// is not documented, so a row that is not whole is left out, and the table
+// goes on answering for it.
+func readOfficialPrices(file string) (o OfficialPrices) {
+	type rates struct {
+		Input   float64 `json:"inputTokens"`
+		Output  float64 `json:"outputTokens"`
+		Read    float64 `json:"promptCacheReadTokens"`
+		Write   float64 `json:"promptCacheWriteTokens"`
+		Write1h float64 `json:"promptCacheWrite1hTokens"`
+	}
+	var state struct {
+		At    int64 `json:"additionalModelOptionsAnsweredAt"`
+		Costs map[string]struct {
+			rates
+			Fast *rates `json:"fast"`
+			Long *struct {
+				rates
+				Above int `json:"abovePromptTokens"`
+			} `json:"longPrompt"`
+		} `json:"additionalModelCostsCache"`
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || json.Unmarshal(data, &state) != nil || state.At <= 0 {
+		return o
+	}
+	o.Day = time.UnixMilli(state.At).UTC().Format(time.DateOnly)
+	o.Models = map[string]ModelPricing{}
+	for model, c := range state.Costs {
+		if !strings.HasPrefix(model, "claude-") || c.Input <= 0 || c.Output <= 0 || c.Read <= 0 || c.Write <= 0 || c.Write1h <= 0 {
+			continue
+		}
+		p := ModelPricing{InputPer1M: c.Input, OutputPer1M: c.Output, CacheReadPer1M: c.Read, CacheWritePer1M: c.Write, CacheWrite1hPer1M: c.Write1h}
+		if c.Fast != nil && c.Fast.Input > 0 && c.Fast.Input*c.Output == c.Fast.Output*c.Input {
+			p.Fast = c.Fast.Input / c.Input
+		}
+		if c.Long != nil && c.Long.Above > 0 && c.Long.Input > 0 && c.Long.Output > 0 {
+			p = p.long(c.Long.Above, c.Long.Input/c.Input, c.Long.Output/c.Output)
+		}
+		o.Models[CanonicalModel(model)] = p
+	}
+	return o
+}
 
 // Where the price of a model comes from.
 type PriceOrigin int
@@ -220,11 +351,16 @@ type PriceOrigin int
 const (
 	PriceUnknown PriceOrigin = iota
 	PriceFromTable
+	PriceFromVendor // Anthropic's own list
 	PriceFromCatalog
 )
 
 func PriceSource(model string) PriceOrigin {
-	if _, ok := pricingTable[CanonicalModel(model)]; ok {
+	name := CanonicalModel(model)
+	if _, ok := prices.Load().vendorPrice(name); ok {
+		return PriceFromVendor
+	}
+	if _, ok := pricingTable[name]; ok {
 		return PriceFromTable
 	}
 	if LookupPricing(model) != nil {
@@ -239,12 +375,12 @@ func PriceSource(model string) PriceOrigin {
 // Claude and GPT models are taken, whose vendors sell them at one list
 // price; what an open model costs depends on who runs it, and Grok costs
 // are not estimated at all.
-func fromCatalog(name string) (ModelPricing, bool) {
+func (set *priceSet) fromCatalog(name string) (ModelPricing, bool) {
 	anthropic := strings.HasPrefix(name, "claude-")
 	if !anthropic && !strings.HasPrefix(name, "gpt-") {
 		return ModelPricing{}, false
 	}
-	m, ok := prices.load().Models[name]
+	m, ok := set.load().Models[name]
 	if !ok || m.Input <= 0 || m.Output <= 0 || m.CacheRead == nil {
 		return ModelPricing{}, false // free tiers and half a price are no price
 	}
@@ -268,12 +404,42 @@ func (p *ModelPricing) forRequest(input int) *ModelPricing {
 	return &long
 }
 
+// forRun is the price of one request: at the speed the record names, with that
+// many input tokens. nil when the vendor has no such price: the cost is then
+// unknown.
+func (p *ModelPricing) forRun(speed string, input int) *ModelPricing {
+	at := p.atSpeed(speed)
+	if at != nil && at != p && p.FastShort && input > p.LongOver {
+		return nil
+	}
+	return at.forRequest(input)
+}
+
+func (p *ModelPricing) atSpeed(speed string) *ModelPricing {
+	switch strings.ToLower(speed) {
+	case "", "standard", "default", "auto":
+		return p
+	case "fast", "priority": // OpenAI's name for it until July 2026, and still in the record
+		if p == nil || p.Fast == 0 {
+			return nil
+		}
+		fast := *p
+		fast.InputPer1M *= p.Fast
+		fast.OutputPer1M *= p.Fast
+		fast.CacheReadPer1M *= p.Fast
+		fast.CacheWritePer1M *= p.Fast
+		fast.CacheWrite1hPer1M *= p.Fast
+		return &fast
+	}
+	return nil
+}
+
 // PriceRequest fills in what one API request cost. input is the length of
 // its prompt, cached tokens included. Priced is false when ccx has no price
 // for the model, and the figure is then "unknown", never 0.
 func PriceRequest(u *MessageUsage, model string, input int) {
-	pricing := LookupPricing(model)
-	u.CostUSD = ComputeCost(u, pricing.forRequest(input))
+	pricing := LookupPricing(model).forRun(u.Speed, input)
+	u.CostUSD = ComputeCost(u, pricing)
 	u.Priced = pricing != nil
 }
 
@@ -387,4 +553,34 @@ func PricingTableCopy() map[string]ModelPricing {
 		out[k] = v
 	}
 	return out
+}
+
+// PriceDay is the date of the list a model is priced from, "" when it has no
+// price.
+func PriceDay(model string) string {
+	switch PriceSource(model) {
+	case PriceFromVendor:
+		return OfficialPricesInUse().Day
+	case PriceFromTable:
+		return PricesReadOn
+	case PriceFromCatalog:
+		catalog, _ := PriceCatalogInUse()
+		return catalog.CheckedAt[:min(len(catalog.CheckedAt), 10)]
+	}
+	return ""
+}
+
+// PromptCost is what it costs to send a prompt of this length again: read
+// from the cache, or written to it anew with the given lifetime.
+func PromptCost(model, speed string, tokens int, ttl time.Duration) (warm, cold float64, ok bool) {
+	p := LookupPricing(model).forRun(speed, tokens)
+	if p == nil || p.CacheReadPer1M == 0 || p.CacheWritePer1M == 0 {
+		return 0, 0, false
+	}
+	write := p.CacheWritePer1M
+	if ttl > 5*time.Minute && p.CacheWrite1hPer1M > 0 {
+		write = p.CacheWrite1hPer1M
+	}
+	millions := float64(tokens) / 1e6
+	return millions * p.CacheReadPer1M, millions * write, true
 }

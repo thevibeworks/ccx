@@ -2,14 +2,18 @@ package web
 
 import (
 	"encoding/json"
+	"hash/fnv"
+	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/thevibeworks/ccx/internal/accounts"
 	"github.com/thevibeworks/ccx/internal/catalog"
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/db"
@@ -35,6 +39,7 @@ type library struct {
 	taken    time.Time
 	scanning chan struct{} // closed when the running scan lands
 	version  int64
+	priced   time.Time // when the price lists were last looked at
 }
 
 var lib library
@@ -42,6 +47,7 @@ var lib library
 const (
 	freshFor  = 1500 * time.Millisecond // a snapshot this young is served as is
 	freshWait = 600 * time.Millisecond  // how long a page waits for a newer one
+	pricesFor = 10 * time.Minute        // how long a price list is good without looking
 )
 
 // refresh starts a scan unless one is running and returns the channel
@@ -57,7 +63,17 @@ func (l *library) refresh(b provider.Backend) <-chan struct{} {
 	}
 	done := make(chan struct{})
 	l.scanning = done
+	reprice := time.Since(l.priced) > pricesFor
+	if reprice {
+		l.priced = time.Now()
+	}
 	go func() {
+		if reprice {
+			parser.ReloadPrices()
+			if err := accounts.Remember(); err != nil {
+				log.Printf("%v", err)
+			}
+		}
 		projects, err := b.DiscoverProjects()
 		projects = append([]*parser.Project(nil), projects...)
 		// The snapshot is shared by every request from here on, so
@@ -131,6 +147,17 @@ func (l *library) get(wait time.Duration) *snapshot {
 	return l.snap
 }
 
+// known is the snapshot as it is, nil when there is none. It starts nothing:
+// a session is also written to a file, where there is no library.
+func (l *library) known() *snapshot {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.backend != sessionProvider {
+		return nil
+	}
+	return l.snap
+}
+
 // projects waits for a complete scan: for the JSON API, where a partial
 // answer would be a wrong one.
 func (l *library) projects() ([]*parser.Project, error) {
@@ -150,20 +177,18 @@ func (s *snapshot) project(encoded string) *parser.Project {
 	return nil
 }
 
-// findSession resolves a page address. The snapshot answers for sessions
-// it knows; anything else goes to the provider, which also understands
-// short ids and moved projects.
-func findSession(project, id string) (*parser.Session, error) {
-	if s := lib.get(freshWait); s != nil {
-		if p := s.project(project); p != nil {
-			for _, have := range p.Sessions {
-				if have.ID == id {
-					return have, nil
-				}
+// stamp changes whenever the list would look different: when a file did, and
+// when a session stops being live, which no file says.
+func (s *snapshot) stamp(now time.Time) string {
+	live := fnv.New32a()
+	for _, p := range s.projects {
+		for _, have := range p.Sessions {
+			if have.Live(now) {
+				_, _ = live.Write([]byte(have.ID + string(have.State) + have.Doing))
 			}
 		}
 	}
-	return sessionProvider.FindSession(project, id)
+	return strconv.FormatInt(s.version, 10) + "." + strconv.FormatUint(uint64(live.Sum32()), 36)
 }
 
 // --- Workspaces ---
@@ -199,28 +224,33 @@ const defaultSessionsLimit = 100
 // through the URL, so a view can be shared and Back restores it.
 type sessionsQuery struct {
 	Filter  catalog.SessionQuery
-	GroupBy string // day | project | provider | model | none
+	GroupBy string // day | project | account | provider | model | none
 	SortBy  string
 	Limit   int
 	Search  string
-	Project string
 	Model   string
 	After   string // YYYY-MM-DD as typed
 	Before  string
 	Since   string // today | week | month
-	Starred bool
+
+	// The values pressed on the page. Within a kind any of them will do;
+	// the kinds narrow each other.
+	Projects []string // encoded names, or part of a name typed into the URL
+	Accounts []string // names, or the start of an id
+	Live     bool
+	Starred  bool
 }
 
 // Filtered reports whether anything narrows the list. The limit is a
 // window, not a filter.
 func (sq sessionsQuery) Filtered() bool {
-	return sq.Search != "" || sq.Project != "" || sq.Model != "" || sq.After != "" ||
-		sq.Before != "" || sq.Since != "" || sq.Starred || sq.Filter.Filter.Provider != ""
+	return sq.Search != "" || len(sq.Projects) > 0 || len(sq.Accounts) > 0 || sq.Live || sq.Model != "" ||
+		sq.After != "" || sq.Before != "" || sq.Since != "" || sq.Starred || sq.Filter.Filter.Provider != ""
 }
 
 func validGroupBy(g string) string {
 	switch g {
-	case "project", "day", "provider", "model", "none":
+	case "project", "account", "day", "provider", "model", "none":
 		return g
 	}
 	return ""
@@ -250,11 +280,6 @@ func parseSessionsQuery(r *http.Request) sessionsQuery {
 		query.Filter.Provider, search = prov, rest
 	}
 
-	project := strings.TrimSpace(q.Get("project"))
-	if project != "" {
-		query.Scope = catalog.ScopeProject
-		query.ProjectName = project
-	}
 	after, before := q.Get("after"), q.Get("before")
 	if query.Filter.After.IsZero() {
 		after = ""
@@ -284,13 +309,25 @@ func parseSessionsQuery(r *http.Request) sessionsQuery {
 		SortBy:  sortBy,
 		Limit:   limit,
 		Search:  search,
-		Project: project,
 		Model:   strings.TrimSpace(q.Get("model")),
 		After:   after,
 		Before:  before,
 		Since:   since,
-		Starred: q.Get("starred") == "1",
+
+		Projects: values(q["project"]),
+		Accounts: values(q["acct"]),
+		Live:     q.Get("live") == "1",
+		Starred:  q.Get("starred") == "1",
 	}
+}
+
+func values(in []string) (out []string) {
+	for _, v := range in {
+		if v = strings.TrimSpace(v); v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // grouping is the asked-for grouping, or days when the list is in time
@@ -318,47 +355,96 @@ func parseSessionFilter(r *http.Request) config.SessionFilter {
 	}
 }
 
-// with rebuilds the list URL with one parameter changed ("" removes
-// it), so controls compose instead of resetting each other.
-func (sq sessionsQuery) with(key, value string) string {
+// href is the address of the list as it is described. A list that is one
+// workspace and nothing else has the workspace's own address.
+func (sq sessionsQuery) href() string {
 	params := url.Values{}
 	set := func(k, v string) {
 		if v != "" {
 			params.Set(k, v)
 		}
 	}
+	flag := func(k string, on bool) {
+		if on {
+			params.Set(k, "1")
+		}
+	}
 	set("q", sq.Search)
-	set("project", sq.Project)
 	set("provider", sq.Filter.Filter.Provider)
 	set("model", sq.Model)
 	set("after", sq.After)
 	set("before", sq.Before)
 	set("since", sq.Since)
 	set("group", sq.GroupBy)
-	if sq.Starred {
-		params.Set("starred", "1")
-	}
+	flag("live", sq.Live)
+	flag("starred", sq.Starred)
 	if sq.SortBy != string(catalog.SortTime) {
 		set("sort", sq.SortBy)
 	}
 	if sq.Limit != defaultSessionsLimit {
 		params.Set("limit", strconv.Itoa(sq.Limit))
 	}
-	params.Del(key)
-	set(key, value)
+	for _, v := range sq.Accounts {
+		params.Add("acct", v)
+	}
+	if len(sq.Projects) == 1 && len(params) == 0 {
+		return "/project/" + url.PathEscape(sq.Projects[0])
+	}
+	for _, v := range sq.Projects {
+		params.Add("project", v)
+	}
 	if enc := params.Encode(); enc != "" {
 		return "/sessions?" + enc
 	}
 	return "/sessions"
 }
 
+// with is href with one parameter changed ("" removes it), so controls
+// compose instead of resetting each other.
+func (sq sessionsQuery) with(key, value string) string {
+	switch key {
+	case "q":
+		sq.Search = value
+	case "provider":
+		sq.Filter.Filter.Provider = value
+	case "model":
+		sq.Model = value
+	case "since":
+		sq.Since, sq.After, sq.Before = value, "", ""
+	case "group":
+		sq.GroupBy = value
+	case "sort":
+		sq.SortBy = value
+	case "limit":
+		sq.Limit = atoi(value)
+	case "live":
+		sq.Live = value != ""
+	case "starred":
+		sq.Starred = value != ""
+	}
+	return sq.href()
+}
+
+// press is the chosen values after a press on v: only v, or, when it was the
+// only one, none. add is the same press with Shift: v goes in or out and the
+// rest stays.
+func press(chosen []string, v string, add bool) []string {
+	had := slices.Contains(chosen, v)
+	switch {
+	case add && had:
+		return slices.DeleteFunc(slices.Clone(chosen), func(have string) bool { return have == v })
+	case add:
+		return append(slices.Clone(chosen), v)
+	case had && len(chosen) == 1:
+		return nil
+	}
+	return []string{v}
+}
+
 // With and WithoutDates are with() for templates.
 func (sq sessionsQuery) With(key, value string) string { return sq.with(key, value) }
 
-func (sq sessionsQuery) WithoutDates() string {
-	sq.After, sq.Before = "", ""
-	return sq.with("since", "")
-}
+func (sq sessionsQuery) WithoutDates() string { return sq.with("since", "") }
 
 // matchesSearch matches the words a reader can see on the row, or the
 // start of an id they pasted.
@@ -377,37 +463,85 @@ type sessionEntry struct {
 	Project *parser.Project
 }
 
-// collect applies the query. Matches come back whole; the window is cut
-// later so that group totals describe the group, not the window.
-func collect(projects []*parser.Project, sq sessionsQuery, stars map[string]bool) []sessionEntry {
+// facet is a kind of value a person presses on the page.
+type facet int
+
+const (
+	byPlace facet = iota
+	byAccount
+	byLive
+	byStar
+	facets
+)
+
+// candidate is a session that everything typed or picked from a menu lets
+// through, with what each facet says of it. A chip counts the sessions that
+// pass every facet but its own: that is how many rows a press on it shows.
+type candidate struct {
+	sessionEntry
+	ran  []accounts.Account // the newest last
+	pass [facets]bool
+}
+
+func (c candidate) under(but facet) bool {
+	for f, ok := range c.pass {
+		if !ok && facet(f) != but {
+			return false
+		}
+	}
+	return true
+}
+
+func candidates(projects []*parser.Project, sq sessionsQuery, stars map[string]bool, book *accounts.Book, now time.Time) []candidate {
 	owner := make(map[*parser.Session]*parser.Project)
+	inPlace := make(map[*parser.Project]bool)
 	for _, p := range projects {
+		inPlace[p] = len(sq.Projects) == 0 || slices.ContainsFunc(sq.Projects, func(want string) bool { return p.EncodedName == want })
 		for _, s := range p.Sessions {
 			owner[s] = p
 		}
 	}
-	// An exact workspace address means that workspace. The shared name
-	// match is a substring match, which would also bring its namesakes.
-	for _, p := range projects {
-		if sq.Project != "" && p.EncodedName == sq.Project {
-			projects = []*parser.Project{p}
-			sq.Filter.Scope, sq.Filter.ProjectName = catalog.ScopeAll, ""
-			break
+	// A name that is no workspace's address was typed by hand: match it
+	// loosely, as the commands do.
+	for _, want := range sq.Projects {
+		if !slices.ContainsFunc(projects, func(p *parser.Project) bool { return p.EncodedName == want }) {
+			for _, p := range projects {
+				inPlace[p] = inPlace[p] || catalog.ProjectMatchesName(p, want)
+			}
 		}
 	}
-	var out []sessionEntry
-	for _, s := range catalog.ApplySessionQuery(projects, sq.Filter) {
-		p := owner[s]
-		if sq.Starred && !stars[s.ID] {
-			continue
-		}
+	query := sq.Filter
+	query.Scope, query.ProjectName = catalog.ScopeAll, ""
+	var out []candidate
+	for _, s := range catalog.ApplySessionQuery(projects, query) {
+		p, ran := owner[s], book.Of(s)
 		if !matchesSearch(s, sq.Search) {
 			_, name := workspaceName(p)
-			if !strings.Contains(strings.ToLower(name), strings.ToLower(sq.Search)) {
+			low := strings.ToLower(sq.Search)
+			if !strings.Contains(strings.ToLower(name), low) && !slices.ContainsFunc(ran, func(a accounts.Account) bool { return strings.Contains(strings.ToLower(a.Name), low) }) {
 				continue
 			}
 		}
-		out = append(out, sessionEntry{s, p})
+		c := candidate{sessionEntry: sessionEntry{s, p}, ran: ran}
+		c.pass[byPlace] = inPlace[p]
+		c.pass[byAccount] = len(sq.Accounts) == 0 || slices.ContainsFunc(sq.Accounts, func(want string) bool {
+			return slices.ContainsFunc(ran, func(a accounts.Account) bool { return a.Is(want) })
+		})
+		c.pass[byLive] = !sq.Live || s.Live(now)
+		c.pass[byStar] = !sq.Starred || stars[s.ID]
+		out = append(out, c)
+	}
+	return out
+}
+
+// chosen are the rows of the list. They come back whole; the window is cut
+// later so that group totals describe the group, not the window.
+func chosen(all []candidate) []sessionEntry {
+	var out []sessionEntry
+	for _, c := range all {
+		if c.under(facets) {
+			out = append(out, c.sessionEntry)
+		}
 	}
 	return out
 }
@@ -483,6 +617,11 @@ func (l loc) groupKey(e sessionEntry, mode string) (key, parent, label, href str
 		}
 		parent, name := workspaceName(e.Project)
 		return e.Project.EncodedName, parent, name, "/project/" + url.PathEscape(e.Project.EncodedName)
+	case "account":
+		if a, ok := l.book.Last(s); ok {
+			return a.ID, "", a.Name, ""
+		}
+		return "", "", l.T("group.no_account"), ""
 	case "day":
 		if s.EndTime.IsZero() {
 			return "undated", "", l.T("day.undated"), ""
@@ -532,7 +671,8 @@ func handleAPISessionsGlobal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sq := parseSessionsQuery(r)
-	entries := collect(projects, sq, starSet())
+	book := accounts.Load()
+	entries := chosen(candidates(projects, sq, starSet(), book, time.Now()))
 	total := len(entries)
 	if sq.Limit > 0 && total > sq.Limit {
 		entries = entries[:sq.Limit]
@@ -551,6 +691,10 @@ func handleAPISessionsGlobal(w http.ResponseWriter, r *http.Request) {
 		Tokens      int     `json:"tokens"`
 		CostUSD     float64 `json:"cost_usd,omitempty"`
 		Model       string  `json:"model,omitempty"`
+		Account     string  `json:"account,omitempty"`
+		AccountSure bool    `json:"account_sure,omitempty"` // cctrace saw who was charged; else it is the client's word
+		State       string  `json:"state,omitempty"`        // working | asking | done
+		Live        bool    `json:"live"`
 	}
 	resp := make([]sessionResp, 0, len(entries))
 	for _, e := range entries {
@@ -566,6 +710,11 @@ func handleAPISessionsGlobal(w http.ResponseWriter, r *http.Request) {
 			Tokens:    s.Stats.InputTokens + s.Stats.OutputTokens,
 			CostUSD:   s.Stats.AllIn().CostUSD,
 			Model:     s.Model,
+			State:     string(s.State),
+			Live:      s.Live(time.Now()),
+		}
+		if a, ok := book.Last(s); ok {
+			item.Account, item.AccountSure = a.Name, a.Sure
 		}
 		if e.Project != nil {
 			item.Project = e.Project.EncodedName
@@ -583,7 +732,7 @@ func handleLibraryState(w http.ResponseWriter, r *http.Request) {
 	done, total := parser.ScanProgress()
 	out := map[string]any{"ready": s != nil, "scanned": done, "to_scan": total}
 	if s != nil {
-		out["version"] = s.version
+		out["version"] = s.stamp(time.Now())
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, out)

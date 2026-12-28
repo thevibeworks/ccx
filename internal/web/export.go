@@ -27,10 +27,10 @@ func ExportPage(w io.Writer, s *parser.Session, project string, opts ExportOptio
 }
 
 func exportHTML(w io.Writer, l loc, project string, s *parser.Session, opts ExportOptions) error {
+	l.book = nil // a file never names an account
 	run := buildRun(s, project)
 	run.leaveOut(!opts.Thinking, !opts.Agents)
 	sp := l.sessionFrame(project, s)
-	sp.Live = false
 	l.fillSession(&sp, run, renderer{loc: l, run: run, inline: true, answers: opts.Answers})
 	sp.AnswersOnly = opts.Answers
 	if counts := redact.Marks(string(sp.Body)); len(counts) > 0 {

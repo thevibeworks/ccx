@@ -112,6 +112,7 @@ func routes() *http.ServeMux {
 		"/sessions":  handleSessionsPage,
 		"/project/":  handleProject,
 		"/session/":  handleSession,
+		"/s/":        handleShort,
 		"/settings":  handleSettings,
 		"/memory":    handleMemory,
 		"/search":    handleSearchPage,
@@ -126,6 +127,7 @@ func routes() *http.ServeMux {
 		"/api/session/":  handleAPISession,
 		"/api/related/":  handleAPIRelated,
 		"/api/stats":     handleAPIStats,
+		"/api/about":     handleAbout,
 		"/api/settings":  handleAPISettings,
 		"/api/export/":   handleAPIExport,
 		"/api/search":    handleAPISearch,
@@ -144,6 +146,7 @@ func routes() *http.ServeMux {
 		"/api/locate/":  handleLocate,
 		"/api/tail/":    handleTail,
 		"/api/details/": handleDetails,
+		"/api/status/":  handleStatus,
 	} {
 		mux.HandleFunc(path, h)
 	}

@@ -448,7 +448,7 @@ func TestCost_UnpricedIsNeverShownAsFree(t *testing.T) {
 		{parser.SessionStats{InputTokens: 10, CostUSD: 1.5}, "$1.50"},
 	}
 	for _, c := range cases {
-		text, tip := l.costText(c.s)
+		text, tip := l.costText(c.s, "")
 		if text != c.want || (strings.ContainsAny(c.want, "+u") && tip == "") {
 			t.Errorf("costText(%+v) = %q (%q), want %q with a reason when it is not whole", c.s, text, tip, c.want)
 		}

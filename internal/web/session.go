@@ -10,11 +10,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/thevibeworks/ccx/internal/accounts"
 	"github.com/thevibeworks/ccx/internal/db"
 	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/redact"
@@ -36,7 +38,7 @@ type sessionPage struct {
 	WsParent    string
 	WsHref      string
 	Provider    string
-	Live        bool
+	Status      status
 	Starred     bool
 	Size        string
 	Target      string // element id to land on
@@ -53,6 +55,29 @@ type sessionPage struct {
 }
 
 type fact struct{ Label, Value, Tip, Href string }
+
+// status stands beside the title: what goes on in the session, and how long
+// its prompt stays in the cache.
+type status struct {
+	standing
+	Cache promptCache
+}
+
+func (l loc) status(s *parser.Session) status {
+	now := time.Now()
+	return status{l.standing(s, now), l.cacheOf(s, now)}
+}
+
+// lives reports whether the workspace in an address is the session's own.
+// Before the first scan is done only the folder can say.
+func lives(project string, s *parser.Session) bool {
+	snap := lib.known()
+	if snap == nil {
+		return true
+	}
+	p := snap.project(project)
+	return p != nil && slices.ContainsFunc(p.Sessions, func(have *parser.Session) bool { return have.ID == s.ID })
+}
 
 // splitSessionPath reads "/<prefix>/<project>/<session>[/<rest>]".
 func splitSessionPath(r *http.Request, prefix string) (project, id, rest string, ok bool) {
@@ -92,17 +117,15 @@ func handleSession(w http.ResponseWriter, r *http.Request) {
 		renderNotFoundPage(w, r, "session", "")
 		return
 	}
+	q := r.URL.Query()
 	s, err := findSession(project, id)
-	if err != nil || s == nil {
-		short := id
-		if len(short) > 12 {
-			short = short[:12] + "…"
-		}
-		renderNotFoundPage(w, r, "session", locFrom(r).T("notfound.session_in", short, project))
+	if err != nil || s == nil || s.ID != id || !lives(project, s) {
+		// Not the whole address: the start of an id, or a workspace the
+		// session is not in. It names a session or it does not; what it
+		// must never do is open another one.
+		openSession(w, r, project, id, q)
 		return
 	}
-
-	q := r.URL.Query()
 	p := newPage(r, "", "")
 	p.Class = "reader"
 	sp := p.sessionFrame(project, s)
@@ -142,7 +165,7 @@ func (l loc) sessionFrame(project string, s *parser.Session) sessionPage {
 		Short:    s.ID,
 		Title:    oneLine(s.Label()),
 		Provider: providerDisplayName(s.Provider),
-		Live:     time.Since(s.EndTime) < liveWindow,
+		Status:   status{standing: l.standing(s, time.Now())},
 		WsHref:   "/project/" + url.PathEscape(project),
 		Resume:   parser.ResumeCommand(s.Provider, s.CWD, s.ID),
 	}
@@ -184,16 +207,21 @@ func (l loc) fillSession(sp *sessionPage, run *run, rd renderer) {
 	if n := len(run.Turns); n > 0 {
 		sp.Last = run.Turns[n-1].Key
 	}
-	sp.Facts = l.facts(run)
+	sp.Facts = l.facts(run, rd.inline)
+	if !rd.inline {
+		sp.Status = l.status(s) // a file does not know what goes on now
+	}
 	if title := oneLine(s.Label()); title != "" {
 		sp.Title = title
 	}
 }
 
 // facts is the line under the title: where, with what, how long, how
-// much. A value nobody recorded is left out.
-func (l loc) facts(run *run) []fact {
-	s, st := run.Session, run.Trace.Stats
+// much. A value nobody recorded is left out, and so is what is not in the
+// session itself when the page goes into a file: whose account it was, and
+// the title of another session, which nobody has redacted.
+func (l loc) facts(run *run, file bool) []fact {
+	s := run.Session
 	var out []fact
 	add := func(f fact) {
 		if f.Value != "" {
@@ -201,9 +229,15 @@ func (l loc) facts(run *run) []fact {
 		}
 	}
 	add(fact{Value: l.spanText(s.StartTime, s.EndTime)})
-	add(fact{Value: shortModel(s.Model), Tip: s.Model})
+	if parent := parentOf(s); !file && parent.Session != nil {
+		add(fact{Value: l.T("sessions.helper_of", clip(oneLine(parent.Session.Label()), 60)), Href: sessionURL(parent.Project, parent.Session)})
+	}
+	add(fact{Value: shortModel(s.Model), Tip: tip(l.T("col.model"), "", row{providerDisplayName(s.Provider), s.Model, ""})})
+	if a, ok := l.book.Last(s); ok && !file {
+		add(fact{Value: claimed(a), Tip: l.accountTip(a), Href: "/sessions?acct=" + url.QueryEscape(a.Name)})
+	}
 	if s.GitBranch != "" && s.GitBranch != "HEAD" {
-		add(fact{Value: s.GitBranch, Tip: l.T("fact.branch")})
+		add(fact{Value: s.GitBranch, Tip: tip(l.T("details.branch"), s.GitBranch)})
 	}
 	asks, active := 0, time.Duration(0)
 	for _, t := range run.Turns {
@@ -214,15 +248,37 @@ func (l loc) facts(run *run) []fact {
 	}
 	add(fact{Value: l.n("fact.ask", asks)})
 	if active >= time.Second {
-		add(fact{Value: formatDuration(active.Seconds()), Tip: l.T("fact.active_tip")})
+		add(fact{Value: formatDuration(active.Seconds()), Tip: l.activeTip(active)})
 	}
 	if n := len(run.edits()); n > 0 {
 		add(fact{Value: l.n("fact.file_edited", n)})
 	}
-	cost, tip := l.costText(run.Session.Stats)
-	add(fact{Value: cost, Tip: tip})
-	_ = st
+	cost, costTip := l.costText(run.Session.Stats, s.Model)
+	add(fact{Value: cost, Tip: costTip})
 	return out
+}
+
+func (l loc) activeTip(active time.Duration) string {
+	return tip(l.T("details.active"), formatDuration(active.Seconds()), row{l.T("tip.pauses"), l.T("tip.at_most", formatDuration(gapCap.Seconds())), ""})
+}
+
+// claimed marks an account that only the client named with a question mark.
+func claimed(a accounts.Account) string {
+	if a.Sure {
+		return a.Name
+	}
+	return a.Name + "?"
+}
+
+// parentOf is the session that started this one as a helper, when it is one
+// ccx knows.
+func parentOf(s *parser.Session) (parent sessionEntry) {
+	if snap := lib.known(); s.ParentID != "" && snap != nil {
+		if found := snap.lookup("", s.ParentID); len(found) == 1 {
+			return found[0]
+		}
+	}
+	return parent
 }
 
 // eachCall visits every call in the run, the agents' included, with the
@@ -490,15 +546,27 @@ func handleTail(w http.ResponseWriter, r *http.Request) {
 		last = t.Key
 	}
 	facts := []string{}
-	for _, f := range l.facts(run) {
+	for _, f := range l.facts(run, false) {
 		facts = append(facts, f.Value)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{
 		"body": body.String(), "outline": outline.String(), "tape": tape.String(),
 		"last": last, "steps": steps, "facts": facts, "title": oneLine(run.Session.Label()),
-		"live": time.Since(run.Session.EndTime) < liveWindow,
+		"status": l.statusHTML(run.Session),
 	})
+}
+
+// GET /api/status/<project>/<session>: the line beside the title. A session
+// that stops being live writes nothing, so the page asks now and then.
+func handleStatus(w http.ResponseWriter, r *http.Request) {
+	if run, _, ok := runFor(w, r, "/api/status/"); ok {
+		writeFragment(w, locFrom(r).statusHTML(run.Session))
+	}
+}
+
+func (l loc) statusHTML(s *parser.Session) string {
+	return string(page{loc: l}.StatusHTML(l.status(s)))
 }
 
 // --- The details panel ---
@@ -566,6 +634,9 @@ func (l loc) details(run *run) detailsView {
 	}
 	sort.Strings(names)
 	add(&v.Facts, "details.model", strings.Join(names, ", "), "")
+	for _, a := range l.book.Of(s) {
+		add(&v.Facts, "col.account", claimed(a), l.accountTip(a))
+	}
 	add(&v.Facts, "details.directory", tildePath(s.CWD), s.CWD)
 	add(&v.Facts, "details.branch", s.GitBranch, "")
 	add(&v.Facts, "details.when", l.spanText(s.StartTime, s.EndTime), "")
@@ -574,7 +645,7 @@ func (l loc) details(run *run) detailsView {
 		active += t.Active
 	}
 	if active > 0 {
-		add(&v.Facts, "details.active", formatDuration(active.Seconds()), l.T("fact.active_tip"))
+		add(&v.Facts, "details.active", formatDuration(active.Seconds()), l.activeTip(active))
 	}
 	add(&v.Facts, "details.stops", itoa(st.Interrupts), "")
 	add(&v.Facts, "details.denials", itoa(st.Denials), "")
@@ -582,12 +653,13 @@ func (l loc) details(run *run) detailsView {
 	add(&v.Facts, "details.session", s.ID, "")
 
 	used := s.Stats.AllIn()
-	cost, tip := l.costText(run.Session.Stats)
-	add(&v.Tokens, "details.cost", cost, tip)
-	add(&v.Tokens, "details.input", tokenText(used.InputTokens), l.T("details.input_tip"))
+	cost, costTip := l.costText(run.Session.Stats, s.Model)
+	add(&v.Tokens, "details.cost", cost, costTip)
+	add(&v.Tokens, "details.input", tokenText(used.InputTokens), "")
 	add(&v.Tokens, "details.cache_read", tokenText(used.CacheReadTokens), "")
 	add(&v.Tokens, "details.cache_write", tokenText(used.CacheCreateTokens), "")
 	add(&v.Tokens, "details.output", tokenText(used.OutputTokens), "")
+	add(&v.Tokens, "details.next_prompt", tokenText(l.cacheOf(s, time.Now()).Tokens), "")
 	if used.UnpricedTokens > 0 {
 		v.NoPrice = l.T("details.no_price", formatTokens(used.UnpricedTokens), s.Model)
 	}

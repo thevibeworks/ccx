@@ -1,10 +1,10 @@
 {{define "session-bar"}}{{$p := .}}{{with .Data}}<header class="bar">
 {{template "mark" $p}}
 <button type="button" class="btn icon only-narrow" data-act="outline" aria-label="{{$p.T "session.outline"}}">&#9776;</button>
-<div class="crumbs">{{if $p.Export}}<span class="crumb">{{.Workspace}}</span>{{else}}<a class="crumb" href="{{.WsHref}}" title="{{if .WsParent}}{{.WsParent}}/{{end}}{{.Workspace}}">{{.Workspace}}</a>{{end}}<span class="crumb-title" id="crumb-title">{{.Title}}</span><span class="live-word" id="live"{{if not .Live}} hidden{{end}}><i class="cursor-cell"></i>{{$p.T "sessions.live"}}</span></div>
-{{if not .AnswersOnly}}<span class="seg" id="read-seg" role="group" aria-label="{{$p.T "read.label"}}"><button type="button" data-read="all">{{$p.T "read.all"}}</button><button type="button" data-read="answers" title="b">{{$p.T "read.answers"}}</button></span>{{end}}
+<div class="crumbs">{{if $p.Export}}<span class="crumb">{{.Workspace}}</span>{{else}}<a class="crumb" href="{{.WsHref}}" title="{{if .WsParent}}{{.WsParent}}/{{end}}{{.Workspace}}">{{.Workspace}}</a>{{end}}<span class="crumb-title" id="crumb-title">{{.Title}}</span>{{if not $p.Export}}<span id="status">{{template "standing" .Status}}</span>{{end}}</div>
+{{if not .AnswersOnly}}<span class="seg" id="read-seg" role="group" aria-label="{{$p.T "read.label"}}"><button type="button" data-read="all">{{$p.T "read.all"}}</button><button type="button" data-read="answers" title="{{$p.T "read.answers"}}  b">{{$p.T "read.answers"}}</button></span>{{end}}
 {{if not $p.Export}}<form class="barfind" id="find-form" role="search"><input type="search" id="find" value="{{.Find}}" placeholder="{{$p.T "find.placeholder"}}" aria-label="{{$p.T "find.placeholder"}}" autocomplete="off"></form>
-<button type="button" class="btn" data-act="details" aria-expanded="false" title="i">{{$p.T "details.open"}}</button>{{end}}
+<button type="button" class="btn" data-act="details" aria-expanded="false" title="{{$p.T "details.open"}}  i">{{$p.T "details.open"}}</button>{{end}}
 <div class="menu-wrap"><button type="button" class="btn icon" data-menu="menu" aria-expanded="false" aria-label="{{$p.T "nav.more"}}">&#8943;</button>
 <div class="menu" id="menu" hidden>
 {{if not $p.Export}}<button type="button" class="menu-item" data-star="{{.ID}}" data-project="{{.Project}}" aria-pressed="{{.Starred}}"><span class="off">{{$p.T "sessions.star"}}</span><span class="on">{{$p.T "sessions.unstar"}}</span> <kbd>s</kbd></button>
@@ -14,6 +14,14 @@
 <hr><p class="menu-label">{{$p.T "menu.export"}}</p><div class="menu-grid">{{range .Exports}}<a href="{{.Href}}" download>{{.Label}}</a>{{end}}</div><hr>{{end}}
 {{template "menu-common" $p}}</div></div>
 </header>{{end}}{{end}}
+
+{{define "standing"}}{{if .Word}}<span class="live-word" title="{{.Tip}}"><i class="{{if .Asking}}key on asking{{else}}cursor-cell{{end}}"></i>{{.Word}}{{if .Since}} <b class="num" data-since="{{.Since}}"></b>{{end}}</span>{{end}}{{end}}
+
+{{define "status"}}{{$p := .}}{{with .Data}}{{template "standing" .}}{{if .Cache.Until}}<span class="cache-word" title="{{.Cache.Tip}}">{{$p.T "cache.word"}} <b class="num" data-until="{{.Cache.Until}}"></b></span>{{end}}{{end}}{{end}}
+
+{{define "grip"}}<div class="grip" data-grip="{{.Pane}}" role="separator" aria-orientation="vertical" tabindex="0" aria-label="{{.Label}}" title="{{.Label}}&#10;---&#10;&gt; {{.Hint}}"></div>{{end}}
+
+{{define "jumps"}}<nav id="jumps" aria-label="{{.T "jump.label"}}">{{range .Jumps}}<button type="button" class="jump" data-jump="{{.Act}}" title="{{.Label}}  {{.Key}}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="{{.Icon}}"/></svg><span class="jl">{{.Label}}</span><span class="jn num"></span><kbd>{{.Key}}</kbd></button>{{end}}</nav>{{end}}
 
 {{define "session-open"}}{{template "open" .}}{{template "session-bar" .}}
 {{$p := .}}{{with .Data}}<div id="wait" class="wait"><h1>{{.Title}}</h1><p>{{$p.T "session.reading" .Size}}</p><div class="bones">{{range $i, $_ := $p.Bones}}<i></i>{{end}}</div></div>{{end}}
@@ -25,19 +33,23 @@
 {{.Tape}}
 <div class="cols reading-cols">
 <nav class="side" id="outline" aria-label="{{$p.T "session.outline"}}"><div id="hits" hidden></div><div id="toc">{{.Outline}}</div></nav>
-<main id="reading" tabindex="-1"><div class="measure">
-<div class="title"><h1 id="title">{{.Title}}</h1><p class="facts" id="facts">{{range .Facts}}<span{{if .Tip}} title="{{.Tip}}"{{end}}>{{.Value}}</span>{{end}}</p></div>
+{{template "grip" ($p.Grip "outline")}}
+<div class="read"><main id="reading" tabindex="-1"><div class="measure">
+<div class="title"><h1 id="title">{{.Title}}</h1><p class="facts" id="facts">{{range .Facts}}{{if and .Href (not $p.Export)}}<a href="{{.Href}}"{{if .Tip}} title="{{.Tip}}"{{end}}>{{.Value}}</a>{{else}}<span{{if .Tip}} title="{{.Tip}}"{{end}}>{{.Value}}</span>{{end}}{{end}}</p></div>
 <div id="turns">{{.Body}}</div>
-{{if and .Resume (not .Live) (not $p.Export) .HasNav}}<div class="go-on"><p>{{$p.T "session.go_on"}}</p><p class="cmdline"><code>{{.Resume}}</code><button type="button" class="btn" data-copy="{{.Resume}}">{{$p.T "common.copy"}}</button></p></div>{{end}}
+{{if and .Resume (not .Status.Word) (not $p.Export) .HasNav}}<div class="go-on"><p>{{$p.T "session.go_on"}}</p><p class="cmdline"><code>{{.Resume}}</code><button type="button" class="btn" data-copy="{{.Resume}}">{{$p.T "common.copy"}}</button></p></div>{{end}}
 {{if not .HasNav}}<div class="blank"><h1>{{$p.T "session.empty"}}</h1></div>{{end}}
 </div></main>
+{{if .HasNav}}{{template "jumps" $p}}{{end}}</div>
+{{if not $p.Export}}{{template "grip" ($p.Grip "details")}}{{end}}
 <aside id="evidence" aria-label="{{$p.T "details.open"}}" hidden></aside>
 </div>
 <button type="button" id="new-turns" hidden></button>{{end}}{{end}}
 
 {{define "session-body"}}<style>#wait{display:none}</style>
 {{template "session-main" .}}{{with .Data}}
-<script type="application/json" id="session">{"project":{{.Project}},"id":{{.ID}},"live":{{.Live}},"target":{{.Target}},"find":{{.Find}},"last":{{.Last}},"openWork":{{.OpenWork}}}</script>{{end}}
+<script type="application/json" id="session">{"project":{{.Project}},"id":{{.ID}},"live":{{ne .Status.Word ""}},"target":{{.Target}},"find":{{.Find}},"last":{{.Last}},"openWork":{{.OpenWork}}}</script>
+<template id="status-now">{{$.StatusHTML .Status}}</template>{{end}}
 {{template "close" .}}{{end}}
 
 {{define "export.html"}}{{template "open" .}}{{template "session-bar" .}}{{template "session-main" .}}{{template "close" .}}{{end}}

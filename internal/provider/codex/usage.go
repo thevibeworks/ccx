@@ -1,6 +1,10 @@
 package codex
 
-import "github.com/thevibeworks/ccx/internal/parser"
+import (
+	"time"
+
+	"github.com/thevibeworks/ccx/internal/parser"
+)
 
 // usageMeter turns the running totals of a rollout back into requests, and
 // prices each. Codex writes one token_count event per request.
@@ -8,18 +12,21 @@ type usageMeter struct {
 	seen     tokenUsageTotals
 	cost     float64
 	unpriced int // tokens of models without a price
+	speed    string
 	models   parser.ModelUses
+	spent    parser.Spending
 }
 
 // read returns what was used since the last event, priced as model's. total
 // is the thread's own (see ownUsage), last the request the event is about.
-func (m *usageMeter) read(total tokenUsageTotals, last *tokenUsageTotals, model string) parser.MessageUsage {
+func (m *usageMeter) read(total tokenUsageTotals, last *tokenUsageTotals, model string, at time.Time) parser.MessageUsage {
 	input := clampNonNegative(total.InputTokens - m.seen.InputTokens)
 	cached := clampNonNegative(total.CachedInputTokens - m.seen.CachedInputTokens)
 	used := parser.MessageUsage{
 		InputTokens:     clampNonNegative(input - cached),
 		OutputTokens:    clampNonNegative(total.OutputTokens - m.seen.OutputTokens),
 		CacheReadTokens: cached,
+		Speed:           m.speed,
 		ReasoningTokens: clampNonNegative(total.ReasoningOutputTokens - m.seen.ReasoningOutputTokens),
 	}
 	// Use max() as the new floor so a running-total regression doesn't
@@ -38,6 +45,7 @@ func (m *usageMeter) read(total tokenUsageTotals, last *tokenUsageTotals, model 
 	}
 	parser.PriceRequest(&used, model, length)
 	m.cost += used.CostUSD
+	m.spent.Add(at, used.CostUSD)
 	if !used.Priced {
 		m.unpriced += used.Total()
 	}

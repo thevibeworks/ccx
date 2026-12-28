@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}}</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231b1e24'/%3E%3Cpath fill='%23f0862b' d='M5 5h4v22H5z'/%3E%3Cpath fill='%23eeece6' d='M11 23h4v4h-4zM17 15h4v12h-4zM23 7h4v20h-4z'/%3E%3C/svg%3E">
-<script>try{var t=localStorage.getItem('ccx-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);else if(t==='system')document.documentElement.removeAttribute('data-theme');if(localStorage.getItem('ccx-outline')==='closed')document.documentElement.classList.add('outline-closed');if(localStorage.getItem('ccx-read')==='answers')document.documentElement.classList.add('answers')}catch(e){}</script>
+<script>try{var t=localStorage.getItem('ccx-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);else if(t==='system')document.documentElement.removeAttribute('data-theme');if(localStorage.getItem('ccx-outline')==='closed')document.documentElement.classList.add('outline-closed');if(localStorage.getItem('ccx-read')==='answers')document.documentElement.classList.add('answers');['outline','details'].forEach(function(p){var w=parseInt(localStorage.getItem('ccx-pane-'+p),10);if(w>0)document.documentElement.style.setProperty('--w-'+p,w+'px')})}catch(e){}</script>
 {{if .Export}}<style>{{.InlineCSS}}</style>{{else}}<link rel="preload" as="font" type="font/woff2" href="/static/fonts/sans.woff2?v=1" crossorigin><link rel="preload" as="font" type="font/woff2" href="/static/fonts/mono.woff2?v=1" crossorigin>{{range .CSS}}<link rel="stylesheet" href="{{.}}">{{end}}{{end}}
 </head>
 <body{{if .Class}} class="{{.Class}}"{{end}}>{{end}}
@@ -23,12 +23,14 @@
 {{if not .Export}}<label class="menu-row"><span>{{.T "nav.language"}}</span><select id="lang-switch">{{$code := .Code}}{{range .Languages}}<option value="{{.Code}}"{{if eq .Code $code}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>{{end}}
 {{if not .Export}}<a class="menu-item" href="/settings">{{.T "nav.settings"}}</a>{{end}}
 <button type="button" class="menu-item" data-act="keys">{{.T "nav.keys"}} <kbd>?</kbd></button>
-<a class="menu-item" href="https://github.com/thevibeworks/ccx" target="_blank" rel="noopener noreferrer">GitHub</a>{{end}}
+<a class="menu-item" href="https://github.com/thevibeworks/ccx" target="_blank" rel="noopener noreferrer">GitHub</a>
+{{if not .Export}}{{with .Server}}<p class="menu-label num" title="{{.Tip}}">{{.Name}}</p>{{end}}{{end}}{{end}}
 
 {{define "bar"}}<header class="bar">
 {{template "mark" .}}
 {{template "tabs" .}}
-<form class="barfind" action="/search" role="search">{{if eq .Active "search"}}<input type="search" name="q" id="q" value="{{.Data}}" placeholder="{{.T "search.placeholder"}}" aria-label="{{.T "nav.search_all"}}" autocomplete="off" autofocus>{{else}}<input type="search" name="q" id="global-search" placeholder="{{.T "nav.search_all"}}" aria-label="{{.T "nav.search_all"}}">{{end}}</form>
+{{if eq .Active "sessions"}}{{template "accounts" .}}{{end}}
+<form class="barfind" action="/search" role="search">{{if eq .Active "sessions"}}<input type="search" name="q" id="filter" value="{{.Data.Query.Search}}" placeholder="{{.T "sessions.filter"}}" aria-label="{{.T "sessions.filter"}}" title="{{.T "sessions.filter_tip"}}" autocomplete="off">{{else if eq .Active "search"}}<input type="search" name="q" id="q" value="{{.Data}}" placeholder="{{.T "search.placeholder"}}" aria-label="{{.T "nav.search_all"}}" autocomplete="off" autofocus>{{else}}<input type="search" name="q" id="global-search" placeholder="{{.T "nav.search_all"}}" aria-label="{{.T "nav.search_all"}}">{{end}}</form>
 <div class="menu-wrap"><button type="button" class="btn icon" data-menu="menu" aria-expanded="false" aria-label="{{.T "nav.more"}}">&#8943;</button>
 <div class="menu" id="menu" hidden>{{template "menu-common" .}}</div></div>
 </header>{{end}}

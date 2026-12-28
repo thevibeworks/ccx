@@ -70,7 +70,7 @@ async function toggleStar(b) {
       body: JSON.stringify({ action: on ? 'add' : 'remove', type: 'session', target_id: id, project_id: b.dataset.project || '' }) });
     if (!r.ok) throw new Error(await r.text());
     $$('[data-star="' + CSS.escape(id) + '"]').forEach(x => x.setAttribute('aria-pressed', String(on)));
-    const n = $('#star-count'); if (n) n.textContent = Math.max(0, +n.textContent + (on ? 1 : -1));
+    const n = $('#filters .chip[data-key="starred"] .n'); if (n) n.textContent = Math.max(0, +n.textContent.replace(/\D/g, '') + (on ? 1 : -1));
     if (!row) toast(t(on ? 'starred' : 'unstarred'));
   } catch (e) { toast(String(e.message || e)); }
 }
@@ -130,65 +130,245 @@ document.addEventListener('keydown', e => {
 });
 const focusOn = s => () => { const n = $(s); if (!n) return false; n.focus(); n.select(); };
 
-/* --- Lists that narrow as you type (workspaces, documents) --- */
+/* --- The tip: a name with its figure, a few rows, what a press does.
+   The language is described in web/tips.go; cctrace draws the same one. A
+   title= is folded into it on the first hover, so the browser's own never
+   shows, and it is there for a reader without the script. --- */
+const tipBox = el('div', 'tip'); document.body.append(tipBox);
+let tipFor = null, tipTimer;
+function drawTip(text) {
+  tipBox.textContent = '';
+  let list = null;
+  text.split('\n').forEach((line, i) => {
+    const kv = i && /^([^:]{1,26}): (\S.*)$/.exec(line);
+    if (kv) {
+      if (!list) { list = el('div', 'tip-rows'); tipBox.append(list); }
+      const [value, more] = kv[2].split('\t');
+      list.append(el('span', '', kv[1]), el('span', '', value), el('span', '', more || ''));
+      return;
+    }
+    list = null;
+    if (line === '---') tipBox.append(el('div', 'tip-sep'));
+    else if (line.startsWith('> ')) tipBox.append(el('div', 'tip-hint', line.slice(2)));
+    else if (!i) {
+      const [name, figure] = line.split('\t'), head = el('div', 'tip-head');
+      head.append(el('span', '', name)); if (figure) head.append(el('b', '', figure));
+      tipBox.append(head);
+    } else tipBox.append(el('div', 'tip-text', line));
+  });
+}
+function showTip(n) {
+  drawTip(n.dataset.tip); tipBox.classList.add('on');
+  tipBox.style.left = tipBox.style.top = '0px';
+  const r = n.getBoundingClientRect(), w = tipBox.offsetWidth, h = tipBox.offsetHeight;
+  // Beside the outline and not under the row, which would cover the next ones.
+  const side = n.closest('.side');
+  let x = side ? side.getBoundingClientRect().right + 8 : r.left, y = side ? r.top : r.bottom + 6;
+  if (y + h > innerHeight - 8) y = Math.max(8, side ? innerHeight - h - 8 : r.top - h - 6);
+  tipBox.style.left = Math.max(8, Math.min(x, innerWidth - w - 12)) + 'px';
+  tipBox.style.top = y + 'px';
+}
+function hideTip() { clearTimeout(tipTimer); tipFor = null; tipBox.classList.remove('on'); }
+// A row of a list is one link laid over its cells, so the pointer is never on
+// a cell itself: look through the link.
+function underPointer(e) {
+  const tips = '[data-tip], [title]', n = e.target.closest && e.target.closest(tips);
+  if (n || !e.target.classList || !e.target.classList.contains('what')) return n;
+  const below = document.elementsFromPoint(e.clientX, e.clientY).find(x => x !== e.target && x.closest('.row ' + tips.replace(', ', ', .row ')));
+  return below ? below.closest(tips) : null;
+}
+let tipFrame = 0;
+document.addEventListener('pointermove', e => {
+  if (tipFrame || e.pointerType === 'touch') return;
+  tipFrame = requestAnimationFrame(() => { tipFrame = 0; aimTip(underPointer(e)); });
+});
+function aimTip(n) {
+  if (n && n.hasAttribute('title')) {
+    n.dataset.tip = n.getAttribute('title'); n.removeAttribute('title');
+    if (!n.textContent.trim() && !n.hasAttribute('aria-label')) n.setAttribute('aria-label', n.dataset.tip.split(/[\t\n]/)[0]);
+  }
+  if (n === tipFor) return;
+  hideTip(); tipFor = n;
+  if (n && n.dataset.tip) tipTimer = setTimeout(() => { if (n.isConnected) showTip(n); }, 400);
+}
+document.addEventListener('scroll', hideTip, true);
+document.addEventListener('click', hideTip, true);
+document.addEventListener('keydown', hideTip, true);
+document.addEventListener('mouseleave', hideTip);
+
+/* --- Hover belongs to the pointer ---
+   Scrolling moves text under a still pointer. What a hover reveals would then
+   hop from block to block and look as if it followed the reader, so it waits
+   until the pointer itself has moved. */
+let pointer = '';
+document.addEventListener('pointermove', e => {
+  const now = e.clientX + ',' + e.clientY;
+  if (now !== pointer) { pointer = now; document.body.classList.add('pointing'); }
+});
+document.addEventListener('scroll', () => document.body.classList.remove('pointing'), true);
+
+/* --- A strip: one row of values that scrolls sideways --- */
+function stripEdges(n) {
+  n.classList.toggle('more-l', n.scrollLeft > 2);
+  n.classList.toggle('more-r', n.scrollLeft + n.clientWidth < n.scrollWidth - 2);
+}
+function wireStrip(n, left) {
+  n.addEventListener('scroll', () => stripEdges(n), { passive: true });
+  n.addEventListener('wheel', e => {
+    if (n.scrollWidth <= n.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    e.preventDefault(); n.scrollLeft += e.deltaY;
+  }, { passive: false });
+  n.addEventListener('keydown', e => {
+    const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!d) return;
+    const all = $$('.chip', n), next = all[all.indexOf(document.activeElement) + d];
+    e.preventDefault(); e.stopPropagation(); if (next) next.focus();
+  });
+  new ResizeObserver(() => stripEdges(n)).observe(n);
+  // It stays where it was; only a chosen value out of sight moves it.
+  if (left != null) n.scrollLeft = left;
+  const on = $('[aria-current]:not(:first-child)', n);
+  if (on) {
+    const a = on.getBoundingClientRect(), b = n.getBoundingClientRect();
+    if (a.left < b.left + 24) n.scrollLeft -= b.left + 60 - a.left;
+    else if (a.right > b.right - 24) n.scrollLeft += a.right - b.right + 60;
+  }
+  stripEdges(n);
+}
+
+/* --- Panes: their width is the reader's ---
+   Drag the edge, or focus it and use the arrow keys; a double-click gives the
+   width back. CSS caps every pane, so the text keeps a width to be read at. */
+const panes = { outline: { min: 180, max: 640, side: 1 }, details: { min: 280, max: 960, side: -1 } };
+const paneOf = g => panes[g.dataset.grip].side > 0 ? g.previousElementSibling : g.nextElementSibling;
+function setPane(id, px) {
+  const p = panes[id];
+  if (px == null) { root.style.removeProperty('--w-' + id); try { localStorage.removeItem('ccx-pane-' + id); } catch { /* private mode */ } return; }
+  px = Math.round(Math.max(p.min, Math.min(p.max, px)));
+  root.style.setProperty('--w-' + id, px + 'px'); store.set('ccx-pane-' + id, px);
+}
+for (const g of $$('.grip')) {
+  const id = g.dataset.grip, side = panes[id].side;
+  g.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    e.preventDefault(); g.focus(); g.setPointerCapture(e.pointerId); hideTip();
+    const from = e.clientX, width = paneOf(g).offsetWidth;
+    document.body.classList.add('resizing');
+    const move = ev => setPane(id, width + (ev.clientX - from) * side);
+    const done = () => { g.removeEventListener('pointermove', move); document.body.classList.remove('resizing'); dispatchEvent(new Event('resize')); };
+    g.addEventListener('pointermove', move);
+    g.addEventListener('lostpointercapture', done, { once: true });
+  });
+  g.addEventListener('dblclick', () => { setPane(id, null); dispatchEvent(new Event('resize')); });
+  g.addEventListener('keydown', e => {
+    const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!d) return;
+    e.preventDefault(); e.stopPropagation();
+    setPane(id, paneOf(g).offsetWidth + d * side * (e.shiftKey ? 64 : 16));
+  });
+}
+
+/* --- Clocks: since a call began, until the cache is gone --- */
+const span = s => s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's' : Math.floor(s / 3600) + 'h ' + String(Math.floor(s / 60) % 60).padStart(2, '0') + 'm';
+function tick() {
+  const now = Math.floor(Date.now() / 1000);
+  $$('[data-since]').forEach(n => { n.textContent = span(Math.max(0, now - n.dataset.since)); });
+  $$('[data-until]').forEach(n => {
+    const left = n.dataset.until - now;
+    if (left <= 0) { n.parentElement.remove(); return; } // gone from the cache, gone from the page
+    n.textContent = span(left); n.parentElement.classList.toggle('soon', left < 300);
+  });
+}
+tick(); setInterval(tick, 1000);
+
+/* --- Lists that narrow as you type (documents) --- */
 const wsFilter = $('#ws-filter');
 if (wsFilter) wsFilter.oninput = () => {
   const q = wsFilter.value.trim().toLowerCase();
-  for (const li of $$('#workspaces li, .doc-group li')) {
+  for (const li of $$('.doc-group li')) {
     const a = $('a', li);
-    li.hidden = !!q && !(a.textContent + ' ' + a.title).toLowerCase().includes(q);
+    li.hidden = !!q && !(a.textContent + ' ' + (a.dataset.tip || a.title)).toLowerCase().includes(q); // a tip that was shown is no title any more
   }
   $$('.doc-group').forEach(g => { g.hidden = !$('li:not([hidden])', g); });
 };
 
-/* --- The session list --- */
-const library = $('#library'), rows = $('#rows');
-if (rows) {
-  let version = library.dataset.version, busy = 0;
-  const partURL = () => { const u = new URL(location.href); u.searchParams.set('part', 'rows'); return u; };
+/* --- The session list ---
+   A filter is a link, so it works in a new tab and without this script. Here
+   a press fetches the parts of the page that depend on it and swaps them in:
+   the accounts, the filters and the rows. The URL is the state. */
+const library = $('#library');
+if (library) {
+  const filter = $('#filter'), parts = ['#accts', '#filters', '#rows'];
+  let version = library.dataset.version, busy = 0, timer;
+  const wire = left => {
+    $$('.strip').forEach(n => wireStrip(n, left && left[n.id]));
+    $$('select[data-go]').forEach(n => { n.onchange = () => go(n.value); });
+  };
   async function reload() {
-    const mine = ++busy;
-    const at = $('.row.cursor', rows), id = at && at.dataset.id;
-    const html = await get(partURL());
+    const mine = ++busy, u = new URL(location.href); u.searchParams.set('part', 'list');
+    const html = await get(u);
     if (mine !== busy) return;
-    rows.innerHTML = html;
-    if (id) { const r = $('.row[data-id="' + CSS.escape(id) + '"]', rows); if (r) r.classList.add('cursor'); }
+    const box = el('div'), left = {}; box.innerHTML = html;
+    const at = $('.row.cursor'), id = at && at.dataset.id, focus = document.activeElement, held = focus.matches('.chip, .seg a') && focus.getAttribute('href');
+    $$('.strip').forEach(n => { left[n.id] = n.scrollLeft; });
+    version = box.firstElementChild.dataset.version;
+    for (const p of parts) $(p).replaceWith($(p, box));
+    wire(left);
+    if (id) { const r = $('.row[data-id="' + CSS.escape(id) + '"]'); if (r) r.classList.add('cursor'); }
+    if (held) { const n = $$('.chip, .seg a').find(x => x.getAttribute('href') === held) || $('.chip[aria-current]'); if (n) n.focus({ preventScroll: true }); }
   }
-  const filter = $('#filter');
-  let timer;
+  const again = () => reload().catch(() => toast(t('failed')));
+  // A link was drawn before the last words were typed; the field has them.
+  const withWords = u => {
+    const q = filter.value.trim();
+    if (q) u.searchParams.set('q', q); else u.searchParams.delete('q');
+    if (q && u.pathname === '/') u.pathname = '/sessions';
+    return u;
+  };
+  let typing = false; // one step back undoes all of what was typed in one go
+  function go(href) {
+    clearTimeout(timer); typing = false;
+    history.pushState(null, '', withWords(new URL(href, location.href))); library.scrollTop = 0;
+    return again();
+  }
+  addEventListener('popstate', () => { clearTimeout(timer); typing = false; filter.value = new URL(location.href).searchParams.get('q') || ''; again(); });
   filter.oninput = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      const u = new URL(location.href);
-      if (u.pathname === '/') u.pathname = '/sessions';
-      const q = filter.value.trim();
-      if (q) u.searchParams.set('q', q); else u.searchParams.delete('q');
-      history.replaceState(null, '', u);
-      reload().catch(() => toast(t('failed')));
-    }, 160);
+      const u = withWords(new URL(location.href));
+      if (u.href === location.href) return;
+      if (typing) history.replaceState(null, '', u); else history.pushState(null, '', u);
+      typing = true; again();
+    }, 140);
   };
-  $('#filters').onsubmit = e => { e.preventDefault(); const first = $('.what', rows); if (first) first.focus(); };
-  $$('select[data-go]').forEach(s => { s.onchange = () => { location.href = s.value; }; });
-  rows.addEventListener('click', async e => {
-    const more = e.target.closest('[data-more]');
-    if (!more) return;
-    e.preventDefault(); more.textContent = t('loading');
-    history.replaceState(null, '', more.href);
-    await reload().catch(() => { location.href = more.href; });
+  filter.addEventListener('blur', () => { typing = false; });
+  const clearAll = () => { filter.value = ''; return go('/sessions'); };
+  document.addEventListener('click', e => {
+    const a = e.target.closest('.chip, .filters .seg a, #clear-filters, [data-more]');
+    if (!a || e.metaKey || e.ctrlKey) return; // a new tab, as for any link
+    e.preventDefault();
+    if (a.id === 'clear-filters') return void clearAll();
+    if (a.matches('[data-more]')) { a.textContent = t('loading'); history.replaceState(null, '', a.href); return void again(); }
+    go(e.shiftKey && a.dataset.add || a.getAttribute('href'));
   });
   const move = d => () => {
-    const all = $$('.row[data-id]', rows); if (!all.length) return;
+    const all = $$('.row[data-id]'); if (!all.length) return;
     const i = all.findIndex(r => r.classList.contains('cursor'));
     const next = all[Math.max(0, Math.min(all.length - 1, i < 0 ? 0 : i + d))];
     all.forEach(r => r.classList.remove('cursor'));
     next.classList.add('cursor'); next.scrollIntoView({ block: 'nearest' });
   };
+  // Through the workspaces, All first.
+  const place = d => () => {
+    const all = $$('#places .chip:not(.more-places)'), next = all[all.findIndex(c => c.hasAttribute('aria-current')) + d];
+    if (next) go(next.getAttribute('href'));
+  };
   bind('j ArrowDown', 'key_next', move(1));
   bind('k ArrowUp', 'key_prev', move(-1));
-  bind('Enter', 'key_open', () => { const r = $('.row.cursor .what', rows); if (!r) return false; r.click(); });
-  bind('s', 'key_star', () => { const b = $('.row.cursor .star', rows); if (b) toggleStar(b); });
+  bind('Enter', 'key_open', () => { const r = $('.row.cursor .what'); if (!r) return false; r.click(); });
+  bind('s', 'key_star', () => { const b = $('.row.cursor .star'); if (b) toggleStar(b); });
   bind('/', 'key_filter', focusOn('#filter'));
-  bind('[', 'key_outline', acts.outline);
+  bind('[ ]', 'key_place', null);
+  keys['['] = place(-1); keys[']'] = place(1);
+  keys.Escape = () => { if ($('#clear-filters')) clearAll(); };
 
   async function watch() {
     let wait = 5000;
@@ -199,10 +379,11 @@ if (rows) {
         const bar = $('#scan-bar');
         if (bar && s.to_scan) { bar.max = s.to_scan; bar.value = s.scanned; $('#scan-count').textContent = t('scan_count', s.scanned.toLocaleString(), s.to_scan.toLocaleString()); }
       } else if (library.hasAttribute('data-pending')) { location.reload(); return; }
-      else if (String(s.version) !== version) { version = String(s.version); await reload(); }
+      else if (s.version !== version) await reload();
     } catch { wait = 15000; }
     setTimeout(watch, wait);
   }
+  wire();
   setTimeout(watch, library.hasAttribute('data-pending') ? 200 : 5000);
 }
 
@@ -356,7 +537,7 @@ if (reading) {
         if (r.top < s.top + 40 || r.bottom > s.bottom - 40) side.scrollTop += r.top - s.top - s.height / 3;
       }
     }
-    drawTape();
+    drawTape(); drawRail();
   }
   function drawTape() {
     const tape = $('#tape'); if (!tape || !at) return;
@@ -571,8 +752,8 @@ if (reading) {
     const tape = $('#tape'), fresh = el('div'); fresh.innerHTML = r.tape;
     if (tape && fresh.firstElementChild) tape.replaceWith(fresh.firstElementChild); else if (fresh.firstElementChild) $('.reading-cols').before(fresh.firstElementChild);
     $('#title').textContent = $('#crumb-title').textContent = r.title;
-    $$('#facts > span').forEach((s, i, all) => { if (all.length === r.facts.length) s.textContent = r.facts[i]; });
-    $('#live').hidden = !r.live;
+    $$('#facts > *').forEach((s, i, all) => { if (all.length === r.facts.length) s.textContent = r.facts[i]; });
+    setStatus(r.status);
     at = null; light();
     const more = r.steps - had;
     if (stick) { toEnd(); pill.hidden = true; }
@@ -581,6 +762,9 @@ if (reading) {
   }
   pill.onclick = () => { toEnd(); pill.hidden = true; pill.dataset.n = 0; };
   reading.addEventListener('scroll', () => { if (!pill.hidden && atEnd()) { pill.hidden = true; pill.dataset.n = 0; } }, { passive: true });
+  const late = $('#status-now');
+  function setStatus(html) { const n = $('#status'); if (n && n.innerHTML !== html) { hideTip(); n.innerHTML = html; tick(); } }
+  if (late) setStatus(late.innerHTML);
   let es, growing = false, again = false;
   async function grew() {
     if (growing) { again = true; return; }
@@ -592,6 +776,7 @@ if (reading) {
     es = new EventSource('/api/watch' + here + '?quiet=1');
     es.addEventListener('grew', grew);
     addEventListener('pagehide', () => es.close());
+    setInterval(() => { if (!document.hidden && $('#status .live-word')) get('/api/status' + here).then(setStatus).catch(() => {}); }, 30000);
   }
 
   /* keys */
@@ -603,6 +788,31 @@ if (reading) {
     else if (d < 0 && now.getBoundingClientRect().top < reading.getBoundingClientRect().top - 8) next = i;
     land(all[Math.max(0, Math.min(all.length - 1, next))]);
   };
+  /* the rail: the same moves as the keys, with what is left of each */
+  const failedSteps = () => $$('.turn > .step', turnsBox).filter(n => n.offsetParent && $(':scope > details > summary .bad', n));
+  const goFailed = () => {
+    const next = failedSteps().find(n => !at || at.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (next) land(next); else toast(t('no_failed'));
+  };
+  // The answer to the ask on screen; pressed there, the next one's.
+  const goAnswer = () => {
+    const turns = $$('.turn', turnsBox), from = at ? turns.indexOf(at.closest('.turn')) : 0;
+    const answers = turns.slice(Math.max(0, from)).map(n => $(':scope > .step.final', n)).filter(Boolean);
+    const next = answers.find(n => n !== at) || answers[0];
+    if (next) land(next); else toast(t('no_answer'));
+  };
+  const jumps = { top: () => { reading.scrollTop = 0; }, end: () => toEnd(), prev: step('.turn', -1), next: step('.turn', 1), answer: goAnswer, failed: goFailed };
+  const rail = $('#jumps');
+  function drawRail() {
+    if (!rail) return;
+    const turns = $$('.turn', turnsBox), i = at ? turns.indexOf(at.closest('.turn')) : 0, bad = failedSteps();
+    const say = (act, text, off) => { const b = $('[data-jump="' + act + '"]', rail); $('.jn', b).textContent = text; b.disabled = off; };
+    say('prev', '', turns.length < 2 && reading.scrollTop < 240);
+    say('next', turns.length > 1 ? (i + 1) + '/' + turns.length : '', i >= turns.length - 1);
+    say('answer', '', !$('.step.final', turnsBox));
+    say('failed', bad.length || '', !bad.length);
+  }
+  if (rail) rail.onclick = e => { const b = e.target.closest('[data-jump]'); if (b) jumps[b.dataset.jump](); };
   const works = () => { const n = at && at.closest('.turn'); return n ? $$('.turn > .step > details', n) : []; };
   bind('j', 'key_next_step', step('.turn > .step', 1));
   bind('k', 'key_prev_step', step('.turn > .step', -1));
@@ -612,7 +822,9 @@ if (reading) {
   bind('o z', 'key_open_turn', () => { const w = works(), on = w.some(d => !d.open); w.forEach(d => { d.open = on; }); });
   bind('t', 'key_thinking', () => { const n = $$('details.think', turnsBox), on = n.some(d => !d.open); n.forEach(d => { d.open = on; }); if (!n.length) toast(t('no_thinking')); });
   bind('b', 'key_answers', () => setRead(root.classList.contains('answers') ? 'all' : 'answers'));
-  bind('g', 'key_top', () => { reading.scrollTop = 0; });
+  bind('a', 'key_answer', goAnswer);
+  bind('e', 'key_failed', goFailed);
+  bind('g', 'key_top', jumps.top);
   bind('G', 'key_end', toEnd);
   if (page) {
     bind('/ f', 'key_find', focusOn('#find'));

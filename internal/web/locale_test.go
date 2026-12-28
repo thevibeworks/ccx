@@ -36,8 +36,8 @@ func TestIndexPage_ChineseQuery(t *testing.T) {
 			t.Errorf("Chinese index missing %q", want)
 		}
 	}
-	if strings.Contains(body, ">Workspaces<") {
-		t.Error("Chinese index still has an English heading")
+	if strings.Contains(body, "Workspaces") {
+		t.Error("Chinese index still has an English label")
 	}
 	// Browser translation stays available for languages ccx does not ship.
 	for _, unwanted := range []string{`translate="no"`, "notranslate"} {
@@ -87,11 +87,11 @@ func TestIndexPage_CookieBeatsAcceptLanguage(t *testing.T) {
 	handleIndex(w, req)
 
 	body := w.Body.String()
-	if !strings.Contains(body, ">Workspaces<") {
-		t.Error("cookie en should keep English heading")
+	if !strings.Contains(body, `aria-label="Workspaces"`) {
+		t.Error("cookie en should keep English labels")
 	}
-	if strings.Contains(body, ">工作区<") {
-		t.Error("cookie en should not render Chinese heading")
+	if strings.Contains(body, "工作区") {
+		t.Error("cookie en should not render Chinese labels")
 	}
 }
 
@@ -119,7 +119,7 @@ func TestDefaultLocaleStaysEnglish(t *testing.T) {
 	w := httptest.NewRecorder()
 	handleIndex(w, req)
 
-	if !strings.Contains(w.Body.String(), ">Workspaces<") {
+	if !strings.Contains(w.Body.String(), `aria-label="Workspaces"`) {
 		t.Error("default locale should stay English")
 	}
 }

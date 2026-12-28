@@ -4,6 +4,7 @@
 <input type="search" id="ws-filter" placeholder="{{$p.T "memory.filter"}}" aria-label="{{$p.T "memory.filter"}}" autocomplete="off">
 {{range .Groups}}<div class="doc-group"><div class="side-head"><h2>{{.Name}}</h2></div><ul class="places">{{range .Files}}<li><a href="{{.Href}}" title="{{tilde .FilePath}}"{{if .On}} aria-current="true"{{end}}><span class="t">{{.Name}}{{if .From}} <small>{{.From}}</small>{{end}}</span></a></li>{{end}}</ul></div>{{end}}
 </aside>
+{{template "grip" ($p.Grip "outline")}}
 <main class="doc" id="reading">{{if .Doc}}{{with .Doc}}<div class="measure"><div class="title"><h1>{{.Name}}</h1><p class="facts"><span>{{.Group}}</span><span>{{.Provider}}</span><span>{{.Size}}</span><span title="{{$p.T "memory.modified"}}">{{.Modified}}</span></p><p class="path num">{{.Path}}</p>
 <p class="doc-tools"><button type="button" class="btn only-narrow" data-act="outline">{{$p.T "memory.documents"}}</button><span class="seg"><button type="button" data-doc="read" aria-pressed="true">{{$p.T "memory.read"}}</button><button type="button" data-doc="source" aria-pressed="false">{{$p.T "memory.source"}}</button></span><button type="button" class="btn" data-copy="{{.Source}}">{{$p.T "common.copy"}}</button></p></div>
 <div class="md" id="doc-read">{{safe .Body}}</div><pre class="source" id="doc-source" hidden>{{.Source}}</pre></div>{{end}}

@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -222,17 +223,30 @@ func TestFindSessionGlobal(t *testing.T) {
 	}
 }
 
-func TestMatchSession(t *testing.T) {
-	s := &Session{ID: "abc12345-full-uuid"}
-
-	if !matchSession(s, "abc12345-full-uuid") {
-		t.Error("exact match should pass")
-	}
-	if !matchSession(s, "abc12345") {
-		t.Error("prefix match should pass")
-	}
-	if matchSession(s, "xyz") {
-		t.Error("non-matching should fail")
+// Codex ids begin with the time: two sessions of one minute share the first
+// eight characters, which is what people copy.
+func TestFindSessionByID_NeverPicksAmongSeveral(t *testing.T) {
+	a, b, c := &Session{ID: "01a2b8ae-1111"}, &Session{ID: "01a2b8ae-2222"}, &Session{ID: "01a2b8ae"}
+	for _, tt := range []struct {
+		name  string
+		in    []*Session
+		query string
+		want  *Session
+		many  int
+	}{
+		{"the whole id", []*Session{a, b}, "01a2b8ae-2222", b, 0},
+		{"a start only one has", []*Session{a, b}, "01a2b8ae-1", a, 0},
+		{"a start both have", []*Session{a, b}, "01a2b8ae", nil, 2},
+		{"an id that is the start of others", []*Session{a, b, c}, "01a2b8ae", c, 0},
+		{"no such session", []*Session{a, b}, "xyz", nil, 0},
+		{"the middle of an id", []*Session{a}, "2b8ae", nil, 0},
+		{"nothing", []*Session{a}, " ", nil, 0},
+	} {
+		got, err := FindSessionByID(tt.in, tt.query)
+		var several *AmbiguousSessionError
+		if got != tt.want || errors.As(err, &several) != (tt.many > 0) || several != nil && len(several.Matches) != tt.many {
+			t.Errorf("%s: %v, %v", tt.name, got, err)
+		}
 	}
 }
 

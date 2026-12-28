@@ -75,22 +75,22 @@ func formatCost(usd float64) string {
 }
 
 // costText is the one place a session cost becomes words. Unpriced is
-// not free: tokens without a pricing row print as unknown, never as $0.
-// A session's cost includes the subagents it started.
-func (l loc) costText(stats parser.SessionStats) (text, tip string) {
+// not free: tokens without a pricing row print as unknown, never as $0, and
+// a sum that leaves some out has a plus. A session's cost includes the
+// subagents it started.
+func (l loc) costText(stats parser.SessionStats, model string) (text, tip string) {
 	s := stats.AllIn()
-	if a := stats.Agents.CostUSD; a > 0 {
-		tip = l.T("cost.agents_share", formatCost(a))
-	}
 	switch s.CostStatus() {
+	case "":
+		return "", ""
 	case "priced":
-		return formatCost(s.CostUSD), tip
+		text = formatCost(s.CostUSD)
 	case "partial":
-		return formatCost(s.CostUSD) + "+", strings.TrimSpace(tip + " " + l.T("cost.partial", formatTokens(s.UnpricedTokens)))
-	case "unpriced":
-		return l.T("cost.unknown"), l.T("cost.unpriced")
+		text = formatCost(s.CostUSD) + "+"
+	default:
+		text = l.T("cost.unknown")
 	}
-	return "", ""
+	return text, l.costTip(text, stats, model)
 }
 
 // formatCount renders 2314 as "2,314".
@@ -225,18 +225,6 @@ func providerDisplayName(id string) string {
 		return "Unknown"
 	}
 	return id
-}
-
-func providerTag(id string) string {
-	switch id {
-	case "claude-code":
-		return "cc"
-	case "codex":
-		return "cx"
-	case "grok":
-		return "gx"
-	}
-	return ""
 }
 
 // parseProviderQuery splits a "cx: text" query into its provider

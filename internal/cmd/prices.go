@@ -21,7 +21,7 @@ func reportPrices(projects []*parser.Project) (ok string, warnings []string) {
 	catalog, path := parser.PriceCatalogInUse()
 	sort.SliceStable(used, func(i, j int) bool { return used[i].Tokens > used[j].Tokens })
 
-	total, unpriced := 0, 0
+	total, unpriced, vendor := 0, 0, 0
 	var unknown, fromCatalog []string
 	for _, u := range used {
 		total += u.Tokens
@@ -33,6 +33,8 @@ func reportPrices(projects []*parser.Project) (ok string, warnings []string) {
 				name = "(no model named)"
 			}
 			unknown = append(unknown, fmt.Sprintf("%s (%s)", name, formatTokenCount(u.Tokens)))
+		case parser.PriceFromVendor:
+			vendor += u.Tokens
 		case parser.PriceFromCatalog:
 			fromCatalog = append(fromCatalog, cleanDisplayText(u.Model))
 		}
@@ -41,6 +43,9 @@ func reportPrices(projects []*parser.Project) (ok string, warnings []string) {
 	ok = "Prices: list prices of " + parser.PricesReadOn
 	if total > 0 {
 		ok += fmt.Sprintf(" cover %s of %s tokens", shareOf(total-unpriced, total), formatTokenCount(total))
+	}
+	if vendor > 0 {
+		ok += fmt.Sprintf("; Claude at Anthropic's own list of %s, which Claude Code keeps", parser.OfficialPricesInUse().Day)
 	}
 	if len(fromCatalog) > 0 {
 		ok += fmt.Sprintf("; %s from cctrace's list of %.10s", strings.Join(fromCatalog, ", "), catalog.CheckedAt)

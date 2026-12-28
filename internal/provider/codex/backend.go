@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -391,16 +392,11 @@ func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, e
 	if projectName != "" {
 		projects = catalog.FindProjects(projects, projectName)
 	}
-	for _, project := range projects {
-		for _, session := range project.Sessions {
-			if matchSession(session, sessionID) {
-				session.Provider = ProviderID
-				return session, nil
-			}
-		}
+	session, err := parser.FindSessionByID(parser.AllSessions(projects), sessionID)
+	if session != nil {
+		session.Provider = ProviderID
 	}
-
-	return nil, nil
+	return session, err
 }
 
 // FindSessionFiles finds rollouts by the id in their name, one for each
@@ -478,6 +474,9 @@ func (b *Backend) discoverSessions(threadNames map[string]string) ([]*parser.Ses
 		// applied after the (cacheable) file parse — a rename shows up
 		// on the next discovery even when the rollout file is unchanged.
 		session.Summary = chooseSummary(threadNames[session.ID], session.Summary)
+		if session.Label() == "" {
+			session.Title = session.AgentName // nobody typed a prompt into a helper
+		}
 
 		key := session.ID
 		if key == "" {
@@ -600,7 +599,8 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	sessionID := strings.TrimSuffix(parser.PlainName(filepath.Base(filePath)), ".jsonl")
 	identified := false // by the first session_meta; a fork's file has its parent's behind it
 	var own ownUsage
-	reviewOf := ""
+	reviewOf, parentID, agentName := "", "", ""
+	var watch threadWatch
 	threadName := "" // from in-file thread_name_updated events only (cacheable)
 	summary := ""
 	meta := parser.SessionMeta{}
@@ -663,6 +663,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			if payload.ID != "" && !identified {
 				identified = true
 				sessionID, reviewOf, own.child = payload.ID, payload.reviewOf(), payload.child()
+				parentID, agentName = payload.spawned()
 			}
 			if meta.CWD == "" && payload.CWD != "" {
 				meta.CWD = payload.CWD
@@ -688,6 +689,8 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			if err := json.Unmarshal(rollout.Payload, &header); err != nil {
 				continue
 			}
+			watch.event(header.Type, rollout.Payload)
+			meter.speed = watch.speed
 
 			switch header.Type {
 			case "user_message":
@@ -784,7 +787,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 					stats.InputTokens = clampNonNegative(total.InputTokens - total.CachedInputTokens)
 					stats.CacheReadTokens = total.CachedInputTokens
 					stats.OutputTokens = total.OutputTokens
-					meter.read(total, payload.Info.LastTokenUsage, currentModel)
+					meter.read(total, payload.Info.LastTokenUsage, currentModel, ts)
 				}
 
 			case "thread_name_updated":
@@ -805,6 +808,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
 					countToolCall(payload.CallID, payload.Name, parseJSONString(payload.Arguments))
 					code.direct(payload)
+					watch.Called(payload.CallID, normalizeToolName(payload.Name), ts)
 				} else {
 					stats.ToolCalls++
 				}
@@ -812,12 +816,15 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "function_call_output":
 				var payload functionCallOutputPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
+					watch.Returned(payload.CallID)
 					code.directReturned(payload.CallID, payload.Output, ts)
 				}
 
 			case "custom_tool_call":
 				var payload customToolCallPayload
-				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
+				err := json.Unmarshal(rollout.Payload, &payload)
+				watch.Called(payload.CallID, normalizeToolName(payload.Name), ts)
+				if err != nil {
 					stats.ToolCalls++
 				} else if !code.call(payload, ts, nil) {
 					countToolCall(payload.CallID, payload.Name, payload.Input)
@@ -832,6 +839,7 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 			case "custom_tool_call_output":
 				var payload customToolCallOutputPayload
 				if err := json.Unmarshal(rollout.Payload, &payload); err == nil {
+					watch.Returned(payload.CallID)
 					code.returned(payload.CallID, payload.Output, ts, lineNum, nil)
 				}
 
@@ -879,11 +887,13 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 	// can depend on its length, so the totals alone do not say.
 	stats.CostUSD, stats.UnpricedTokens = meter.cost, meter.unpriced
 
-	return &parser.Session{
+	session := &parser.Session{
 		ID:          sessionID,
 		FilePath:    filePath,
 		ProjectName: projectName(meta.CWD),
 		ReviewOf:    reviewOf,
+		ParentID:    parentID,
+		AgentName:   agentName,
 		Summary:     chooseSummary(threadName, summary),
 		StartTime:   firstTime,
 		EndTime:     lastTime,
@@ -894,7 +904,10 @@ func (b *Backend) quickParseSession(filePath string) (*parser.Session, error) {
 		Model:       meta.Model,
 		Shape:       shape.Shape(),
 		Models:      meter.models,
-	}, nil
+		Spent:       meter.spent,
+	}
+	watch.Put(session)
+	return session, nil
 }
 
 func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames map[string]string) (*parser.Session, error) {
@@ -911,7 +924,8 @@ func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames
 	sessionID := strings.TrimSuffix(parser.PlainName(filepath.Base(filePath)), ".jsonl")
 	identified := false // by the first session_meta; a fork's file has its parent's behind it
 	var own ownUsage
-	reviewOf := ""
+	reviewOf, parentID, agentName := "", "", ""
+	var watch threadWatch
 	threadName := strings.TrimSpace(threadNames[sessionID])
 	sessionVersion := ""
 	sessionBranch := ""
@@ -992,6 +1006,7 @@ func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames
 			if payload.ID != "" && !identified {
 				identified = true
 				sessionID, reviewOf, own.child = payload.ID, payload.reviewOf(), payload.child()
+				parentID, agentName = payload.spawned()
 				if threadName == "" {
 					threadName = strings.TrimSpace(threadNames[payload.ID])
 				}
@@ -1023,6 +1038,8 @@ func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames
 			if err := json.Unmarshal(rollout.Payload, &header); err != nil {
 				continue
 			}
+			watch.event(header.Type, rollout.Payload)
+			meter.speed = watch.speed
 
 			switch header.Type {
 			case "user_message":
@@ -1441,7 +1458,7 @@ func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames
 					// turn sums all its messages. Without this fix, only
 					// the latest assistant got tokens and all earlier
 					// ones in the burst showed $0.00.
-					delta := meter.read(total, payload.Info.LastTokenUsage, currentModel)
+					delta := meter.read(total, payload.Info.LastTokenUsage, currentModel, ts)
 					if delta.Total() > 0 && usageWatermark <= len(messages) {
 						if hasUntaggedAssistant(messages[usageWatermark:]) {
 							distributeCodexDelta(messages[usageWatermark:], delta)
@@ -1474,6 +1491,7 @@ func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames
 				stats.ToolCalls++
 				code.direct(payload)
 				toolName := normalizeToolName(payload.Name)
+				watch.Called(payload.CallID, toolName, ts)
 				toolInput := normalizeToolInput(toolName, parseJSONString(payload.Arguments))
 				pendingTools[payload.CallID] = pendingToolCall{
 					Name:  toolName,
@@ -1494,6 +1512,7 @@ func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames
 				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 					continue
 				}
+				watch.Returned(payload.CallID)
 				code.directReturned(payload.CallID, payload.Output, ts)
 				if completedCallIDs[payload.CallID] {
 					delete(pendingTools, payload.CallID)
@@ -1519,6 +1538,7 @@ func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames
 					continue
 				}
 				toolName := normalizeToolName(payload.Name)
+				watch.Called(payload.CallID, toolName, ts)
 				toolInput := parseEmbeddedJSON(payload.Input)
 				use := newToolUseMessage(lineNum, ts, currentModel, toolName, payload.CallID, toolInput)
 				messages = append(messages, use)
@@ -1537,6 +1557,7 @@ func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames
 				if err := json.Unmarshal(rollout.Payload, &payload); err != nil {
 					continue
 				}
+				watch.Returned(payload.CallID)
 				result := newMessage(fmt.Sprintf("codex-tool-result-%d", lineNum), "user", parser.KindToolResult, ts, currentModel)
 				if code.returned(payload.CallID, payload.Output, ts, lineNum, result) {
 					messages = append(messages, result)
@@ -1674,11 +1695,13 @@ func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames
 	}
 	stats.DurationSeconds = durationSeconds(firstTime, lastTime)
 
-	return &parser.Session{
+	session := &parser.Session{
 		ID:           sessionID,
 		FilePath:     filePath,
 		ProjectName:  projectName(sessionCWD),
 		ReviewOf:     reviewOf,
+		ParentID:     parentID,
+		AgentName:    agentName,
 		Summary:      chooseSummary(threadName, firstUserSummary),
 		StartTime:    firstTime,
 		EndTime:      lastTime,
@@ -1689,7 +1712,13 @@ func (b *Backend) parseSession(find *parser.Search, filePath string, threadNames
 		CWD:          sessionCWD,
 		Model:        currentModel,
 		Models:       meter.models,
-	}, nil
+		Spent:        meter.spent,
+	}
+	if session.Label() == "" {
+		session.Title = agentName
+	}
+	watch.Put(session)
+	return session, nil
 }
 
 // agentBlocks is an agent message's content. Thinking alone leaves no
@@ -1739,11 +1768,29 @@ func settleResults(messages []*parser.Message, records map[string]*record, alone
 	return kept
 }
 
+// The Codex app sends a prompt as the Markdown its editor makes of it: a
+// backslash before every mark, one at the end of a line, and a bare address
+// as a link to itself.
+var (
+	editorEscape = regexp.MustCompile("\\\\([`*_\\[\\]()#+.!~>{}|-]|\\s|$)")
+	selfLink     = regexp.MustCompile(`\[(https?://[^\]\s]+)\]\((https?://[^)\s]+)\)`)
+)
+
+// typed is a prompt as the human saw it in that editor, for a title.
+func typed(prompt string) string {
+	prompt = editorEscape.ReplaceAllString(prompt, "$1")
+	return strings.TrimSpace(selfLink.ReplaceAllString(prompt, "$1"))
+}
+
 func chooseSummary(threadName, firstUser string) string {
 	if name := strings.TrimSpace(threadName); name != "" {
+		// A name Codex cut from the prompt says less than the prompt.
+		if stem, cut := strings.CutSuffix(name, "…"); cut && stem != "" && strings.HasPrefix(typed(firstUser), stem) {
+			return typed(firstUser)
+		}
 		return name
 	}
-	if preview := strings.TrimSpace(firstUser); preview != "" {
+	if preview := typed(firstUser); preview != "" {
 		return preview
 	}
 	return "(no summary)"
@@ -1768,10 +1815,6 @@ func projectInfoForCWD(cwd string) (encodedName, displayName, path string) {
 	cleaned = filepath.Clean(cleaned)
 	encoded := parser.EncodePath(cleaned)
 	return encoded, parser.GetProjectDisplayName(encoded), cleaned
-}
-
-func matchSession(session *parser.Session, query string) bool {
-	return session.ID == query || strings.HasPrefix(session.ID, query)
 }
 
 func shouldReplaceSession(existing, candidate *parser.Session) bool {

@@ -293,48 +293,9 @@ func ProjectMatchesWorkspace(project *parser.Project, workspacePath string) bool
 	return false
 }
 
-type AmbiguousSessionError struct {
-	Query   string
-	Matches []*parser.Session
-}
-
-func (e *AmbiguousSessionError) Error() string {
-	if e == nil {
-		return ""
-	}
-	return fmt.Sprintf("ambiguous session %q matched %d sessions", e.Query, len(e.Matches))
-}
+// The rule for what an id names is the parser's; every provider uses it.
+type AmbiguousSessionError = parser.AmbiguousSessionError
 
 func FindSessionByID(sessions []*parser.Session, query string) (*parser.Session, error) {
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return nil, nil
-	}
-
-	var exact []*parser.Session
-	for _, session := range sessions {
-		if session != nil && session.ID == query {
-			exact = append(exact, session)
-		}
-	}
-	if len(exact) == 1 {
-		return exact[0], nil
-	}
-	if len(exact) > 1 {
-		return nil, &AmbiguousSessionError{Query: query, Matches: exact}
-	}
-
-	var prefixed []*parser.Session
-	for _, session := range sessions {
-		if session != nil && strings.HasPrefix(session.ID, query) {
-			prefixed = append(prefixed, session)
-		}
-	}
-	if len(prefixed) == 1 {
-		return prefixed[0], nil
-	}
-	if len(prefixed) > 1 {
-		return nil, &AmbiguousSessionError{Query: query, Matches: prefixed}
-	}
-	return nil, nil
+	return parser.FindSessionByID(sessions, query)
 }

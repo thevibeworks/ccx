@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"errors"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -283,64 +284,48 @@ func projectLookupPath(project *parser.Project) string {
 // the URL targets a session from the OTHER backend, per-backend
 // FindSession lookups miss it because its encoding doesn't match.
 //
-// Fix: try each backend directly first (fast path, preserves old
-// behaviour for non-merged cases), then fall back to the merged
-// project list and find the session by ID within any Sessions slice
-// whose merged project matches `projectName` via FindProject.
+// Fix: ask each backend first (fast, and enough when nothing was merged),
+// then the merged project, then the whole index, for a project name that has
+// drifted. At every stage an id that fits several sessions is an error and
+// never the first of them.
 func (m *Multi) FindSession(projectName, sessionID string) (*parser.Session, error) {
-	// Fast path: each backend's direct lookup.
-	for _, b := range m.backends {
-		session, err := b.FindSession(projectName, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		if session != nil {
-			return session, nil
-		}
-	}
-
-	// Fallback: search the merged discovery list. This is what makes
-	// cross-agent Workspace URLs resolvable.
 	if sessionID == "" {
 		return nil, nil
 	}
+	var found []*parser.Session
+	for _, b := range m.backends {
+		session, err := b.FindSession(projectName, sessionID)
+		var several *parser.AmbiguousSessionError
+		switch {
+		case errors.As(err, &several):
+			found = append(found, several.Matches...)
+		case err != nil:
+			return nil, err
+		case session != nil && session.ID == sessionID:
+			return session, nil
+		case session != nil:
+			found = append(found, session)
+		}
+	}
+	if len(found) > 0 {
+		return parser.FindSessionByID(found, sessionID)
+	}
+
+	// This is what makes cross-agent Workspace URLs resolvable.
 	project, err := m.FindProject(projectName)
 	if err != nil {
 		return nil, err
 	}
 	if project != nil {
-		if s := findSessionInProject(project, sessionID); s != nil {
-			return s, nil
+		if session, err := parser.FindSessionByID(project.Sessions, sessionID); session != nil || err != nil {
+			return session, err
 		}
 	}
-
-	// Last resort: session ID might be unique across the whole index
-	// even when the project lookup drifted. Scan everything.
 	projects, err := m.DiscoverProjects()
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range projects {
-		if s := findSessionInProject(p, sessionID); s != nil {
-			return s, nil
-		}
-	}
-	return nil, nil
-}
-
-func findSessionInProject(p *parser.Project, sessionID string) *parser.Session {
-	if p == nil {
-		return nil
-	}
-	for _, s := range p.Sessions {
-		if s == nil {
-			continue
-		}
-		if s.ID == sessionID || strings.HasPrefix(s.ID, sessionID) {
-			return s
-		}
-	}
-	return nil
+	return parser.FindSessionByID(parser.AllSessions(projects), sessionID)
 }
 
 func (m *Multi) FindSessionFiles(prefix string) []parser.SessionFile {

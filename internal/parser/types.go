@@ -40,7 +40,7 @@ type Project struct {
 // struct versions silently, so without this stamp an upgraded binary
 // keeps serving parses produced by the old code until the source
 // session file itself happens to change.
-const CacheFormatVersion = 13 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ReviewOf, Session.Shape, the first prompt is the one on the living branch, tags of pasted text and harness lines are read in one place, Session.Models, what the human typed while the agent worked (KindInterjection)
+const CacheFormatVersion = 16 // 5: pricing rows for Claude 5 / GPT-5.6, SessionStats.UnpricedTokens; 6: Codex quick parse prices token_count totals; 7-9: skipped, stamped by unreleased development builds with other shapes; 10: usage counted once per API response (Message.ResponseID), 5m/1h cache-write split; 11: skipped, reserved by a development branch; 12: Session.Title in the quick parse, summaries skip meta records and read inside pasted_content, SessionStats.Agents; 13: Codex scripts unwrapped into their calls (Message.Script, ContentBlock.Unread/NoStatus), Codex tool errors, Session.ReviewOf, Session.Shape, the first prompt is the one on the living branch, tags of pasted text and harness lines are read in one place, Session.Models, what the human typed while the agent worked (KindInterjection); 14-15: skipped, stamped by development builds; 16: Session.Accounts, Spent, State, Doing, ParentID, AgentName, requests in fast mode at their own price (MessageUsage.Speed)
 
 type Session struct {
 	ID           string
@@ -65,7 +65,25 @@ type Session struct {
 	CWD       string
 	Model     string    // Primary model used (from first assistant message)
 	Models    ModelUses // Every model used, subagents included, with the price it was given
+	Spent     Spending  `json:"-"` // When the cost arose, subagents included. Only the list's parse has it
 	Shape     string    // The run at a glance (see ShapeBuilder); empty when not measured
+
+	// Accounts are the accounts the client says it ran under, each as
+	// "<organization>/<user>", the last one last. Claude Code records them
+	// since 2.1.322. It is the client's belief, which goes stale when its
+	// credentials are replaced: see internal/accounts, which decides.
+	Accounts []string
+
+	State      State
+	Doing      string    // the tool of the oldest call without a result, when the agent has the next move
+	DoingSince time.Time // when that call was made
+	AgentsAt   time.Time // the last sign of a subagent, whose transcript is a file of its own
+
+	// ParentID is the session that started this one as a subagent, for a
+	// provider that lists subagents as sessions (Codex); AgentName is what
+	// it was called there.
+	ParentID  string
+	AgentName string
 }
 
 // SessionFile is a transcript found by its name alone, unread.
@@ -102,6 +120,16 @@ type Branch struct {
 	Summary  string
 	Messages int
 }
+
+// State is where a session stands, as its last records say it.
+type State string
+
+const (
+	StateUnknown State = ""        // the record does not say (Grok, old Codex)
+	StateWorking State = "working" // the agent has the next move
+	StateAsking  State = "asking"  // it asked the human, and no answer is recorded
+	StateDone    State = "done"    // its turn ended, or was stopped
+)
 
 type SessionStats struct {
 	MessageCount    int
@@ -212,6 +240,7 @@ type MessageUsage struct {
 	// Zero when the producer did not split the figure; the whole write
 	// is then priced at the 5-minute rate, the cheaper reading.
 	CacheCreate1hTokens int
+	Speed               string  `json:",omitempty"` // "fast" or "priority" when the request was served, and billed, as such
 	ReasoningTokens     int     // Codex-only (GPT-5 reasoning); 0 for Claude
 	CostUSD             float64 // 0 if model is unknown to the pricing table
 	Priced              bool    // false when the model had no pricing row (CostUSD is then "unknown", not 0)
@@ -319,11 +348,13 @@ type rawMessage struct {
 	CWD       string `json:"cwd"`       // Working directory
 
 	// Fields added in Claude Code 2.1.137+
-	AITitle       string          `json:"aiTitle"`       // AI-generated session title
-	CustomTitle   string          `json:"customTitle"`   // Title the user set with /rename
-	Entrypoint    string          `json:"entrypoint"`    // "cli" or "web"
-	UserType      string          `json:"userType"`      // "external"
-	StopReason    string          `json:"stopReason"`    // Why the turn ended
+	AITitle       string          `json:"aiTitle"`     // AI-generated session title
+	CustomTitle   string          `json:"customTitle"` // Title the user set with /rename
+	Entrypoint    string          `json:"entrypoint"`  // "cli" or "web"
+	UserType      string          `json:"userType"`    // "external"
+	StopReason    string          `json:"stopReason"`  // Why the turn ended
+	AccountUUID   string          `json:"accountUuid"` // session-owner records: the login of the client
+	OrgUUID       string          `json:"organizationUuid"`
 	DurationMs    int             `json:"durationMs"`    // Turn duration in milliseconds
 	URL           string          `json:"url"`           // Bridge/remote URL
 	ToolUseResult json.RawMessage `json:"toolUseResult"` // Sub-agent result metadata (string or object)
@@ -349,11 +380,18 @@ type ToolStats struct {
 	LinesRemoved  int `json:"linesRemoved"`
 }
 
+// at is the time of the record, zero when it has none.
+func (raw *rawMessage) at() time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, raw.Timestamp)
+	return t
+}
+
 type usageData struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	InputTokens              int    `json:"input_tokens"`
+	OutputTokens             int    `json:"output_tokens"`
+	CacheReadInputTokens     int    `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int    `json:"cache_creation_input_tokens"`
+	Speed                    string `json:"speed"` // standard | fast
 	// CacheCreation splits the write by TTL. Absent on older records;
 	// then the whole write is priced at the 5-minute rate.
 	CacheCreation *struct {
@@ -366,9 +404,11 @@ type messagePayload struct {
 	// ID is the API's message id. Claude Code writes one API response
 	// as several records (one per content block) sharing it; that is
 	// how ccx knows to count the usage once.
-	ID      string     `json:"id"`
-	Role    string     `json:"role"`
-	Content any        `json:"content"` // string or []contentBlock
-	Model   string     `json:"model"`   // Model ID for assistant messages
-	Usage   *usageData `json:"usage"`   // Token usage (inside message for API responses)
+	ID      string `json:"id"`
+	Role    string `json:"role"`
+	Content any    `json:"content"` // string or []contentBlock
+	Model   string `json:"model"`   // Model ID for assistant messages
+	// StopReason is "end_turn" on the last record of a finished turn.
+	StopReason string     `json:"stop_reason"`
+	Usage      *usageData `json:"usage"` // Token usage (inside message for API responses)
 }

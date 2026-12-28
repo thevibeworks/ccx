@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/thevibeworks/ccx/internal/accounts"
 	"github.com/thevibeworks/ccx/internal/catalog"
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/insight"
@@ -50,6 +52,8 @@ var (
 	sessionsAll      bool
 	sessionsGoal     string
 	sessionsReviews  bool
+	sessionsAccount  string
+	sessionsLive     bool
 )
 
 func init() {
@@ -65,6 +69,8 @@ func init() {
 	sessionsCmd.Flags().StringVar(&sessionsModel, "model", "", "filter by model name substring")
 	sessionsCmd.Flags().BoolVar(&sessionsAll, "all", false, "list sessions across all projects")
 	sessionsCmd.Flags().BoolVar(&sessionsReviews, "reviews", false, "list Codex's own review runs too, instead of counting them on the session they reviewed (--json always lists them)")
+	sessionsCmd.Flags().StringVar(&sessionsAccount, "account", "", "sessions that ran on this account: its name, email or the start of its id")
+	sessionsCmd.Flags().BoolVar(&sessionsLive, "live", false, "only sessions where an agent is at work, or waits for your answer")
 	sessionsCmd.Flags().StringVar(&sessionsGoal, "goal", "", "filter by launch-receipt goal slug (deva --goal)")
 }
 
@@ -110,6 +116,23 @@ func runSessions(cmd *cobra.Command, args []string) error {
 	if err := catalog.ValidateSessionSort(query.Sort); err != nil {
 		return err
 	}
+	// These look at more than the list knows, so they choose from all of it
+	// and the limit is applied to what they leave.
+	receipts, now := launches.Load(), time.Now()
+	var book *accounts.Book
+	if sessionsAccount != "" || sessionsJSON {
+		_ = accounts.Remember() // a name that cannot be kept is no reason to fail a list
+		book = accounts.Load()
+	}
+	narrowed := sessionsGoal != "" || sessionsAccount != "" || sessionsLive
+	keep := func(s *parser.Session) bool {
+		return (sessionsGoal == "" || receipts.GoalFor(s.CWD, s.StartTime) == sessionsGoal) &&
+			(sessionsAccount == "" || slices.ContainsFunc(book.Of(s), func(a accounts.Account) bool { return a.Is(sessionsAccount) })) &&
+			(!sessionsLive || s.Live(now))
+	}
+	if narrowed {
+		query.Limit = 0
+	}
 	var projectName string
 	if len(args) > 0 {
 		projectName = args[0]
@@ -132,17 +155,13 @@ func runSessions(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list sessions: %w", err)
 	}
 
-	receipts := launches.Load()
-	if sessionsGoal != "" {
-		matched := sessions[:0]
-		for _, s := range sessions {
-			if receipts.GoalFor(s.CWD, s.StartTime) == sessionsGoal {
-				matched = append(matched, s)
-			}
+	if narrowed {
+		sessions = slices.DeleteFunc(slices.Clone(sessions), func(s *parser.Session) bool { return !keep(s) })
+		if sessionsLimit > 0 && len(sessions) > sessionsLimit {
+			sessions = sessions[:sessionsLimit]
 		}
-		sessions = matched
 	}
-	if len(sessions) == 0 && projectName != "" {
+	if len(sessions) == 0 && projectName != "" && !narrowed {
 		// Sessions are kept by the exact folder they ran in, so a path
 		// below the workspace finds none.
 		if start := projectFolder(projectName); start != "" {
@@ -168,7 +187,7 @@ func runSessions(cmd *cobra.Command, args []string) error {
 			fmt.Printf("No sessions found for %q.\n", projectName)
 			suggestClosestProjects(backend, projectName)
 			fmt.Fprintln(os.Stderr, "`ccx projects` lists the names")
-		case !filter.IsEmpty() || sessionsGoal != "":
+		case !filter.IsEmpty() || narrowed:
 			fmt.Println("No session matches.")
 		default:
 			fmt.Println(nothingYet(backend.Homes()))
@@ -185,7 +204,7 @@ func runSessions(cmd *cobra.Command, args []string) error {
 
 	defer noteRedacted(redactLabels(sessions))
 	if sessionsJSON {
-		return printSessionsJSON(sessions, receipts)
+		return printSessionsJSON(sessions, receipts, book, now)
 	}
 
 	printSessions(os.Stdout, stdoutScreen(), sessions, query.Sort)
@@ -357,10 +376,17 @@ type sessionJSON struct {
 	// price this model", not "this session was free".
 	CostStatus     string `json:"cost_status,omitempty"`
 	UnpricedTokens int    `json:"unpriced_tokens,omitempty"`
-	FilePath       string `json:"file_path,omitempty"`
+	// Account is whose quota it spends. AccountSure: cctrace saw it on the
+	// provider's reply; otherwise it is what Claude Code said of itself.
+	Account     string `json:"account,omitempty"`
+	AccountSure bool   `json:"account_sure,omitempty"`
+	State       string `json:"state,omitempty"` // working | asking | done; absent when the record does not say
+	Live        bool   `json:"live"`
+	ParentID    string `json:"parent_id,omitempty"` // the session that started this one as a subagent (Codex)
+	FilePath    string `json:"file_path,omitempty"`
 }
 
-func printSessionsJSON(sessions []*parser.Session, receipts *launches.Index) error {
+func printSessionsJSON(sessions []*parser.Session, receipts *launches.Index, book *accounts.Book, now time.Time) error {
 	items := make([]sessionJSON, len(sessions))
 	for i, s := range sessions {
 		used := s.Stats.AllIn()
@@ -382,7 +408,13 @@ func printSessionsJSON(sessions []*parser.Session, receipts *launches.Index) err
 			AgentsCostUSD:  s.Stats.Agents.CostUSD,
 			CostStatus:     used.CostStatus(),
 			UnpricedTokens: used.UnpricedTokens,
+			State:          string(s.State),
+			Live:           s.Live(now),
+			ParentID:       s.ParentID,
 			FilePath:       s.FilePath,
+		}
+		if a, ok := book.Last(s); ok {
+			items[i].Account, items[i].AccountSure = a.Name, a.Sure
 		}
 		if !s.Stats.Uncounted {
 			calls, tokens := s.Stats.ToolCalls, used.TotalTokens()

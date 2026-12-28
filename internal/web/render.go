@@ -853,10 +853,10 @@ func (r *renderer) marks(steps []*step, joined int) string {
 	}
 	out := ""
 	if stops > 0 {
-		out += `<span class="warn flag" title="` + esc(r.T("mark.stopped")) + `">` + itoa(stops) + `</span>`
+		out += `<span class="warn flag" title="` + esc(tip(r.T("mark.stopped"), itoa(stops))) + `">` + itoa(stops) + `</span>`
 	}
 	if failed > 0 {
-		out += `<span class="bad flag" title="` + esc(r.n("fact.failed", failed)) + `">` + itoa(failed) + `</span>`
+		out += `<span class="bad flag" title="` + esc(tip(r.T("details.failed"), itoa(failed))) + `">` + itoa(failed) + `</span>`
 	}
 	return out
 }
@@ -914,7 +914,7 @@ func (r *renderer) tape() {
 		var cells strings.Builder
 		total := 0.0
 		if t.Ask != nil {
-			fmt.Fprintf(&cells, `<i class="u" data-go="turn-%s" title="%s"></i>`, t.Key, esc(t.Key+"  "+r.askTitle(t.Ask)))
+			fmt.Fprintf(&cells, `<i class="u" data-go="turn-%s" title="%s"></i>`, t.Key, esc(tip(clip(r.askTitle(t.Ask), 100), t.Key, r.turnRows(t)...)))
 		}
 		for i, st := range t.Steps {
 			end := st.End
@@ -932,7 +932,7 @@ func (r *renderer) tape() {
 				class += " s"
 			}
 			fmt.Fprintf(&cells, `<i class="%s" style="flex-grow:%.0f;height:%d%%" data-go="step-%s" title="%s"></i>`,
-				class, took, cellHeight(c), st.Key, esc(st.Key+"  "+r.stepTitle(st)))
+				class, took, cellHeight(c), st.Key, esc(tip(clip(r.stepTitle(st), 100), st.Key, r.stepRows(st, c)...)))
 		}
 		label := ""
 		if t.Ask != nil {
@@ -942,6 +942,31 @@ func (r *renderer) tape() {
 			max(total, 2), t.Key, min(len(label), 4), t.Key, label, cells.String())
 	}
 	r.w(`</div><div class="tape-now" id="tape-now"></div></div>`)
+}
+
+func (r *renderer) turnRows(t *turn) []row {
+	rows := []row{{r.T("tip.steps"), itoa(len(t.Steps)), ""}}
+	if t.Active >= time.Second {
+		rows = append(rows, row{r.T("tip.took"), formatDuration(t.Active.Seconds()), ""})
+	}
+	if t.T != nil {
+		rows = append(rows, row{r.T("col.cost"), money(t.T.CostUSD + t.T.AgentsCostUSD), ""})
+	}
+	return rows
+}
+
+func (r *renderer) stepRows(st *step, c workCount) []row {
+	var rows []row
+	if took := st.End.Sub(st.Start); took >= time.Second {
+		rows = append(rows, row{r.T("tip.took"), formatDuration(took.Seconds()), ""})
+	}
+	if c.calls > 0 {
+		rows = append(rows, row{r.T("tip.calls"), itoa(c.calls), ""})
+	}
+	if c.failed > 0 {
+		rows = append(rows, row{r.T("tip.failed"), itoa(c.failed), ""})
+	}
+	return rows
 }
 
 // cellClass colors a step by the most consequential thing it did.

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/thevibeworks/ccx/internal/config"
+	"github.com/thevibeworks/ccx/internal/parser"
 	"github.com/thevibeworks/ccx/internal/provider"
 )
 
@@ -45,6 +47,10 @@ func runFork(cmd *cobra.Command, args []string) error {
 	backend := provider.Default()
 
 	session, err := backend.FindSession("", sessionQuery)
+	var several *parser.AmbiguousSessionError
+	if errors.As(err, &several) {
+		return describeAmbiguousSession(several)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to search sessions: %w", err)
 	}

@@ -117,6 +117,13 @@ func PriceCatalogPath() string {
 	return filepath.Join(expandPath(dir), "pricing.json")
 }
 
+// ClaudeStatePaths is where Claude Code may keep its state file: beside its
+// home (~/.claude.json), or in it when CLAUDE_CONFIG_DIR moved it.
+func ClaudeStatePaths() []string {
+	home := filepath.Clean(ClaudeHome())
+	return []string{filepath.Join(filepath.Dir(home), ".claude.json"), filepath.Join(home, ".claude.json")}
+}
+
 func expandPath(path string) string {
 	if len(path) > 0 && path[0] == '~' {
 		home, err := os.UserHomeDir()

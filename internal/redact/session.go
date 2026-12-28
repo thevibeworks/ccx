@@ -11,14 +11,24 @@ type Parts struct {
 
 // Session returns a copy of s without the credentials in its title, its
 // prompts, the agent's words and thinking and the calls it made, and in
-// the parts asked for. s, which a cache may own, stays as it is.
+// the parts asked for. The accounts go in any case, also with redaction off:
+// they are no part of what was said. s, which a cache may own, stays as it is.
 func (r Redactor) Session(s *parser.Session, with Parts) *parser.Session {
-	if r.Off || s == nil {
+	if s == nil {
+		return s
+	}
+	if r.Off {
+		if s.Accounts != nil {
+			c := *s
+			c.Accounts = nil
+			return &c
+		}
 		return s
 	}
 	out := *s
 	out.Title, out.Summary = r.Text(s.Title), r.Text(s.Summary)
 	out.RootMessages = r.messages(s.RootMessages, with)
+	out.Accounts = nil // whose account it ran on is nobody's business but theirs
 	return &out
 }
 

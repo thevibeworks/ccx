@@ -313,9 +313,9 @@ func TestHandleSessionsPage_FiltersComposeAndClear(t *testing.T) {
 	for _, want := range []string{
 		`value="alpha"`, // the filter is where you typed it
 		"of 2 sessions", // and says what it leaves out
-		`href="/sessions">Clear filters</a>`,
-		"provider=claude-code&amp;q=alpha&amp;sort=cost", // sorting keeps both filters
-		"/search?q=alpha",                                // titles did not have it? look inside
+		`href="/sessions" id="clear-filters">Clear filters</a>`,
+		"provider=claude-code&amp;q=alpha&amp;sort=cost", // sorting by a column keeps both filters
+		"/search?q=alpha", // titles did not have it? look inside
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("filtered page missing %q", want)

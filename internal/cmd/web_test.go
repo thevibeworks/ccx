@@ -281,30 +281,36 @@ func TestFindProjectByPath_BackendError(t *testing.T) {
 	}
 }
 
-// --- serverAlive ---
+// --- whoServes ---
 
-func TestServerAlive_Running(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/stats" {
-			w.WriteHeader(http.StatusOK)
-			fmt.Fprint(w, `{"projects":1}`)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv.Close()
-
-	if !serverAlive(srv.URL) {
-		t.Fatal("expected serverAlive=true for running server")
+// Containers that share a network can hold the port with another version, and
+// the person has to hear which one answers.
+func TestWhoServes(t *testing.T) {
+	answer := func(status int, body string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			fmt.Fprint(w, body)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
 	}
-}
-
-func TestServerAlive_NotRunning(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	deadURL := srv.URL
-	srv.Close()
-
-	if serverAlive(deadURL) {
-		t.Fatal("expected serverAlive=false for closed server")
+	gone := answer(200, "")
+	gone.Close()
+	for _, c := range []struct {
+		name string
+		url  string
+		want serverState
+		says string
+	}{
+		{"this kind of ccx", answer(200, `{"name":"ccx","version":"0.21.0","pid":7,"started":"2026-12-28T09:00:00Z","homes":["/home/x/.claude"]}`).URL, ccxServes, "ccx 0.21.0, pid 7"},
+		{"a ccx from before", answer(404, `<a href="https://github.com/thevibeworks/ccx/issues/new">Report</a>`).URL, ccxServes, "ccx older than 0.21"},
+		{"another program", answer(200, `{"name":"grafana"}`).URL, somethingElse, ""},
+		{"another program's 404", answer(404, "not found").URL, somethingElse, ""},
+		{"nobody", gone.URL, nobody, ""},
+	} {
+		got, state := whoServes(c.url)
+		if state != c.want || state == ccxServes && !strings.HasPrefix(describeServer(got), c.says) {
+			t.Errorf("%s: state %d, %q; want %d, %q", c.name, state, describeServer(got), c.want, c.says)
+		}
 	}
 }

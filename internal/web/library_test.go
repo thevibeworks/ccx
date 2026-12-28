@@ -122,7 +122,7 @@ func TestSessionList_TitleLeadsAndPromptFollows(t *testing.T) {
 	if !strings.Contains(body, "<b>Repair the login</b> <span>Fix the login") {
 		t.Error("the row should lead with the session's title and follow with what was asked")
 	}
-	if !strings.Contains(body, `<a href="/project/-work-app" title="work/app">app</a>`) {
+	if !strings.Contains(body, `<a href="/project/-work-app" title="/work/app">app</a>`) {
 		t.Error("the workspace should be named after its real directory")
 	}
 }

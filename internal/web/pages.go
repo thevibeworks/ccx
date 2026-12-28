@@ -12,6 +12,7 @@ import (
 
 	"github.com/thevibeworks/ccx/internal/config"
 	"github.com/thevibeworks/ccx/internal/insight"
+	"github.com/thevibeworks/ccx/internal/parser"
 )
 
 // --- Memory: what the agents are told ---
@@ -291,6 +292,7 @@ func handleSettings(w http.ResponseWriter, r *http.Request) {
 		{"theme", cfg.Theme}, {"locale", cfg.Locale}, {"address", r.Host},
 		{"default_format", cfg.DefaultFormat}, {"show_thinking", cfg.ShowThinking},
 		{"syntax_highlight", fmt.Sprint(cfg.SyntaxHighlight)}, {"code_theme", cfg.CodeTheme},
+		{p.T("settings.prices"), p.priceSources()},
 	}
 	if c := loadGlobalConfig(); c != nil {
 		v.Claude = []kv{
@@ -323,4 +325,13 @@ func handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Data = v
 	renderPage(w, "settings.html", p)
+}
+
+// priceSources says whose prices the costs are made of, and from when.
+func (p page) priceSources() string {
+	out := p.T("settings.prices_table", parser.PricesReadOn)
+	if day := parser.OfficialPricesInUse().Day; day > parser.PricesReadOn {
+		out += "; " + p.T("settings.prices_vendor", day)
+	}
+	return out
 }

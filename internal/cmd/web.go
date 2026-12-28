@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,11 +32,16 @@ Deep-link flags:
   --session <id>     Open directly to a session (full UUID or short prefix)
   --latest           Open to the most recent session in the current workspace
 
+Links for a status line or a script: /s/<id> opens a session and /s/<id>/3.4
+a step of it, whatever its workspace. The start of an id is enough while only
+one session has it; otherwise the page asks which one is meant.
+
 If the server is already running on the target port, these flags open
 the browser without starting a second server.
 
 Features:
-  - Every session in one list: title, prompt, workspace, model, cost
+  - Every session in one list, by workspace, account, agent and time
+  - Which sessions are at work, and which wait for your answer
   - A session reads as a conversation; each step's work opens in place
   - Steps carry the numbers "ccx trace" uses: ?turn=3.4 opens turn 3, step 4
   - Find inside a session, and search inside all of them, agents included
@@ -89,12 +97,17 @@ func runWeb(cmd *cobra.Command, args []string) error {
 	}
 	targetURL := baseURL + deepPath
 
-	if serverAlive(baseURL) {
+	switch other, state := whoServes(baseURL); state {
+	case somethingElse:
+		return fmt.Errorf("%s is taken by a server that is not ccx; choose another with --port", baseURL)
+	case ccxServes:
+		fmt.Printf("Already running at %s: %s\n", baseURL, describeServer(other))
+		if other.Version != version {
+			fmt.Fprintf(os.Stderr, "This is ccx %s, and that is what you will see there: ccx %s. Stop it, or start this one with --port %d.\n",
+				version, other.versionName(), webPort+1)
+		}
 		if deepPath != "" {
-			fmt.Printf("Server already running at %s\n", baseURL)
 			fmt.Printf("Opening: %s\n", targetURL)
-		} else {
-			fmt.Printf("Server already running, opening: %s\n", baseURL)
 		}
 		if !webNoOpen {
 			openBrowser(targetURL)
@@ -123,6 +136,7 @@ func runWeb(cmd *cobra.Command, args []string) error {
 		openBrowser(targetURL)
 	}
 
+	web.Version = version
 	return web.Serve(addr, append(webAllow, config.AllowHosts()...), backend)
 }
 
@@ -265,14 +279,50 @@ func findProjectByPath(backend provider.Backend, path string) (*parser.Project, 
 	return nil, nil
 }
 
-func serverAlive(baseURL string) bool {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(baseURL + "/api/stats")
-	if err != nil {
-		return false
+type serverState int
+
+const (
+	nobody serverState = iota
+	ccxServes
+	somethingElse
+)
+
+// server is a ccx that answers on a port. Several can run on one machine, in
+// containers that share its network, and need not be the same version.
+type server struct{ web.About }
+
+func (s server) versionName() string {
+	if s.Version == "" {
+		return "older than 0.21"
 	}
-	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	return s.Version
+}
+
+func whoServes(baseURL string) (server, serverState) {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(baseURL + "/api/about")
+	if err != nil {
+		return server{}, nobody
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var s server
+	if resp.StatusCode == http.StatusOK && json.Unmarshal(body, &s.About) == nil && s.Name == "ccx" {
+		return s, ccxServes
+	}
+	// A ccx without that address answers with its own page.
+	if bytes.Contains(body, []byte("github.com/thevibeworks/ccx")) {
+		return server{}, ccxServes
+	}
+	return server{}, somethingElse
+}
+
+func describeServer(s server) string {
+	out := "ccx " + s.versionName()
+	if s.PID > 0 {
+		out += fmt.Sprintf(", pid %d, since %s, reads %s", s.PID, s.Started.Local().Format("2006-01-02 15:04"), strings.Join(s.Homes, ", "))
+	}
+	return out
 }
 
 func openBrowser(url string) {

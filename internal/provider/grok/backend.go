@@ -168,17 +168,13 @@ func (b *Backend) FindSession(projectName, sessionID string) (*parser.Session, e
 	if err != nil {
 		return nil, err
 	}
+	var in []*parser.Project
 	for _, p := range projects {
-		if projectName != "" && p.Name != projectName && p.EncodedName != projectName {
-			continue
-		}
-		for _, s := range p.Sessions {
-			if s.ID == sessionID || strings.HasPrefix(s.ID, sessionID) {
-				return s, nil
-			}
+		if projectName == "" || p.Name == projectName || p.EncodedName == projectName {
+			in = append(in, p)
 		}
 	}
-	return nil, nil
+	return parser.FindSessionByID(parser.AllSessions(in), sessionID)
 }
 
 // FindSessionFiles finds a session by the name of its directory.
