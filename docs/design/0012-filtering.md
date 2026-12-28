@@ -85,7 +85,7 @@ part before the @, longer only where two would read the same. An account that
 was never logged in here is the start of its id.
 
 **Who paid is known or it is marked.** The provider's reply names the
-organization it charged; cctrace records that, and it is certain. Without
+organization it charged; cctrace records that since 0.58, and it is certain. Without
 cctrace there is only what Claude Code wrote about itself, which goes stale
 when credentials are replaced under a running login: of 143 sessions that
 could be compared, it named the wrong account in 10. Such an account carries a

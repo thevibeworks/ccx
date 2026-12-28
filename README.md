@@ -167,7 +167,7 @@ unverified, and a guessed dollar figure is worse than none.
 ### Accounts
 
 ccx shows whose quota a session spent. If [cctrace](https://github.com/thevibeworks/cctrace)
-recorded the session, that is what the provider's replies said. Otherwise it
+0.58 or later recorded the session, that is what the provider's replies said. Otherwise it
 is what Claude Code noted about its own login, shown with a `?`: that note
 goes stale when credentials are replaced while it runs. The name is from the
 login's email, which ccx reads in `~/.claude.json` and keeps in its own

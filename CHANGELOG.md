@@ -7,10 +7,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-28
+
 The list says at a glance what runs, what waits for you, and which project spends which account. And what it says is checked: a link opens the session it names or none, "live" comes from the record and not from the age of a file, and fast requests cost what they cost.
 
 ### Added
-- **Accounts.** The bar has a chip per account with its cost; a press shows its sessions, and its tip says what it was spent on: today, the last 7 days, the three workspaces that cost most. Rows, Details, "By account" and `ccx sessions --account NAME` have it too. Nothing is configured: names come from the login Claude Code records and from [cctrace](https://github.com/thevibeworks/cctrace). Who was charged is certain when cctrace saw the session. Otherwise it is what Claude Code says of itself, which was wrong for 10 of 143 sessions that could be checked, so it is marked `?`. Exported files never name an account.
+- **Accounts.** The bar has a chip per account with its cost; a press shows its sessions, and its tip says what it was spent on: today, the last 7 days, the three workspaces that cost most. Rows, Details, "By account" and `ccx sessions --account NAME` have it too. Nothing is configured: names come from the login Claude Code records and from [cctrace](https://github.com/thevibeworks/cctrace). Who was charged is certain when cctrace 0.58 or later saw the session. Otherwise it is what Claude Code says of itself, which was wrong for 10 of 143 sessions that could be checked, so it is marked `?`. Exported files never name an account.
 - **What goes on, beside the title and in the list**: "Bash 42s", or "asks you" in orange when a question or a plan waits for your answer. `ccx sessions --live` lists both kinds.
 - **How long the prompt cache still holds**, counting down beside the state of a Claude Code session. The tip has the price of the next prompt now and after.
 - **`/s/<id>` opens a session, `/s/<id>/3.4` a step**, whatever its workspace: a link for a status line or a script.
@@ -19,6 +21,10 @@ The list says at a glance what runs, what waits for you, and which project spend
 - `[` and `]` step through the workspaces, `Shift` adds a second one, `Esc` clears.
 - `ccx sessions --json` and `/api/sessions` have `account`, `account_sure`, `state` and `live`; the CLI has `parent_id` too.
 - `/api/about` says which ccx answers: version, process, start, homes. `ccx web` prints it when the port already has a server, warns when that is another version, and stops with an error when it is not ccx at all.
+
+### Upgrading
+- The first start reads every session once more, because each now has its state, its accounts and its cost by day in the cache.
+- The start of an id that several sessions share is an error in `fork`, `view`, `trace` and `export`, with the list of them. A script should pass the whole id.
 
 ### Changed
 - **The list is filtered by a strip over it**, not by a column beside it. One press shows only that workspace, the same press shows all again, and the number on a chip is the number of rows it will show. The rules are in `docs/design/0012-filtering.md`; cctrace has the same.
