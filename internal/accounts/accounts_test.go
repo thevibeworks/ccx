@@ -90,8 +90,15 @@ func TestTheReplyBeatsWhatTheClientBelieved(t *testing.T) {
 	run("relay", `{"sessionId":"s3","account":"@relay.example"}`)
 	run("before 0.58", `{"sessionId":"s3"}`)
 	run("torn", `{"sessionId":`)
+	run("masked", `{"sessionId":"s4","account":"`+orgB+`/b1b1****-0000"}`)
+	run("codex", `{"sessionId":"s5","account":"c0dec0de-0000-4000-8000-00000000000c"}`)
 	b := fresh()
 	claimed := []string{orgA + "/" + userA}
+	for id, want := range map[string]string{"s4": "ben", "s5": "c0dec0de"} {
+		if a, _ := b.Last(&parser.Session{ID: id}); a.Name != want || !a.Sure {
+			t.Errorf("%s = %+v, want %s, certain", id, a, want)
+		}
+	}
 
 	if a, _ := b.Last(&parser.Session{ID: "s1", Accounts: claimed}); a.Name != "ben" || !a.Sure {
 		t.Errorf("charged to ben = %+v", a)
@@ -180,7 +187,7 @@ func TestWhenTheChargeIsNotCertain(t *testing.T) {
 		}
 	}
 	// What is no id is no account, and never a reason to fail.
-	for _, odd := range []string{"", "/", "x/y", orgA + "/me", "/" + userA} {
+	for _, odd := range []string{"", "/", "x/y", "@relay.example", "/" + userA} {
 		if a, ok := b.Last(&parser.Session{ID: "odd", Accounts: []string{odd}}); ok {
 			t.Errorf("%q = %+v, want none", odd, a)
 		}

@@ -138,7 +138,7 @@ func (b *Book) readRuns() {
 			}
 		}
 		now[file] = e
-		if validKey(e.run.Account) {
+		if account(e.run.Account) != "" {
 			runs = append(runs, e.run)
 		}
 	}
@@ -148,13 +148,14 @@ func (b *Book) readRuns() {
 	slices.SortStableFunc(runs, func(x, y tracedRun) int { return x.StartedAt.Compare(y.StartedAt) })
 	for _, run := range runs {
 		var keys []string
+		last := account(run.Account)
 		for key := range run.Spend {
-			if key != run.Account && validKey(key) {
+			if key = account(key); key != "" && key != last {
 				keys = append(keys, key)
 			}
 		}
 		slices.Sort(keys)
-		keys = append(keys, run.Account)
+		keys = append(slices.Compact(keys), last)
 		held := map[string]bool{}
 		for _, id := range append([]string{run.SessionID}, run.Sessions...) {
 			if id != "" {
@@ -187,11 +188,24 @@ func (c charge) sure(s *parser.Session, claimed []string) bool {
 	return org(claimed[len(claimed)-1]) == org(c.keys[len(c.keys)-1])
 }
 
-var keyForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f-]{27}(/[0-9a-f]{8}-[0-9a-f-]{27})?$`)
+var (
+	orgForm  = regexp.MustCompile(`^[0-9A-Za-z_-]{8,}$`)
+	userForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f-]{27}$`)
+)
 
-// validKey keeps to accounts: cctrace also notes "@host" for calls that name
-// none, which is a relay and not an account.
-func validKey(key string) bool { return keyForm.MatchString(key) }
+// account reads a key as cctrace and Claude Code write it. What is charged is
+// the organization, so a user that is missing or masked is left out. "" is
+// what names no account: cctrace notes "@host" for a relay.
+func account(key string) string {
+	org, user, _ := strings.Cut(key, "/")
+	switch {
+	case !orgForm.MatchString(org):
+		return ""
+	case !userForm.MatchString(user):
+		return org
+	}
+	return key
+}
 
 func read(file string) map[string]Identity {
 	var all map[string]Identity
@@ -199,7 +213,7 @@ func read(file string) map[string]Identity {
 		return nil
 	}
 	for key, id := range all {
-		if !validKey(key) || !strings.Contains(id.Email, "@") {
+		if account(key) != key || !strings.Contains(id.Email, "@") {
 			delete(all, key)
 		}
 	}
@@ -225,7 +239,7 @@ func login() (key string, id Identity) {
 			continue
 		}
 		a := state.Account
-		if key = a.Org + "/" + a.User; !validKey(key) || !strings.Contains(a.Email, "@") {
+		if key = a.Org + "/" + a.User; !userForm.MatchString(a.User) || account(key) != key || !strings.Contains(a.Email, "@") {
 			continue
 		}
 		plan := strings.TrimPrefix(a.Kind, "claude_")
@@ -287,7 +301,7 @@ func (b *Book) Of(s *parser.Session) []Account {
 	}
 	var claimed []string
 	for _, key := range s.Accounts {
-		if key = strings.ToLower(key); validKey(key) {
+		if key = account(strings.ToLower(key)); key != "" {
 			claimed = append(claimed, key)
 		}
 	}
@@ -317,7 +331,7 @@ func (b *Book) Last(s *parser.Session) (a Account, ok bool) {
 // card is how an account is shown. On a reply the organization decides,
 // because that is what is charged, and the user beside it can be stale. In
 // the client's word (sure is false) another user is another person.
-func (b *Book) card(key string, sure bool) Account { // key is valid, so its ids are whole
+func (b *Book) card(key string, sure bool) Account { // key is from account(), so its ids are long enough to cut
 	org, user, _ := strings.Cut(key, "/")
 	id := key
 	if _, known := b.who[key]; !known {
